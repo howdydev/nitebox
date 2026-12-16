@@ -158,6 +158,8 @@ pub enum HomeAction {
     },
     /// Install the add-on whose manifest URL is in the field.
     Install,
+    /// Open the search screen.
+    Search,
 }
 
 pub struct Home {
@@ -180,7 +182,12 @@ pub struct Home {
     /// Network worker, for backdrops (none for the mock catalog).
     requests: Option<mpsc::Sender<Request>>,
     requested_backdrops: HashSet<u32>,
+    /// Titles opened from outside the rows (search results), kept across
+    /// catalog reloads. Ids start at [`EXTRA_ID_BASE`].
+    extra_items: Vec<Item>,
 }
+
+pub const EXTRA_ID_BASE: u32 = 1_000_000;
 
 impl Home {
     pub fn new(catalog: Catalog, art: ArtSet) -> Self {
@@ -204,6 +211,7 @@ impl Home {
             cells: HashMap::new(),
             requests: None,
             requested_backdrops: HashSet::new(),
+            extra_items: Vec::new(),
         };
         h.reset(catalog, Mode::Ready);
         h
@@ -295,7 +303,25 @@ impl Home {
     }
 
     pub fn item(&self, id: u32) -> Option<&Item> {
-        self.catalog.item(id)
+        self.catalog
+            .item(id)
+            .or_else(|| self.extra_items.iter().find(|i| i.id == id))
+    }
+
+    /// Make a title from elsewhere (a search result) openable like a card.
+    /// A title already known by its add-on id keeps its existing id.
+    pub fn add_extra(&mut self, mut item: Item) -> u32 {
+        let known = |i: &&Item| i.source.is_some() && i.source == item.source;
+        if let Some(i) = self.catalog.items.iter().find(known) {
+            return i.id;
+        }
+        if let Some(i) = self.extra_items.iter_mut().find(|i| known(&&**i)) {
+            return i.id;
+        }
+        item.id = EXTRA_ID_BASE + self.extra_items.len() as u32;
+        let id = item.id;
+        self.extra_items.push(item);
+        id
     }
 
     /// Watch progress of a title on the home rows, if it is being watched.
@@ -535,15 +561,9 @@ impl Home {
                 ui.set_active_tab(f.col as i32);
                 HomeAction::None
             }
+            NAV_LANE if f.col == TABS.len() => HomeAction::Search,
             NAV_LANE => {
-                tracing::info!(
-                    "{} is not implemented yet",
-                    if f.col == TABS.len() {
-                        "search"
-                    } else {
-                        "settings"
-                    }
-                );
+                tracing::info!("settings is not implemented yet");
                 HomeAction::None
             }
             EMPTY_LANE if self.mode == Mode::Empty => {
@@ -649,7 +669,7 @@ impl Home {
     /// Ask the network worker for an item's backdrop (real items only).
     pub fn request_backdrop(&mut self, id: u32) {
         let Some(tx) = &self.requests else { return };
-        let Some(url) = self.catalog.item(id).and_then(|i| i.backdrop_url.clone()) else {
+        let Some(url) = self.item(id).and_then(|i| i.backdrop_url.clone()) else {
             return;
         };
         if self.requested_backdrops.insert(id) {

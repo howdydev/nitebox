@@ -14,6 +14,7 @@ mod home;
 mod input;
 mod menu;
 mod perf;
+mod search;
 mod session;
 mod sources;
 
@@ -22,6 +23,7 @@ use home::{Home, HomeAction, Mode};
 use input::Command;
 use menu::{Menu, MenuAction, MenuOutcome, MenuState};
 use mp_core::player::{GlRenderer, Player};
+use search::{Search, SearchAction, Status};
 use session::{Effect, Panel, Reported, Session};
 use slint::{ModelRc, SharedString, VecModel};
 use sources::{Event, Request};
@@ -73,6 +75,14 @@ struct App {
     thumbs_requested: HashSet<usize>,
     /// The context menu, over everything but the player.
     menu: Option<Menu>,
+    /// The search screen, over home and under the detail page.
+    search: Option<Search>,
+    /// Bumped for every search request; older results are dropped.
+    search_gen: u64,
+    /// Search result posters by URL.
+    search_art: HashMap<String, slint::Image>,
+    /// Recent searches, kept while the search screen is closed.
+    recents: Option<mp_search::RecentSearches>,
 }
 
 impl App {
@@ -99,6 +109,11 @@ impl App {
             self.render_detail(&ui);
             return handled;
         }
+        if let Some(s) = self.search.as_mut() {
+            let (handled, action) = s.command(cmd);
+            self.search_action(&ui, action);
+            return handled;
+        }
         let (handled, action) = self.home.command(&ui, cmd);
         self.home_action(&ui, action);
         handled
@@ -121,7 +136,16 @@ impl App {
                         self.render_detail(&ui);
                     }
                 }
-                FocusScopeId::Home if self.detail.is_none() => self.home.hover(&ui, lane, col),
+                FocusScopeId::Search if self.detail.is_none() => {
+                    if let Some(s) = self.search.as_mut()
+                        && s.hover(lane, col)
+                    {
+                        self.render_search(&ui);
+                    }
+                }
+                FocusScopeId::Home if self.detail.is_none() && self.search.is_none() => {
+                    self.home.hover(&ui, lane, col)
+                }
                 _ => {}
             }
             return;
@@ -155,7 +179,13 @@ impl App {
                         self.render_detail(&ui);
                     }
                 }
-                FocusScopeId::Home if self.detail.is_none() => {
+                FocusScopeId::Search if self.detail.is_none() => {
+                    if let Some(s) = self.search.as_mut() {
+                        let action = s.click(lane, col);
+                        self.search_action(&ui, action);
+                    }
+                }
+                FocusScopeId::Home if self.detail.is_none() && self.search.is_none() => {
                     let action = self.home.click(&ui, lane, col);
                     self.home_action(&ui, action);
                 }
@@ -187,9 +217,19 @@ impl App {
         if self.menu.is_some() {
             self.close_menu(&ui);
         }
-        if scope == FocusScopeId::Home && self.detail.is_none() {
-            let action = self.home.context(&ui, lane, col);
-            self.home_action(&ui, action);
+        if self.detail.is_some() {
+            return;
+        }
+        match (scope, self.search.as_mut()) {
+            (FocusScopeId::Search, Some(s)) => {
+                let action = s.context(lane, col);
+                self.search_action(&ui, action);
+            }
+            (FocusScopeId::Home, None) => {
+                let action = self.home.context(&ui, lane, col);
+                self.home_action(&ui, action);
+            }
+            _ => {}
         }
     }
 
@@ -208,6 +248,9 @@ impl App {
         match action {
             HomeAction::None => {}
             HomeAction::Install => self.install(ui),
+            HomeAction::Search => {
+                self.open_search(ui);
+            }
             HomeAction::Play { item, episode } => self.play(ui, item, episode, None, None),
             HomeAction::Details {
                 item,
@@ -287,10 +330,7 @@ impl App {
         }
         self.pending_url.borrow_mut().take();
         ui.set_player_open(false);
-        self.home.sync(ui);
-        if self.detail.is_some() {
-            self.render_detail(ui);
-        }
+        self.sync_page(ui);
     }
 
     // ---- detail page -------------------------------------------------------
@@ -341,7 +381,7 @@ impl App {
         let mut v = ui.get_detail();
         v.open = false;
         ui.set_detail(v);
-        self.home.sync(ui);
+        self.sync_page(ui);
     }
 
     fn detail_action(&mut self, ui: &AppWindow, action: DetailAction) {
@@ -591,6 +631,335 @@ impl App {
         }
     }
 
+    /// Re-push the topmost page (detail, search or home) and its focus.
+    fn sync_page(&mut self, ui: &AppWindow) {
+        if self.detail.is_some() {
+            self.render_detail(ui);
+        } else if self.search.is_some() {
+            self.render_search(ui);
+        } else {
+            self.home.sync(ui);
+        }
+    }
+
+    // ---- search ------------------------------------------------------------
+
+    /// Open the search screen ("/", Ctrl+F or the search button). Returns
+    /// whether it is open now.
+    fn open_search(&mut self, ui: &AppWindow) -> bool {
+        if self.session.is_some() {
+            return false;
+        }
+        if self.menu.is_some() {
+            self.close_menu(ui);
+        }
+        if self.detail.is_some() {
+            self.close_detail(ui);
+        }
+        if self.search.is_none() {
+            let recents = match (self.recents.take(), &self.requests) {
+                (Some(r), _) => r,
+                (None, Some(_)) => mp_search::RecentSearches::load(
+                    sources::data_dir().join("recent-searches.json"),
+                ),
+                (None, None) => mp_search::RecentSearches::in_memory(),
+            };
+            self.search = Some(Search::new(recents));
+        }
+        self.render_search(ui);
+        true
+    }
+
+    fn close_search(&mut self, ui: &AppWindow) {
+        let Some(s) = self.search.take() else {
+            return;
+        };
+        self.recents = Some(s.recents);
+        self.search_gen += 1;
+        let mut v = ui.get_search();
+        v.open = false;
+        ui.set_search(v);
+        self.home.sync(ui);
+    }
+
+    fn type_text(&mut self, text: &str) -> bool {
+        let Some(ui) = self.ui() else { return false };
+        let Some(s) = self.search.as_mut() else {
+            return false;
+        };
+        let (used, action) = s.type_text(text);
+        if used {
+            self.search_action(&ui, action);
+        }
+        used
+    }
+
+    fn search_action(&mut self, ui: &AppWindow, action: SearchAction) {
+        match action {
+            SearchAction::None => {}
+            SearchAction::QueryChanged => self.request_search(false),
+            SearchAction::SearchNow => self.request_search(true),
+            SearchAction::Close => {
+                self.close_search(ui);
+                return;
+            }
+            SearchAction::Open(hit) => {
+                if let Some(item) = self.hit_item(&hit) {
+                    self.open_detail(ui, item, None, None);
+                    return;
+                }
+            }
+            SearchAction::Menu { hit, at_pointer } => {
+                if let Some(item) = self.hit_item(&hit) {
+                    self.open_menu(ui, item, None, None, at_pointer);
+                    return;
+                }
+            }
+        }
+        self.render_search(ui);
+    }
+
+    /// The home item for a search hit, created on first use.
+    fn hit_item(&mut self, hit: &mp_search::SearchHit) -> Option<u32> {
+        if let Some(id) = hit.id.strip_prefix("mock:") {
+            return id.parse().ok();
+        }
+        let item = catalog::item_from_preview(
+            0,
+            mp_core::addons::MetaPreview {
+                id: hit.id.clone(),
+                type_: hit.type_.clone(),
+                name: hit.name.clone(),
+                poster: hit.poster.clone(),
+                poster_shape: None,
+                description: hit.description.clone(),
+                release_info: hit.release_info.clone(),
+                imdb_rating: hit.imdb_rating.clone(),
+                genres: Vec::new(),
+                background: hit.background.clone(),
+                logo: None,
+                runtime: None,
+            },
+        );
+        let id = self.home.add_extra(item);
+        if let Some(img) = hit.poster.as_ref().and_then(|u| self.search_art.get(u)) {
+            self.home
+                .art
+                .poster
+                .entry(id)
+                .or_insert_with(|| img.clone());
+            self.home.art.thumb.entry(id).or_insert_with(|| img.clone());
+        }
+        Some(id)
+    }
+
+    /// Search for the current query (after the debounce unless `now`).
+    fn request_search(&mut self, now: bool) {
+        let Some(s) = self.search.as_mut() else {
+            return;
+        };
+        self.search_gen += 1;
+        let query = s.query.trim().to_owned();
+        if mp_search::Query::parse(&query).is_none() {
+            return;
+        }
+        match &self.requests {
+            Some(tx) => {
+                let _ = tx.send(Request::Search {
+                    generation: self.search_gen,
+                    query,
+                    now,
+                });
+            }
+            None => {
+                // Mock catalog: search its titles locally, right away.
+                let results = mock_search(&self.home.catalog, &query);
+                s.set_results(&query, &results);
+            }
+        }
+    }
+
+    fn search_event(&mut self, ui: &AppWindow, ev: Event) {
+        match ev {
+            Event::SearchStarted { generation, query } if generation == self.search_gen => {
+                if let Some(s) = self.search.as_mut() {
+                    s.started(&query);
+                }
+            }
+            Event::Search {
+                generation,
+                query,
+                results,
+            } if generation == self.search_gen => {
+                if let Some(s) = self.search.as_mut() {
+                    s.set_results(&query, &results);
+                }
+            }
+            Event::SearchPoster { url, image } => {
+                self.search_art.insert(url, slint::Image::from_rgba8(image));
+                // Bounded: a long session of searching keeps the newest.
+                if self.search_art.len() > 600 {
+                    self.search_art.clear();
+                }
+            }
+            _ => return,
+        }
+        if self.detail.is_none() {
+            self.render_search(ui);
+        }
+    }
+
+    fn render_search(&self, ui: &AppWindow) {
+        let Some(s) = self.search.as_ref() else {
+            return;
+        };
+        let art = |hit: &mp_search::SearchHit| -> slint::Image {
+            if let Some(id) = hit
+                .id
+                .strip_prefix("mock:")
+                .and_then(|i| i.parse::<u32>().ok())
+            {
+                return self.home.art.poster.get(&id).cloned().unwrap_or_default();
+            }
+            hit.poster
+                .as_ref()
+                .and_then(|u| self.search_art.get(u))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let mut keys = Vec::new();
+        for (row, letters) in search::KEY_ROWS.iter().enumerate() {
+            for (col, k) in letters.iter().enumerate() {
+                keys.push(SearchKeyData {
+                    label: (*k).into(),
+                    icon: SharedString::new(),
+                    row: row as i32,
+                    col: col as i32,
+                    x: col as i32,
+                    span: 1,
+                });
+            }
+        }
+        for (col, k) in search::WIDE_KEYS.iter().enumerate() {
+            let (label, icon) = match k {
+                search::WideKey::Space => ("Space", "space"),
+                search::WideKey::Delete => ("", "backspace"),
+                search::WideKey::Clear => ("Clear", ""),
+            };
+            keys.push(SearchKeyData {
+                label: label.into(),
+                icon: icon.into(),
+                row: search::WIDE_ROW as i32,
+                col: col as i32,
+                x: col as i32 * 2,
+                span: 2,
+            });
+        }
+        let mut headings = 0;
+        let lines: Vec<SearchLineData> = s
+            .lines
+            .iter()
+            .map(|l| {
+                let before = headings;
+                if l.first {
+                    headings += 1;
+                }
+                let count = s.hits.iter().filter(|h| h.group() == l.group).count();
+                let items: Vec<CardData> = s.hits[l.start..l.start + l.len]
+                    .iter()
+                    .map(|h| CardData {
+                        title: h.name.as_str().into(),
+                        subtitle: hit_subtitle(h).into(),
+                        badge: SharedString::new(),
+                        art: art(h),
+                        progress: -1.0,
+                    })
+                    .collect();
+                SearchLineData {
+                    heading: if l.first {
+                        l.group.label().into()
+                    } else {
+                        SharedString::new()
+                    },
+                    count: if l.first {
+                        count.to_string().into()
+                    } else {
+                        SharedString::new()
+                    },
+                    items: ModelRc::new(VecModel::from(items)),
+                    headings_before: before,
+                }
+            })
+            .collect();
+        let status = s.status();
+        let q = s.query.trim();
+        let (message, detail) = match status {
+            Status::Idle => (
+                "Find movies and series".to_owned(),
+                "Searches every add-on you've installed that supports search.".to_owned(),
+            ),
+            Status::TooShort => ("Keep typing…".to_owned(), String::new()),
+            Status::Searching => (
+                "Searching…".to_owned(),
+                if s.sources > 0 {
+                    format!("Asking {} source{}", s.sources, plural(s.sources))
+                } else {
+                    String::new()
+                },
+            ),
+            Status::Results => (String::new(), String::new()),
+            Status::NoResults => (
+                format!("No results for “{q}”"),
+                "Check the spelling, or try fewer words.".to_owned(),
+            ),
+            Status::NoSources => (
+                "Nothing can search yet".to_owned(),
+                "None of your add-ons supports search. Install one that does (most catalog add-ons do), or add a TMDB key."
+                    .to_owned(),
+            ),
+        };
+        let field_status = match status {
+            Status::Results => format!("{} result{}", s.hits.len(), plural(s.hits.len())),
+            _ => String::new(),
+        };
+        let footnote = if s.errors.is_empty() || s.searching {
+            String::new()
+        } else {
+            let names: Vec<&str> = s
+                .errors
+                .iter()
+                .map(|e| e.split(": ").next().unwrap_or(e))
+                .collect();
+            format!("No answer from {}", names.join(", "))
+        };
+        let recents: Vec<SharedString> = s.recents.items().iter().map(SharedString::from).collect();
+        ui.set_search(SearchView {
+            open: true,
+            query: s.query.as_str().into(),
+            state: match status {
+                Status::Idle => 0,
+                Status::TooShort => 1,
+                Status::Searching => 2,
+                Status::Results => 3,
+                Status::NoResults => 4,
+                Status::NoSources => 5,
+            },
+            status: field_status.into(),
+            busy: s.searching && status == Status::Results,
+            message: message.into(),
+            detail: detail.into(),
+            keys: ModelRc::new(VecModel::from(keys)),
+            recents: ModelRc::new(VecModel::from(recents)),
+            lines: ModelRc::new(VecModel::from(lines)),
+            scroll_line: s.focused_line().unwrap_or(0) as i32,
+            footnote: footnote.into(),
+        });
+        if self.menu.is_none() && self.detail.is_none() {
+            let (lane, col) = s.focus();
+            set_focus(ui, FocusScopeId::Search, focus::Focus::new(lane, col), true);
+        }
+    }
+
     // ---- context menu ------------------------------------------------------
 
     fn open_menu(
@@ -652,11 +1021,7 @@ impl App {
         let mut v = ui.get_menu();
         v.open = false;
         ui.set_menu(v);
-        if self.detail.is_some() {
-            self.render_detail(ui);
-        } else {
-            self.home.sync(ui);
-        }
+        self.sync_page(ui);
     }
 
     fn menu_outcome(&mut self, ui: &AppWindow, out: MenuOutcome) {
@@ -788,6 +1153,9 @@ impl App {
             ev @ (Event::Meta { .. } | Event::Streams { .. } | Event::Thumb { .. }) => {
                 self.detail_event(ui, ev)
             }
+            ev @ (Event::SearchStarted { .. }
+            | Event::Search { .. }
+            | Event::SearchPoster { .. }) => self.search_event(ui, ev),
         }
     }
 
@@ -1016,6 +1384,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         detail_thumbs: HashMap::new(),
         thumbs_requested: HashSet::new(),
         menu: None,
+        search: None,
+        search_gen: 0,
+        search_art: HashMap::new(),
+        recents: None,
     }));
 
     {
@@ -1086,6 +1458,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_key(move |k| {
             a.try_borrow_mut()
                 .is_ok_and(|mut a| a.command(Command::from(k)))
+        });
+    }
+    {
+        let a = app.clone();
+        ui.on_type_text(move |t| a.try_borrow_mut().is_ok_and(|mut a| a.type_text(&t)));
+        let a = app.clone();
+        ui.on_open_search(move || {
+            a.try_borrow_mut()
+                .is_ok_and(|mut a| a.ui().is_some_and(|ui| a.open_search(&ui)))
+        });
+        let sb = ui.global::<SearchBridge>();
+        let a = app.clone();
+        sb.on_close(move || {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+            {
+                a.close_search(&ui);
+            }
+        });
+        let a = app.clone();
+        sb.on_clear_recents(move || {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(s) = a.search.as_mut()
+            {
+                s.clear_recents();
+                a.render_search(&ui);
+            }
+        });
+        let a = app.clone();
+        sb.on_remove_recent(move |i| {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(s) = a.search.as_mut()
+            {
+                s.remove_recent(i.max(0) as usize);
+                a.render_search(&ui);
+            }
+        });
+        let a = app.clone();
+        let steps = RefCell::new(home::WheelSteps::default());
+        sb.on_wheel(move |delta| {
+            let dir = steps.borrow_mut().push(delta, Instant::now());
+            if dir != 0
+                && let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(s) = a.search.as_mut()
+                && s.wheel(dir > 0)
+            {
+                a.render_search(&ui);
+            }
         });
     }
     {
@@ -1265,4 +1688,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _perf_timer = perf::init();
     ui.run()?;
     Ok(())
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+/// "2021 · ★ 7.9" under a search result.
+fn hit_subtitle(h: &mp_search::SearchHit) -> String {
+    let year = h.year().map(|y| y.to_string());
+    let rating = h
+        .imdb_rating
+        .as_deref()
+        .filter(|r| !r.is_empty())
+        .map(|r| format!("★ {r}"));
+    [year, rating]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Search the built-in mock catalog (development mode, no network).
+fn mock_search(catalog: &catalog::Catalog, raw: &str) -> mp_search::SearchResults {
+    let Some(q) = mp_search::Query::parse(raw) else {
+        return Default::default();
+    };
+    let cands = catalog
+        .items
+        .iter()
+        .filter(|i| q.relevance(&i.title, Some(i.year)) >= 35)
+        .enumerate()
+        .map(|(position, i)| mp_search::merge::Candidate {
+            meta: mp_core::addons::MetaPreview {
+                id: format!("mock:{}", i.id),
+                type_: match i.kind {
+                    catalog::Kind::Movie => "movie".into(),
+                    catalog::Kind::Series { .. } => "series".into(),
+                },
+                name: i.title.clone(),
+                poster: None,
+                poster_shape: None,
+                description: Some(i.description.clone()),
+                release_info: (i.year > 0).then(|| i.year.to_string()),
+                imdb_rating: None,
+                genres: i.genres.clone(),
+                background: None,
+                logo: None,
+                runtime: None,
+            },
+            imdb_id: None,
+            position,
+        });
+    let mut merger = mp_search::merge::Merger::new();
+    merger.add(&q, "Mock", 0, cands);
+    mp_search::SearchResults {
+        query: q.text.clone(),
+        hits: merger.ranked(),
+        pending: 0,
+        sources: 1,
+        errors: Vec::new(),
+        cached: false,
+    }
 }

@@ -4,13 +4,14 @@
 // transparent apart from its overlay.
 
 import { Theme, Palette } from "theme/tokens.slint";
-import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView } from "theme/types.slint";
+import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, SearchView, SearchKeyData, SearchLineData, SearchBridge } from "theme/types.slint";
+import { SearchScreen } from "screens/search.slint";
 import { DetailScreen } from "screens/detail.slint";
 import { ContextMenu } from "components/context-menu.slint";
 import { HomeScreen } from "screens/home.slint";
 import { PlayerScreen } from "screens/player.slint";
 
-export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, Theme }
+export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, SearchView, SearchKeyData, SearchLineData, SearchBridge, Theme }
 
 export component AppWindow inherits Window {
     title: "media player";
@@ -38,6 +39,15 @@ export component AppWindow inherits Window {
     in property <DetailView> detail;
     in property <MenuView> menu;
 
+    // Search screen (over home, under the detail page).
+    in property <SearchView> search;
+    // Typed text goes to the search query while the search screen has focus.
+    property <bool> text-entry: root.search.open && !root.detail.open && !root.menu.open && !root.player-open;
+    // Text typed while searching ("\u{8}" is Backspace). Returns whether it was used.
+    callback type-text(string) -> bool;
+    // "/" or Ctrl+F. Returns whether search opened.
+    callback open-search() -> bool;
+
     // Player.
     in property <bool> player-open;
     in property <PlayerView> player;
@@ -55,7 +65,10 @@ export component AppWindow inherits Window {
 
     keys := FocusScope {
         key-pressed(event) => {
+            if (event.modifiers.control && !event.modifiers.alt && (event.text == "f" || event.text == "F")) { return root.open-search() ? accept : reject; }
             if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) { return reject; }
+            if (root.text-entry && event.text != Key.Escape && event.text != Key.Tab && event.text != Key.Backtab && root.type-text(event.text)) { return accept; }
+            if (!root.text-entry && !root.player-open && event.text == "/") { return root.open-search() ? accept : reject; }
             if (event.text == Key.UpArrow) { return root.key(NavKey.up) ? accept : reject; }
             if (event.text == Key.DownArrow) { return root.key(NavKey.down) ? accept : reject; }
             if (event.text == Key.LeftArrow) { return root.key(NavKey.left) ? accept : reject; }
@@ -89,6 +102,12 @@ export component AppWindow inherits Window {
             install-error: root.install-error;
             install-url <=> root.install-url;
             release-focus => { keys.focus(); }
+        }
+
+        if !root.player-open && root.search.open: SearchScreen {
+            width: root.width;
+            height: root.height;
+            view: root.search;
         }
 
         if !root.player-open: DetailScreen {

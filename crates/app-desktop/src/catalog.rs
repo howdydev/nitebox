@@ -684,7 +684,7 @@ pub fn row_title(catalog_name: Option<&str>, type_: &str, addon_name: &str) -> S
     }
 }
 
-fn item_from_preview(id: u32, m: mp_core::addons::MetaPreview) -> Item {
+pub fn item_from_preview(id: u32, m: mp_core::addons::MetaPreview) -> Item {
     let year = m
         .release_info
         .as_deref()
