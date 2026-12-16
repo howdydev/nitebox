@@ -1,0 +1,9 @@
+// Seek bar preview frames, fed by Rust (src/seek_preview.rs, mp-thumbs).
+// Kept out of PlayerView so frames can change without rebuilding the view.
+export global SeekPreview {
+    // The frame nearest to the hovered time; drawn only when `available`.
+    in property <image> frame;
+    in property <bool> available;
+    // The tooltip moved to this time (seconds) while showing.
+    callback wanted(float);
+}

@@ -267,6 +267,7 @@ dependencies = [
  "mp-pairing",
  "mp-search",
  "mp-settings",
+ "mp-thumbs",
  "reqwest 0.13.5",
  "serde_json",
  "slint",
@@ -4446,6 +4447,18 @@ dependencies = [
  "tokio",
  "tracing",
  "wiremock",
+]
+
+[[package]]
+name = "mp-thumbs"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "libmpv2",
+ "libmpv2-sys",
+ "mp-player",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

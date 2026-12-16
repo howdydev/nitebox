@@ -21,6 +21,7 @@ mod menu;
 mod perf;
 mod playback;
 mod search;
+mod seek_preview;
 mod services;
 mod session;
 mod settings_page;
@@ -36,6 +37,7 @@ use mp_core::player::{GlRenderer, LoadOptions, Player, TrackInfo, TrackKind};
 use mp_core::subtitles::Language;
 use playback::EpisodePick;
 use search::{Search, SearchAction, Status};
+use seek_preview::SeekPreviews;
 use services::Services;
 use session::{Effect, Panel, Reported, Session};
 use slint::{Model, ModelRc, SharedString, VecModel};
@@ -132,6 +134,8 @@ struct App {
     search_art: HashMap<String, slint::Image>,
     /// Recent searches, kept while the search screen is closed.
     recents: Option<mp_search::RecentSearches>,
+    /// Seek bar preview frames for the stream playing.
+    previews: SeekPreviews,
 }
 
 impl App {
@@ -449,6 +453,9 @@ impl App {
         self.last_tick = Instant::now();
         ui.set_player_open(true);
         self.load_video();
+        // Keyed by URL for now; a stable title + source key would let
+        // expiring debrid links share one cache.
+        self.previews.open(ui, &self.current_url, &self.current_url);
         self.render_player(ui);
         ui.window().request_redraw();
     }
@@ -904,6 +911,7 @@ impl App {
             tracing::warn!("stop: {e}");
         }
         self.pending_url.borrow_mut().take();
+        self.previews.close(ui);
         ui.set_player_open(false);
         self.home.sync(ui);
         self.sync_top(ui);
@@ -2223,6 +2231,11 @@ impl App {
             buffered: p.property_f64("demuxer-cache-time"),
             eof: p.property_string("eof-reached").is_some_and(|v| v == "yes"),
         });
+        // Previews hold off while the player waits for data.
+        self.previews.set_buffering(
+            p.property_string("paused-for-cache")
+                .is_some_and(|v| v == "yes"),
+        );
         if let Some(s) = self.session.as_mut() {
             let fx = s.tick(dt, reported);
             self.apply(&ui, fx);
@@ -2643,6 +2656,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         search_gen: 0,
         search_art: HashMap::new(),
         recents: None,
+        previews: SeekPreviews::new(sources::data_dir().join("thumbs")),
     }));
     ui.set_discover_items(ModelRc::from(discover_cards));
     {
@@ -2943,6 +2957,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    {
+        let a = app.clone();
+        ui.global::<SeekPreview>().on_wanted(move |t| {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+            {
+                a.previews.want(&ui, f64::from(t));
+            }
+        });
+    }
+
     // Player clock: polls mpv (or runs the mock clock) and refreshes the overlay.
     let tick_timer = slint::Timer::default();
     {
@@ -2974,6 +2999,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 sources::set_art_scale(
                     (size.width as f32 / 1920.0).min(size.height as f32 / 1080.0),
                 );
+                a.previews.poll(&ui);
                 if let Some(rx) = &backdrops {
                     while let Ok((id, buf)) = rx.try_recv() {
                         a.home.add_backdrop(&ui, id, buf);

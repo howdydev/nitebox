@@ -3,6 +3,7 @@ import { PanelItem, StatLine, FocusState, FocusScopeId } from "../theme/types.sl
 import { Icon } from "icons.slint";
 import { Button } from "buttons.slint";
 import { FocusRingFrame } from "focus-ring.slint";
+import { SeekPreview } from "../theme/seek-preview.slint";
 
 export global Fmt {
     // 75 -> "1:15", 3725 -> "1:02:05"
@@ -17,14 +18,14 @@ export global Fmt {
 }
 
 // Seek bar: played / buffered ranges, chapter gaps, a knob, and a time
-// tooltip (with a thumbnail slot) on hover, drag or focus.
+// tooltip on hover, drag or keyboard focus. The tooltip shows a preview
+// frame (SeekPreview) when one exists for that time, otherwise only the time.
 export component SeekBar {
     in property <float> position;
     in property <float> duration;
     in property <float> buffered;
     in property <[float]> chapters;
     in property <bool> focused;
-    in property <image> preview;     // placeholder until real thumbnails exist
     callback seek(float);            // seconds
     callback hovered();
     callback scrubbing(bool);
@@ -34,12 +35,22 @@ export component SeekBar {
     property <length> track-h: (root.focused || touch.has-hover || root.dragging) ? max(6px, 10px * Theme.s) : max(4px, 6px * Theme.s);
     property <float> dur: max(root.duration, 0.001);
     property <float> shown-time: root.dragging ? root.drag-time : root.position;
-    property <bool> tip-visible: root.dragging || touch.has-hover || root.focused;
+    // Focus that arrived through the pointer (hovering the bar). Once the
+    // pointer leaves, such focus must not keep the tooltip up: it used to
+    // linger at the playback position, which read as a stuck "0:00".
+    property <bool> pointer-focus;
+    changed focused => { root.pointer-focus = root.focused && touch.has-hover; }
+    // Nothing to point at until the duration is known (stream loading).
+    property <bool> tip-visible: root.duration > 0 && (root.dragging || touch.has-hover || (root.focused && !root.pointer-focus));
     property <float> tip-time: root.dragging ? root.drag-time : (touch.has-hover ? clamp(touch.mouse-x / root.width, 0, 1) * root.dur : root.position);
 
     height: 48px * Theme.s;
 
     pure function frac(t: float) -> float { return clamp(t / root.dur, 0, 1); }
+
+    // Ask for the preview frame wherever the tooltip points.
+    changed tip-time => { if (root.tip-visible) { SeekPreview.wanted(root.tip-time); } }
+    changed tip-visible => { if (root.tip-visible) { SeekPreview.wanted(root.tip-time); } }
 
     track := Rectangle {
         y: (parent.height - self.height) / 2;
@@ -93,7 +104,9 @@ export component SeekBar {
         mouse-cursor: pointer;
         pointer-event(e) => {
             if (e.kind == PointerEventKind.move) {
-                if (FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
+                // Every real move re-reports the hover, which also keeps the
+                // overlay awake while the pointer scrubs along the bar.
+                if (FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y)) { root.hovered(); }
                 if (root.dragging) { root.drag-time = clamp(self.mouse-x / root.width, 0, 1) * root.dur; }
             } else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
                 root.dragging = true;
@@ -113,11 +126,13 @@ export component SeekBar {
         }
     }
 
-    // Tooltip: thumbnail slot + time.
+    // Tooltip: preview frame (when there is one) + time.
     tip := Rectangle {
-        property <length> tip-w: 256px * Theme.s;
+        property <bool> framed: SeekPreview.available;
+        property <length> frame-w: 256px * Theme.s;
+        property <float> frame-ratio: SeekPreview.frame.height / max(1, SeekPreview.frame.width);
         property <length> anchor: root.width * root.frac(root.tip-time);
-        width: self.tip-w + Space.xs * 2;
+        width: self.framed ? self.frame-w + Space.xs * 2 : max(72px * Theme.s, time-text.preferred-width + Space.md * 2);
         height: tip-col.preferred-height;
         x: clamp(self.anchor - self.width / 2, -Space.md, root.width - self.width + Space.md);
         y: -self.height - Space.sm;
@@ -133,28 +148,19 @@ export component SeekBar {
         tip-col := VerticalLayout {
             padding: Space.xs;
             spacing: Space.xs;
-            // Thumbnail preview slot. Real frame thumbnails plug in here.
-            Rectangle {
-                height: tip.tip-w * 9 / 16;
+            if tip.framed: Rectangle {
+                height: tip.frame-w * clamp(tip.frame-ratio, 0.25, 1.5);
                 border-radius: Radius.sm;
                 clip: true;
-                background: Palette.surface;
+                background: #000000;
                 Image {
                     width: parent.width;
                     height: parent.height;
-                    source: root.preview;
-                    image-fit: cover;
-                    opacity: 0.55;
-                }
-                Text {
-                    text: "PREVIEW";
-                    font-size: Type.micro;
-                    font-weight: Type.bold;
-                    letter-spacing: Type.tracking-wide;
-                    color: #ffffffa0;
+                    source: SeekPreview.frame;
+                    image-fit: contain;
                 }
             }
-            Text {
+            time-text := Text {
                 text: Fmt.time(root.tip-time);
                 font-size: Type.label;
                 font-weight: Type.semibold;

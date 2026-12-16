@@ -1,0 +1,19 @@
+[package]
+name = "mp-thumbs"
+description = "Seek bar preview thumbnails from a background headless libmpv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tracing.workspace = true
+# Not used directly: its build script finds libmpv (MPV_DIR) on Windows.
+mp-player.workspace = true
+libmpv2 = "7.0.1"
+libmpv2-sys = "4.0.1"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+[dev-dependencies]
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
