@@ -16,6 +16,7 @@ reqwest.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 dirs = "6"
+gilrs = "0.11"
 
 [dev-dependencies]
 serde_json.workspace = true
