@@ -1,6 +1,6 @@
 [package]
 name = "mp-player"
-description = "Video player wrapper (libmpv later)"
+description = "Video player built on libmpv (OpenGL render API)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,3 +8,5 @@ publish.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+tracing.workspace = true
+libmpv2 = "7.0.1"

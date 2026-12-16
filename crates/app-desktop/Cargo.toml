@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 mp-core.workspace = true
 slint.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true

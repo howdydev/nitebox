@@ -1,14 +1,78 @@
+// The window background is drawn first, then the video (rendered by libmpv
+// in the BeforeRendering notifier), then everything below on top of it.
 export component AppWindow inherits Window {
     title: "media-player";
     preferred-width: 1280px;
     preferred-height: 720px;
-    background: #0e1116;
+    background: #000000;
 
-    Text {
-        text: "media-player";
-        color: #e6e9ef;
-        font-size: 48px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    in property <bool> paused: false;
+    in property <string> status: "";
+    callback toggle-pause();
+
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "k") {
+                root.toggle-pause();
+                return accept;
+            }
+            reject
+        }
+
+        // Bottom overlay bar
+        Rectangle {
+            y: parent.height - self.height - 32px;
+            x: (parent.width - self.width) / 2;
+            width: 420px;
+            height: 88px;
+            border-radius: 44px;
+            background: #0e1116c0;
+
+            HorizontalLayout {
+                padding: 12px;
+                spacing: 18px;
+                alignment: start;
+
+                play := TouchArea {
+                    width: 64px;
+                    height: 64px;
+                    clicked => { root.toggle-pause(); }
+                    Rectangle {
+                        border-radius: 32px;
+                        background: play.pressed ? #c8ccd4 : (play.has-hover || fs.has-focus ? #ffffff : #e6e9ef);
+                        animate background { duration: 120ms; }
+                        // Icons are drawn as shapes so they don't depend on fonts.
+                        if root.paused: Path {
+                            width: 24px;
+                            height: 26px;
+                            x: (parent.width - self.width) / 2 + 3px;
+                            y: (parent.height - self.height) / 2;
+                            fill: #0e1116;
+                            viewbox-width: 24;
+                            viewbox-height: 26;
+                            commands: "M 0 0 L 24 13 L 0 26 Z";
+                        }
+                        if !root.paused: Rectangle {
+                            width: 22px;
+                            height: 24px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            Rectangle { x: 0; width: 7px; background: #0e1116; border-radius: 2px; }
+                            Rectangle { x: parent.width - self.width; width: 7px; background: #0e1116; border-radius: 2px; }
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.status;
+                    color: #e6e9ef;
+                    font-size: 16px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
     }
+
+    init => { fs.focus(); }
 }

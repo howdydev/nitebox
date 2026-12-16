@@ -15,7 +15,7 @@ player. Windows first; an Android TV app is planned on the same core.
 | `crates/core` | public async API facade for the front-ends |
 | `crates/addons` | Stremio-compatible protocol models + HTTP client |
 | `crates/debrid` | `DebridProvider` trait |
-| `crates/player` | player API (libmpv to come) |
+| `crates/player` | libmpv player: control handle + OpenGL renderer |
 | `crates/streams`, `library`, `net`, `sync`, `torrent` | stubs |
 | `crates/devtool` | developer CLI |
 | `crates/app-desktop` | Slint desktop app |
@@ -30,7 +30,12 @@ cargo run -p devtool -- catalog <manifest-url> <type> <catalog-id>
 cargo run -p app-desktop
 ```
 
-Requires Rust (edition 2024) and the MSVC build tools on Windows.
+Requires Rust (edition 2024), the MSVC build tools, and libmpv: see
+[third_party/README.md](third_party/README.md).
+
+`app-desktop [url-or-path]` plays a video with libmpv inside the Slint window
+(defaults to the Big Buck Bunny trailer, (c) Blender Foundation, CC BY 3.0).
+Space or the on-screen button toggles pause.
 
 ## License
 
