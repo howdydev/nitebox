@@ -1,0 +1,83 @@
+import { Palette, Type, Space, Sizes, Motion, Theme } from "../theme/tokens.slint";
+import { RowData, FocusState, FocusScopeId } from "../theme/types.slint";
+import { PosterCard, LandscapeCard } from "cards.slint";
+
+// Geometry shared by the row and the home screen's vertical scrolling.
+export global RowMetrics {
+    out property <length> title-height: Type.row-title * 1.45;
+    out property <length> poster-row-height: self.title-height + Space.lg + Sizes.poster-h + Sizes.card-bleed * 2;
+    out property <length> landscape-row-height: self.title-height + Space.lg + Sizes.landscape-h + Type.label * 1.4 + Type.caption * 1.4 + Space.lg + Sizes.card-bleed * 2;
+}
+
+// A titled, horizontally scrolling row of cards. The row scrolls itself to
+// keep the focused card inside the page margins.
+export component ContentRow {
+    in property <RowData> data;
+    in property <int> lane;               // focus lane of this row
+    in property <bool> row-active;        // the row holding focus
+    in property <length> page-margin: Space.page;
+
+    property <int> focused-index: FocusState.active && FocusState.scope == FocusScopeId.home && FocusState.lane == root.lane ? FocusState.col : -1;
+    property <length> card-w: root.data.landscape ? Sizes.landscape-w : Sizes.poster-w;
+    property <length> card-h: root.data.landscape ? Sizes.landscape-h + Type.label * 1.4 + Type.caption * 1.4 + Space.lg : Sizes.poster-h;
+    property <length> stride: self.card-w + Sizes.card-gap;
+    property <length> content-w: self.page-margin * 2 + self.data.items.length * self.stride - Sizes.card-gap;
+
+    height: root.data.landscape ? RowMetrics.landscape-row-height : RowMetrics.poster-row-height;
+
+    // Keep the focused card visible: the smallest scroll that brings it
+    // inside the margins, clamped to the content.
+    function keep-focus-visible() {
+        if (root.focused-index < 0) { return; }
+        let left = root.page-margin + root.focused-index * root.stride;
+        let scroll = -flick.content-x;
+        let view = flick.width;
+        let wanted = left - scroll < root.page-margin ? left - root.page-margin
+            : (left + root.card-w - scroll > view - root.page-margin ? left + root.card-w - view + root.page-margin : scroll);
+        flick.content-x = -clamp(wanted, 0px, max(0px, root.content-w - view));
+    }
+    changed focused-index => { root.keep-focus-visible(); }
+    changed width => { root.keep-focus-visible(); }
+
+    title := Text {
+        x: root.page-margin;
+        y: 0;
+        height: RowMetrics.title-height;
+        width: root.width - root.page-margin * 2;
+        text: root.data.title;
+        font-family: Type.family-display;
+        font-size: Type.row-title;
+        font-weight: Type.semibold;
+        color: root.row-active ? Palette.text : Palette.text-dim;
+        animate color { duration: Motion.base; }
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    flick := Flickable {
+        y: RowMetrics.title-height + Space.lg - Sizes.card-bleed;
+        height: root.card-h + Sizes.card-bleed * 2;
+        content-width: root.content-w;
+        content-height: self.height;
+        animate content-x { duration: Motion.slow; easing: Motion.emphasized; }
+
+        for item[i] in root.data.items: Rectangle {
+            x: root.page-margin + i * root.stride;
+            y: Sizes.card-bleed;
+            width: root.card-w;
+            height: root.card-h;
+            if !root.data.landscape: PosterCard {
+                data: item;
+                focused: i == root.focused-index;
+                hovered => { FocusState.hover(FocusScopeId.home, root.lane, i); }
+                clicked => { FocusState.activate(FocusScopeId.home, root.lane, i); }
+            }
+            if root.data.landscape: LandscapeCard {
+                data: item;
+                focused: i == root.focused-index;
+                hovered => { FocusState.hover(FocusScopeId.home, root.lane, i); }
+                clicked => { FocusState.activate(FocusScopeId.home, root.lane, i); }
+            }
+        }
+    }
+}

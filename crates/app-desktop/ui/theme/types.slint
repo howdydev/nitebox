@@ -1,0 +1,123 @@
+// Shared data types and the bridge globals the Rust side implements.
+
+// Logical input commands. Keyboard keys are mapped to these in app.slint;
+// the Rust side also maps gamepad buttons to them (src/input.rs).
+export enum NavKey {
+    up, down, left, right,
+    next, prev,            // Tab / Shift+Tab
+    activate,              // Enter
+    back,                  // Escape / Backspace
+    play-pause,            // Space
+    fullscreen,            // F
+    mute,                  // M
+    subtitles,             // C
+    audio,                 // A
+    next-episode,          // N
+    stats,                 // I
+}
+
+export struct CardData {
+    title: string,
+    subtitle: string,
+    badge: string,
+    art: image,
+    progress: float,       // 0..1, < 0 hides the bar
+}
+
+export struct RowData {
+    title: string,
+    landscape: bool,
+    items: [CardData],
+    // Number of poster / landscape rows above this one (for vertical offset).
+    posters-before: int,
+    landscapes-before: int,
+}
+
+export struct HeroData {
+    eyebrow: string,
+    title: string,
+    meta: string,
+    rating: string,
+    description: string,
+    in-list: bool,
+}
+
+export struct PanelItem {
+    label: string,
+    detail: string,
+    selected: bool,
+}
+
+export struct StatLine {
+    label: string,
+    value: string,
+}
+
+// Everything the player overlay shows. Rust pushes a fresh copy on each tick.
+export struct PlayerView {
+    title: string,
+    episode-line: string,
+    has-episodes: bool,
+    position: float,        // seconds
+    duration: float,        // seconds
+    buffered: float,        // seconds (end of the buffered range)
+    chapters: [float],      // chapter start times in seconds
+    paused: bool,
+    volume: float,          // 0..100
+    muted: bool,
+    speed: float,
+    show-skip-intro: bool,
+    show-next-card: bool,
+    next-title: string,
+    next-line: string,
+    next-art: image,
+    next-remaining: float,  // countdown, 1 -> 0
+    next-seconds: int,
+    stats-visible: bool,
+    stats: [StatLine],
+    overlay-visible: bool,
+    fullscreen: bool,
+    panel: int,             // 0 none, 1 audio, 2 subtitles, 3 speed
+    panel-title: string,
+    panel-items: [PanelItem],
+    subtitle-label: string,
+    audio-label: string,
+    preview-art: image,
+}
+
+// Focus scopes: one shared focus model, three scopes.
+export enum FocusScopeId { home, player, panel }
+
+// The single focus state, owned by Rust (src/focus.rs). Components read it to
+// draw focus and report hover / click back through the callbacks.
+export global FocusState {
+    in property <FocusScopeId> scope: FocusScopeId.home;
+    in property <int> lane: 0;
+    in property <int> col: 0;
+    // False when nothing is focused (player overlay in passive mode).
+    in property <bool> active: true;
+
+    public pure function is(scope: FocusScopeId, lane: int, col: int) -> bool {
+        return self.active && self.scope == scope && self.lane == lane && self.col == col;
+    }
+
+    // The pointer moved over an element: focus it.
+    callback hover(FocusScopeId, int, int);
+    // The element was clicked: focus and activate it.
+    callback activate(FocusScopeId, int, int);
+}
+
+// Player commands that are not focus moves.
+export global PlayerBridge {
+    callback activity();                 // pointer moved: wake the overlay
+    callback seek-to(float);             // seconds
+    callback set-volume(float);          // 0..100
+    callback surface-clicked();
+    callback surface-double-clicked();
+    callback scrubbing(bool);            // drag on the seek bar started / ended
+}
+
+// Home commands.
+export global HomeBridge {
+    callback wheel(int);                 // +1 down / -1 up
+}

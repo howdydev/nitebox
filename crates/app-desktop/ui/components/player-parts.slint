@@ -1,0 +1,447 @@
+import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion, Elevation, Theme } from "../theme/tokens.slint";
+import { PanelItem, StatLine, FocusState, FocusScopeId } from "../theme/types.slint";
+import { Icon } from "icons.slint";
+import { Button } from "buttons.slint";
+import { FocusRingFrame } from "focus-ring.slint";
+
+export global Fmt {
+    // 75 -> "1:15", 3725 -> "1:02:05"
+    public pure function time(t: float) -> string {
+        let s = Math.max(0, Math.floor(t));
+        let h = Math.floor(s / 3600);
+        let m = Math.mod(Math.floor(s / 60), 60);
+        let sec = Math.mod(s, 60);
+        let mm = h > 0 ? (m < 10 ? "0" : "") + m : "" + m;
+        return (h > 0 ? h + ":" : "") + mm + ":" + (sec < 10 ? "0" : "") + sec;
+    }
+}
+
+// Seek bar: played / buffered ranges, chapter gaps, a knob, and a time
+// tooltip (with a thumbnail slot) on hover, drag or focus.
+export component SeekBar {
+    in property <float> position;
+    in property <float> duration;
+    in property <float> buffered;
+    in property <[float]> chapters;
+    in property <bool> focused;
+    in property <image> preview;     // placeholder until real thumbnails exist
+    callback seek(float);            // seconds
+    callback hovered();
+    callback scrubbing(bool);
+
+    property <bool> dragging;
+    property <float> drag-time;
+    property <length> track-h: (root.focused || touch.has-hover || root.dragging) ? max(6px, 10px * Theme.s) : max(4px, 6px * Theme.s);
+    property <float> dur: max(root.duration, 0.001);
+    property <float> shown-time: root.dragging ? root.drag-time : root.position;
+    property <bool> tip-visible: root.dragging || touch.has-hover || root.focused;
+    property <float> tip-time: root.dragging ? root.drag-time : (touch.has-hover ? clamp(touch.mouse-x / root.width, 0, 1) * root.dur : root.position);
+
+    height: 48px * Theme.s;
+
+    pure function frac(t: float) -> float { return clamp(t / root.dur, 0, 1); }
+
+    track := Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: root.track-h;
+        animate height { duration: Motion.fast; easing: Motion.standard; }
+        border-radius: self.height / 2;
+        background: Palette.track;
+        clip: true;
+        // Buffered range.
+        Rectangle {
+            x: 0;
+            width: parent.width * root.frac(root.buffered);
+            background: Palette.track-buffered;
+        }
+        // Played range.
+        Rectangle {
+            x: 0;
+            width: parent.width * root.frac(root.shown-time);
+            background: Palette.accent;
+        }
+        // Chapter marks: small gaps cut into the track.
+        for c in root.chapters: Rectangle {
+            visible: c > 0;
+            x: parent.width * root.frac(c) - self.width / 2;
+            width: max(2px, 4px * Theme.s);
+            background: #000000c0;
+        }
+    }
+
+    // Knob.
+    Rectangle {
+        property <length> d: (root.focused || touch.has-hover || root.dragging) ? max(14px, 24px * Theme.s) : 0px;
+        width: self.d;
+        height: self.d;
+        animate width, height { duration: Motion.fast; easing: Motion.emphasized; }
+        x: root.width * root.frac(root.shown-time) - self.width / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: Palette.text;
+        drop-shadow-blur: Elevation.e1-blur;
+        drop-shadow-color: Elevation.e1-color;
+        if root.focused: FocusRingFrame {
+            shown: true;
+            target-width: parent.width;
+            target-height: parent.height;
+            radius: parent.width / 2;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.move) {
+                if (!root.focused) { root.hovered(); }
+                if (root.dragging) { root.drag-time = clamp(self.mouse-x / root.width, 0, 1) * root.dur; }
+            } else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.dragging = true;
+                root.drag-time = clamp(self.mouse-x / root.width, 0, 1) * root.dur;
+                root.scrubbing(true);
+            } else if (e.kind == PointerEventKind.up && root.dragging) {
+                root.dragging = false;
+                root.seek(root.drag-time);
+                root.scrubbing(false);
+            } else if (e.kind == PointerEventKind.cancel && root.dragging) {
+                root.dragging = false;
+                root.scrubbing(false);
+            }
+        }
+        moved => {
+            if (root.dragging) { root.drag-time = clamp(self.mouse-x / root.width, 0, 1) * root.dur; }
+        }
+    }
+
+    // Tooltip: thumbnail slot + time.
+    tip := Rectangle {
+        property <length> tip-w: 256px * Theme.s;
+        property <length> anchor: root.width * root.frac(root.tip-time);
+        width: self.tip-w + Space.xs * 2;
+        height: tip-col.preferred-height;
+        x: clamp(self.anchor - self.width / 2, -Space.md, root.width - self.width + Space.md);
+        y: -self.height - Space.sm;
+        opacity: root.tip-visible ? 1 : 0;
+        animate opacity { duration: Motion.fast; }
+        border-radius: Radius.md;
+        background: Palette.glass-strong;
+        border-width: 1px;
+        border-color: Palette.outline;
+        drop-shadow-blur: Elevation.e2-blur;
+        drop-shadow-color: Elevation.e2-color;
+
+        tip-col := VerticalLayout {
+            padding: Space.xs;
+            spacing: Space.xs;
+            // Thumbnail preview slot. Real frame thumbnails plug in here.
+            Rectangle {
+                height: tip.tip-w * 9 / 16;
+                border-radius: Radius.sm;
+                clip: true;
+                background: Palette.surface;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.preview;
+                    image-fit: cover;
+                    opacity: 0.55;
+                }
+                Text {
+                    text: "PREVIEW";
+                    font-size: Type.micro;
+                    font-weight: Type.bold;
+                    letter-spacing: Type.tracking-wide;
+                    color: #ffffffa0;
+                }
+            }
+            Text {
+                text: Fmt.time(root.tip-time);
+                font-size: Type.label;
+                font-weight: Type.semibold;
+                color: Palette.text;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
+
+// Horizontal volume slider with drag support.
+export component VolumeSlider {
+    in property <float> value;     // 0..100
+    in property <bool> muted;
+    in property <bool> focused;
+    callback changed-value(float);
+    callback hovered();
+
+    width: 150px * Theme.s;
+    height: Sizes.control;
+
+    property <float> shown: root.muted ? 0 : clamp(root.value / 100, 0, 1);
+
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: (root.focused || touch.has-hover) ? max(6px, 8px * Theme.s) : max(4px, 6px * Theme.s);
+        animate height { duration: Motion.fast; }
+        border-radius: self.height / 2;
+        background: Palette.track;
+        Rectangle {
+            x: 0;
+            width: parent.width * root.shown;
+            border-radius: parent.border-radius;
+            background: root.focused ? Palette.accent : Palette.text;
+        }
+    }
+    Rectangle {
+        property <length> d: max(12px, 20px * Theme.s);
+        width: self.d;
+        height: self.d;
+        x: root.width * root.shown - self.width / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: Palette.text;
+        transform-scale: root.focused || touch.has-hover ? 1.15 : 1.0;
+        animate transform-scale { duration: Motion.fast; }
+        FocusRingFrame {
+            shown: root.focused;
+            target-width: parent.width;
+            target-height: parent.height;
+            radius: parent.width / 2;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.move && !root.focused) { root.hovered(); }
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.changed-value(clamp(self.mouse-x / root.width, 0, 1) * 100);
+            }
+        }
+        moved => {
+            if (self.pressed) { root.changed-value(clamp(self.mouse-x / root.width, 0, 1) * 100); }
+        }
+    }
+}
+
+// Side sheet listing tracks or speeds. Each item is its own focus lane in the
+// panel scope, so Up/Down walk the list.
+export component TrackPanel inherits Rectangle {
+    in property <string> title;
+    in property <[PanelItem]> items;
+    in property <bool> open;
+
+    width: 520px * Theme.s;
+    border-radius: Radius.lg;
+    background: Palette.glass-strong;
+    border-width: 1px;
+    border-color: Palette.outline;
+    drop-shadow-blur: Elevation.e3-blur;
+    drop-shadow-color: Elevation.e3-color;
+    opacity: root.open ? 1 : 0;
+    animate opacity { duration: Motion.base; easing: Motion.standard; }
+
+    VerticalLayout {
+        padding: Space.lg;
+        spacing: Space.xxs;
+        alignment: start;
+        Text {
+            text: root.title;
+            font-family: Type.family-display;
+            font-size: Type.title;
+            font-weight: Type.bold;
+            color: Palette.text;
+        }
+        Text {
+            text: "Esc to close";
+            font-size: Type.caption;
+            color: Palette.text-mute;
+        }
+        Rectangle { height: Space.sm; }
+        for item[i] in root.items: Rectangle {
+            property <bool> focused: FocusState.is(FocusScopeId.panel, i, 0);
+            height: max(Sizes.control, row.preferred-height);
+            border-radius: Radius.md;
+            background: self.focused ? Palette.text : (t.has-hover ? #ffffff14 : transparent);
+            animate background { duration: Motion.fast; }
+            row := HorizontalLayout {
+                padding-left: Space.md;
+                padding-right: Space.md;
+                padding-top: Space.xs;
+                padding-bottom: Space.xs;
+                spacing: Space.md;
+                VerticalLayout {
+                    alignment: center;
+                    width: Sizes.icon-sm;
+                    Icon {
+                        name: item.selected ? "check" : "";
+                        size: Sizes.icon-sm;
+                        color: focused ? Palette.on-light : Palette.accent;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: item.label;
+                        font-size: Type.body;
+                        font-weight: item.selected ? Type.semibold : Type.regular;
+                        color: focused ? Palette.on-light : Palette.text;
+                        overflow: elide;
+                    }
+                    if item.detail != "": Text {
+                        text: item.detail;
+                        font-size: Type.caption;
+                        color: focused ? #3a3c44 : Palette.text-mute;
+                        overflow: elide;
+                    }
+                }
+            }
+            t := TouchArea {
+                mouse-cursor: pointer;
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.move && !focused) { FocusState.hover(FocusScopeId.panel, i, 0); }
+                }
+                clicked => { FocusState.activate(FocusScopeId.panel, i, 0); }
+            }
+        }
+    }
+}
+
+// "Up next" card with a thumbnail slot, a countdown bar and two actions.
+export component NextEpisodeCard inherits Rectangle {
+    in property <string> next-title;
+    in property <string> next-line;
+    in property <image> art;
+    in property <float> remaining;   // 1 -> 0
+    in property <int> seconds;
+    in property <int> lane;
+
+    width: 460px * Theme.s;
+    height: col.preferred-height;
+    border-radius: Radius.lg;
+    background: Palette.glass-strong;
+    border-width: 1px;
+    border-color: Palette.outline;
+    drop-shadow-blur: Elevation.e3-blur;
+    drop-shadow-color: Elevation.e3-color;
+
+    col := VerticalLayout {
+        padding: Space.md;
+        spacing: Space.sm;
+        Rectangle {
+            height: (root.width - Space.md * 2) * 9 / 16;
+            border-radius: Radius.md;
+            clip: true;
+            background: Palette.surface;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.art;
+                image-fit: cover;
+            }
+            Rectangle { background: @linear-gradient(180deg, #00000000 50%, #000000a0 100%); }
+            // Countdown bar draining to the left.
+            Rectangle {
+                y: parent.height - self.height;
+                height: max(3px, 6px * Theme.s);
+                background: #ffffff33;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(root.remaining, 0, 1);
+                    background: Palette.accent;
+                    animate width { duration: 250ms; }
+                }
+            }
+            Text {
+                x: Space.md;
+                y: parent.height - self.height - Space.md;
+                text: "Starts in " + root.seconds + " s";
+                font-size: Type.caption;
+                font-weight: Type.semibold;
+                color: Palette.text;
+            }
+        }
+        Text {
+            text: "UP NEXT";
+            font-size: Type.micro;
+            font-weight: Type.bold;
+            letter-spacing: Type.tracking-wide;
+            color: Palette.accent;
+        }
+        Text {
+            text: root.next-title;
+            font-size: Type.body-lg;
+            font-weight: Type.bold;
+            color: Palette.text;
+            overflow: elide;
+        }
+        Text {
+            text: root.next-line;
+            font-size: Type.caption;
+            color: Palette.text-dim;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            padding-top: Space.xs;
+            spacing: Space.sm;
+            Button {
+                text: "Play now";
+                icon: "play";
+                kind: "primary";
+                button-height: Sizes.control-sm;
+                horizontal-stretch: 1;
+                focused: FocusState.is(FocusScopeId.player, root.lane, 0);
+                hovered => { FocusState.hover(FocusScopeId.player, root.lane, 0); }
+                clicked => { FocusState.activate(FocusScopeId.player, root.lane, 0); }
+            }
+            Button {
+                text: "Cancel";
+                kind: "secondary";
+                button-height: Sizes.control-sm;
+                horizontal-stretch: 1;
+                focused: FocusState.is(FocusScopeId.player, root.lane, 1);
+                hovered => { FocusState.hover(FocusScopeId.player, root.lane, 1); }
+                clicked => { FocusState.activate(FocusScopeId.player, root.lane, 1); }
+            }
+        }
+    }
+}
+
+// Playback statistics (top-right).
+export component StatsCard inherits Rectangle {
+    in property <[StatLine]> lines;
+    width: 440px * Theme.s;
+    height: col.preferred-height;
+    border-radius: Radius.md;
+    background: #0a0b0ed9;
+    border-width: 1px;
+    border-color: Palette.outline;
+    col := VerticalLayout {
+        padding: Space.md;
+        spacing: Space.xxs;
+        Text {
+            text: "PLAYBACK STATS";
+            font-size: Type.micro;
+            font-weight: Type.bold;
+            letter-spacing: Type.tracking-wide;
+            color: Palette.accent;
+        }
+        for l in root.lines: HorizontalLayout {
+            spacing: Space.md;
+            Text {
+                text: l.label;
+                width: 150px * Theme.s;
+                font-family: "Consolas";
+                font-size: Type.caption;
+                color: Palette.text-mute;
+            }
+            Text {
+                text: l.value;
+                horizontal-stretch: 1;
+                font-family: "Consolas";
+                font-size: Type.caption;
+                color: Palette.text;
+                overflow: elide;
+            }
+        }
+    }
+}

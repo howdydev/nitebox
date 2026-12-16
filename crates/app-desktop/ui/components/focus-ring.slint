@@ -1,0 +1,20 @@
+import { FocusRing, Motion } from "../theme/tokens.slint";
+
+// Accent ring drawn just outside an element. Place it as a child of the
+// element it decorates and pass that element's size and corner radius.
+export component FocusRingFrame inherits Rectangle {
+    in property <bool> shown;
+    in property <length> target-width;
+    in property <length> target-height;
+    in property <length> radius;
+    property <length> out: FocusRing.gap + FocusRing.width;
+    x: -self.out;
+    y: -self.out;
+    width: self.target-width + 2 * self.out;
+    height: self.target-height + 2 * self.out;
+    border-width: FocusRing.width;
+    border-color: FocusRing.color;
+    border-radius: self.radius + self.out;
+    opacity: self.shown ? 1 : 0;
+    animate opacity { duration: Motion.fast; easing: Motion.standard; }
+}

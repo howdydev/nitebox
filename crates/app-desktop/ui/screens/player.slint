@@ -1,0 +1,314 @@
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme } from "../theme/tokens.slint";
+import { PlayerView, FocusState, FocusScopeId, PlayerBridge } from "../theme/types.slint";
+import { Button, IconButton } from "../components/buttons.slint";
+import { Icon } from "../components/icons.slint";
+import { SeekBar, VolumeSlider, TrackPanel, NextEpisodeCard, StatsCard, Fmt } from "../components/player-parts.slint";
+
+// Player overlay. The video itself is drawn by libmpv underneath the whole
+// Slint scene, so this screen is transparent apart from its controls.
+//
+// Focus lanes (player scope), top to bottom:
+//   0  back
+//   1  skip intro | [play now, cancel] (only while one is showing)
+//   2  seek bar
+//   3  prev, -10, play/pause, +10, next, mute, volume, subtitles, audio,
+//      speed, stats, fullscreen
+// Open panels use the separate "panel" scope (one lane per item).
+export component PlayerScreen inherits Rectangle {
+    in property <PlayerView> view;
+
+    out property <int> lane-top: 0;
+    out property <int> lane-prompt: 1;
+    out property <int> lane-seek: 2;
+    out property <int> lane-controls: 3;
+
+    property <bool> shown: root.view.overlay-visible || root.view.panel != 0;
+
+    pure function f(lane: int, col: int) -> bool { return FocusState.is(FocusScopeId.player, lane, col); }
+
+    // Pointer surface: wakes the overlay, click toggles pause, double click
+    // toggles fullscreen. The cursor hides with the overlay.
+    TouchArea {
+        mouse-cursor: root.shown ? default : none;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.move) { PlayerBridge.activity(); }
+        }
+        clicked => { PlayerBridge.surface-clicked(); }
+        double-clicked => { PlayerBridge.surface-double-clicked(); }
+    }
+
+    overlay := Rectangle {
+        opacity: root.shown ? 1 : 0;
+        animate opacity { duration: Motion.overlay; easing: root.shown ? Motion.emphasized : Motion.exit; }
+        visible: self.opacity > 0.01;
+
+        // Scrims.
+        Rectangle {
+            height: parent.height * 0.3;
+            y: 0;
+            background: @linear-gradient(180deg, #000000b3 0%, #00000000 100%);
+        }
+        Rectangle {
+            height: parent.height * 0.5;
+            y: parent.height - self.height;
+            background: @linear-gradient(180deg, #00000000 0%, #0000008c 45%, #000000e0 100%);
+        }
+
+        // Top bar.
+        HorizontalLayout {
+            y: Space.xl;
+            height: Sizes.control;
+            padding-left: Space.page;
+            padding-right: Space.page;
+            spacing: Space.md;
+            alignment: start;
+            IconButton {
+                icon: "back";
+                focused: root.f(root.lane-top, 0);
+                hovered => { FocusState.hover(FocusScopeId.player, root.lane-top, 0); }
+                clicked => { FocusState.activate(FocusScopeId.player, root.lane-top, 0); }
+            }
+        }
+
+        // Bottom block.
+        bottom := VerticalLayout {
+            y: parent.height - self.height;
+            height: self.preferred-height;
+            padding-left: Space.page;
+            padding-right: Space.page;
+            padding-bottom: Space.xl;
+            spacing: Space.xs;
+
+            // Title + episode line.
+            VerticalLayout {
+                spacing: Space.xxs;
+                Text {
+                    text: root.view.episode-line;
+                    font-size: Type.label;
+                    font-weight: Type.semibold;
+                    color: Palette.accent;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.view.title;
+                    font-family: Type.family-display;
+                    font-size: Type.headline;
+                    font-weight: Type.heavy;
+                    letter-spacing: Type.tracking-tight;
+                    color: Palette.text;
+                    overflow: elide;
+                }
+            }
+
+            // Seek row.
+            HorizontalLayout {
+                padding-top: Space.sm;
+                spacing: Space.lg;
+                Text {
+                    text: Fmt.time(root.view.position);
+                    min-width: 110px * Theme.s;
+                    font-size: Type.label;
+                    font-weight: Type.semibold;
+                    color: Palette.text;
+                    vertical-alignment: center;
+                }
+                SeekBar {
+                    horizontal-stretch: 1;
+                    position: root.view.position;
+                    duration: root.view.duration;
+                    buffered: root.view.buffered;
+                    chapters: root.view.chapters;
+                    preview: root.view.preview-art;
+                    focused: root.f(root.lane-seek, 0);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-seek, 0); }
+                    seek(t) => { PlayerBridge.seek-to(t); }
+                    scrubbing(b) => { PlayerBridge.scrubbing(b); }
+                }
+                Text {
+                    text: "-" + Fmt.time(root.view.duration - root.view.position);
+                    min-width: 110px * Theme.s;
+                    horizontal-alignment: right;
+                    font-size: Type.label;
+                    font-weight: Type.semibold;
+                    color: Palette.text-dim;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Controls row.
+            HorizontalLayout {
+                spacing: Space.sm;
+                alignment: stretch;
+
+                IconButton {
+                    icon: "prev";
+                    opacity: root.view.has-episodes ? 1 : 0.4;
+                    focused: root.f(root.lane-controls, 0);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 0); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 0); }
+                }
+                IconButton {
+                    icon: "replay";
+                    label: "10";
+                    icon-size: Sizes.icon * 1.2;
+                    focused: root.f(root.lane-controls, 1);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 1); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 1); }
+                }
+                // Play / pause: the largest control, accent filled.
+                Rectangle { width: Sizes.control * 0.125; }
+                // Laid out at the common control size, drawn 25% larger.
+                play := Rectangle {
+                    property <bool> focused: root.f(root.lane-controls, 2);
+                    width: Sizes.control;
+                    height: Sizes.control;
+                    border-radius: self.width / 2;
+                    background: play-touch.pressed ? Palette.accent-pressed : Palette.accent;
+                    transform-scale: self.focused ? 1.34 : 1.25;
+                    animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+                    drop-shadow-blur: self.focused ? 30px * Theme.s : 0;
+                    drop-shadow-color: #d6f45c66;
+                    Rectangle {
+                        x: -self.border-width - 3px;
+                        y: self.x;
+                        width: parent.width - 2 * self.x;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        border-width: max(2px, 4px * Theme.s);
+                        border-color: Palette.text;
+                        opacity: play.focused ? 1 : 0;
+                        animate opacity { duration: Motion.fast; }
+                    }
+                    Icon {
+                        x: (parent.width - self.width) / 2 + (root.view.paused ? 2px : 0);
+                        y: (parent.height - self.height) / 2;
+                        name: root.view.paused ? "play" : "pause";
+                        size: Sizes.icon * 0.95;
+                        color: Palette.on-accent;
+                    }
+                    play-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.move && !play.focused) { FocusState.hover(FocusScopeId.player, root.lane-controls, 2); }
+                        }
+                        clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 2); }
+                    }
+                }
+                Rectangle { width: Sizes.control * 0.125; }
+                IconButton {
+                    icon: "forward";
+                    label: "10";
+                    icon-size: Sizes.icon * 1.2;
+                    focused: root.f(root.lane-controls, 3);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 3); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 3); }
+                }
+                IconButton {
+                    icon: "next";
+                    opacity: root.view.has-episodes ? 1 : 0.4;
+                    focused: root.f(root.lane-controls, 4);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 4); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 4); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                IconButton {
+                    icon: root.view.muted || root.view.volume <= 0 ? "mute" : "volume";
+                    active: root.view.muted;
+                    focused: root.f(root.lane-controls, 5);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 5); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 5); }
+                }
+                VolumeSlider {
+                    value: root.view.volume;
+                    muted: root.view.muted;
+                    focused: root.f(root.lane-controls, 6);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 6); }
+                    changed-value(v) => { PlayerBridge.set-volume(v); }
+                }
+                Rectangle { width: Space.sm; }
+                IconButton {
+                    icon: "subtitles";
+                    active: root.view.panel == 2;
+                    focused: root.f(root.lane-controls, 7);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 7); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 7); }
+                }
+                IconButton {
+                    icon: "audio";
+                    active: root.view.panel == 1;
+                    focused: root.f(root.lane-controls, 8);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 8); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 8); }
+                }
+                Button {
+                    text: Math.round(root.view.speed * 100) / 100 + "×";
+                    kind: "secondary";
+                    button-height: Sizes.control;
+                    min-width: Sizes.control * 1.6;
+                    focused: root.f(root.lane-controls, 9);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 9); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 9); }
+                }
+                IconButton {
+                    icon: "stats";
+                    active: root.view.stats-visible;
+                    focused: root.f(root.lane-controls, 10);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 10); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 10); }
+                }
+                IconButton {
+                    icon: root.view.fullscreen ? "windowed" : "fullscreen";
+                    focused: root.f(root.lane-controls, 11);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 11); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 11); }
+                }
+            }
+        }
+    }
+
+    // Prompts live outside the overlay so they show even when it is hidden.
+    // They sit above the title block, aligned right.
+    property <length> prompt-bottom: root.shown ? bottom.preferred-height + Space.md : Space.xxl;
+    animate prompt-bottom { duration: Motion.overlay; easing: Motion.emphasized; }
+
+    if root.view.show-skip-intro && !root.view.show-next-card: Button {
+        x: root.width - Space.page - self.width;
+        y: root.height - root.prompt-bottom - self.height;
+        text: "Skip intro";
+        icon: "chevron-right";
+        kind: "glass";
+        focused: root.f(root.lane-prompt, 0);
+        hovered => { FocusState.hover(FocusScopeId.player, root.lane-prompt, 0); }
+        clicked => { FocusState.activate(FocusScopeId.player, root.lane-prompt, 0); }
+    }
+
+    if root.view.show-next-card: NextEpisodeCard {
+        x: root.width - Space.page - self.width;
+        y: root.height - root.prompt-bottom - self.height;
+        lane: root.lane-prompt;
+        next-title: root.view.next-title;
+        next-line: root.view.next-line;
+        art: root.view.next-art;
+        remaining: root.view.next-remaining;
+        seconds: root.view.next-seconds;
+    }
+
+    if root.view.stats-visible: StatsCard {
+        x: root.width - Space.page - self.width;
+        y: Space.xl;
+        lines: root.view.stats;
+    }
+
+    // Track / speed panel: a side sheet on the right.
+    TrackPanel {
+        x: root.view.panel != 0 ? root.width - self.width - Space.xl : root.width + Space.xl;
+        animate x { duration: Motion.slow; easing: Motion.emphasized; }
+        y: Space.xl;
+        height: root.height - Space.xl * 2;
+        open: root.view.panel != 0;
+        title: root.view.panel-title;
+        items: root.view.panel-items;
+    }
+}

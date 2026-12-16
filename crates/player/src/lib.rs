@@ -85,6 +85,33 @@ impl Player {
         Ok(self.mpv.command("seek", &[&seconds.to_string(), "relative"])?)
     }
 
+    pub fn seek_absolute(&self, seconds: f64) -> Result<()> {
+        Ok(self.mpv.command("seek", &[&seconds.to_string(), "absolute"])?)
+    }
+
+    /// Stop playback and unload the current file.
+    pub fn stop(&self) -> Result<()> {
+        Ok(self.mpv.command("stop", &[])?)
+    }
+
+    /// Volume in percent (0..=100 is the normal range).
+    pub fn set_volume(&self, volume: f64) -> Result<()> {
+        Ok(self.mpv.set_property("volume", volume)?)
+    }
+
+    pub fn set_mute(&self, mute: bool) -> Result<()> {
+        Ok(self.mpv.set_property("mute", mute)?)
+    }
+
+    pub fn set_speed(&self, speed: f64) -> Result<()> {
+        Ok(self.mpv.set_property("speed", speed)?)
+    }
+
+    /// Read a numeric mpv property (e.g. "time-pos", "duration").
+    pub fn property_f64(&self, name: &str) -> Option<f64> {
+        self.mpv.get_property::<f64>(name).ok()
+    }
+
     /// Read any mpv property as a string (e.g. "hwdec-current").
     pub fn property_string(&self, name: &str) -> Option<String> {
         self.mpv.get_property::<String>(name).ok()

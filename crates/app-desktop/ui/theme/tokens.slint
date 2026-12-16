@@ -1,0 +1,146 @@
+// Design tokens for the 10-foot UI.
+//
+// Every size is authored in "TV pixels" (a 1920x1080 canvas) and multiplied
+// by `Theme.s`, so the same layout works on a TV and in a desk-sized window.
+// `Theme.s` is fed from the window size by AppWindow.
+
+export global Theme {
+    in-out property <length> window-width: 1920px;
+    in-out property <length> window-height: 1080px;
+    // Uniform scale factor. 1.0 at 1080p; floored so text stays legible in
+    // small windows (1024x640 -> 0.6).
+    out property <float> s: max(0.6, min(1.5, min(self.window-width / 1920px, self.window-height / 1080px)));
+}
+
+// Dark palette: warm ink neutrals with a single chartreuse "signal" accent.
+export global Palette {
+    // Surfaces, darkest to lightest.
+    out property <color> ink: #0a0b0e;
+    out property <color> base: #0e1015;
+    out property <color> raised: #161920;
+    out property <color> surface: #1d2129;
+    out property <color> surface-hi: #272c36;
+    out property <color> glass: #12141acc;
+    out property <color> glass-strong: #0f1116f7;
+    out property <color> outline: #ffffff1f;
+    out property <color> outline-strong: #ffffff3d;
+
+    // Content.
+    out property <color> text: #f4f2ec;
+    out property <color> text-dim: #bdb9b0;
+    out property <color> text-mute: #8a877f;
+    out property <color> on-accent: #12160a;
+    out property <color> on-light: #111216;
+
+    // Accent ("signal") and supporting hues.
+    out property <color> accent: #d6f45c;
+    out property <color> accent-soft: #d6f45c33;
+    out property <color> accent-pressed: #b9d644;
+    out property <color> cool: #8fd3e8;
+    out property <color> danger: #ff7a6b;
+
+    // Track colours for progress and seek bars.
+    out property <color> track: #ffffff2e;
+    out property <color> track-buffered: #ffffff59;
+}
+
+// Type scale (TV px at s = 1).
+export global Type {
+    out property <string> family-display: "Segoe UI Variable Display";
+    out property <string> family-text: "Segoe UI Variable Text";
+
+    out property <length> display: 76px * Theme.s;
+    out property <length> headline: 48px * Theme.s;
+    out property <length> title: 34px * Theme.s;
+    out property <length> row-title: 30px * Theme.s;
+    out property <length> body-lg: 28px * Theme.s;
+    out property <length> body: 25px * Theme.s;
+    out property <length> label: max(13px, 23px * Theme.s);
+    out property <length> caption: max(12px, 20px * Theme.s);
+    out property <length> micro: max(11px, 17px * Theme.s);
+
+    out property <int> regular: 400;
+    out property <int> medium: 500;
+    out property <int> semibold: 600;
+    out property <int> bold: 700;
+    out property <int> heavy: 800;
+
+    out property <length> tracking-tight: -1px * Theme.s;
+    out property <length> tracking-wide: 2px * Theme.s;
+}
+
+// Spacing scale, 4-based.
+export global Space {
+    out property <length> xxs: 4px * Theme.s;
+    out property <length> xs: 8px * Theme.s;
+    out property <length> sm: 12px * Theme.s;
+    out property <length> md: 16px * Theme.s;
+    out property <length> lg: 24px * Theme.s;
+    out property <length> xl: 32px * Theme.s;
+    out property <length> xxl: 48px * Theme.s;
+    out property <length> xxxl: 64px * Theme.s;
+    out property <length> huge: 96px * Theme.s;
+    // Horizontal page margin (TV title-safe area).
+    out property <length> page: 96px * Theme.s;
+}
+
+export global Radius {
+    out property <length> xs: 4px * Theme.s;
+    out property <length> sm: 8px * Theme.s;
+    out property <length> md: 14px * Theme.s;
+    out property <length> lg: 22px * Theme.s;
+    out property <length> pill: 999px;
+}
+
+// Elevation levels as drop-shadow parameters.
+export global Elevation {
+    out property <color> e1-color: #00000066;
+    out property <length> e1-blur: 12px * Theme.s;
+    out property <length> e1-y: 4px * Theme.s;
+    out property <color> e2-color: #00000088;
+    out property <length> e2-blur: 28px * Theme.s;
+    out property <length> e2-y: 10px * Theme.s;
+    out property <color> e3-color: #000000b0;
+    out property <length> e3-blur: 48px * Theme.s;
+    out property <length> e3-y: 18px * Theme.s;
+}
+
+// The focus treatment shared by every focusable element.
+export global FocusRing {
+    out property <color> color: Palette.accent;
+    out property <length> width: max(2px, 4px * Theme.s);
+    out property <length> gap: max(2px, 4px * Theme.s);
+    out property <float> card-scale: 1.07;
+    out property <float> control-scale: 1.06;
+    out property <color> glow: #d6f45c40;
+}
+
+// Motion: durations and easings.
+export global Motion {
+    out property <duration> instant: 90ms;
+    out property <duration> fast: 160ms;
+    out property <duration> base: 240ms;
+    out property <duration> slow: 380ms;
+    out property <duration> crossfade: 650ms;
+    out property <duration> overlay: 420ms;
+    // Standard: most transitions. Emphasized: things arriving. Exit: leaving.
+    out property <easing> standard: cubic-bezier(0.2, 0, 0, 1);
+    out property <easing> emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+    out property <easing> exit: cubic-bezier(0.3, 0, 0.8, 0.15);
+}
+
+// Component sizes derived from the scale.
+export global Sizes {
+    out property <length> nav-height: 96px * Theme.s;
+    out property <length> control: 64px * Theme.s;
+    out property <length> control-sm: 52px * Theme.s;
+    out property <length> icon: 28px * Theme.s;
+    out property <length> icon-sm: 22px * Theme.s;
+    out property <length> poster-w: 216px * Theme.s;
+    out property <length> poster-h: self.poster-w * 1.5;
+    out property <length> landscape-w: 400px * Theme.s;
+    out property <length> landscape-h: self.landscape-w * 9 / 16;
+    out property <length> card-gap: 28px * Theme.s;
+    // Room around a card for the scaled-up focus state and its ring.
+    out property <length> card-bleed: 30px * Theme.s;
+}

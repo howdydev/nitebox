@@ -1,0 +1,205 @@
+import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion, Elevation } from "../theme/tokens.slint";
+import { CardData } from "../theme/types.slint";
+import { FocusRingFrame } from "focus-ring.slint";
+
+// Thin progress bar used on cards.
+export component ProgressBar inherits Rectangle {
+    in property <float> value;
+    height: max(3px, 5px * self.thickness-scale);
+    in property <float> thickness-scale: 1;
+    border-radius: self.height / 2;
+    background: Palette.track;
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.value, 0, 1);
+        border-radius: parent.border-radius;
+        background: Palette.accent;
+    }
+}
+
+// Shared card behaviour: scale-up, ring, elevation, pointer routing.
+component CardFrame {
+    in property <bool> focused;
+    in property <image> art;
+    in property <length> radius: Radius.md;
+    callback clicked();
+    callback hovered();
+
+    frame := Rectangle {
+        width: root.width;
+        height: root.height;
+        transform-scale: root.focused ? FocusRing.card-scale : (touch.pressed ? 0.98 : 1.0);
+        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+        border-radius: root.radius;
+        background: Palette.surface;
+        drop-shadow-blur: root.focused ? Elevation.e3-blur : Elevation.e1-blur;
+        drop-shadow-offset-y: root.focused ? Elevation.e3-y : Elevation.e1-y;
+        drop-shadow-color: root.focused ? Elevation.e3-color : Elevation.e1-color;
+        animate drop-shadow-blur, drop-shadow-offset-y { duration: Motion.base; easing: Motion.standard; }
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: root.radius;
+            clip: true;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.art;
+                image-fit: cover;
+            }
+            @children
+            // Dim unfocused cards slightly so the focused one pops.
+            Rectangle {
+                background: #000000;
+                opacity: root.focused ? 0 : 0.12;
+                animate opacity { duration: Motion.base; }
+            }
+            // Hairline edge so dark art doesn't melt into the background.
+            Rectangle {
+                border-radius: root.radius;
+                border-width: 1px;
+                border-color: root.focused ? #ffffff40 : #ffffff14;
+            }
+        }
+
+        FocusRingFrame {
+            shown: root.focused;
+            target-width: parent.width;
+            target-height: parent.height;
+            radius: root.radius;
+        }
+
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move && !root.focused) { root.hovered(); }
+            }
+        }
+    }
+}
+
+// 2:3 poster with the title set over a bottom scrim.
+export component PosterCard {
+    in property <CardData> data;
+    in property <bool> focused;
+    callback clicked();
+    callback hovered();
+    width: Sizes.poster-w;
+    height: Sizes.poster-h;
+
+    CardFrame {
+        width: root.width;
+        height: root.height;
+        focused: root.focused;
+        art: root.data.art;
+        clicked => { root.clicked(); }
+        hovered => { root.hovered(); }
+
+        Rectangle {
+            y: parent.height * 0.45;
+            height: parent.height * 0.55;
+            background: @linear-gradient(180deg, #00000000 0%, #000000b8 100%);
+        }
+        if root.data.badge != "": Rectangle {
+            x: Space.sm;
+            y: Space.sm;
+            width: badge-text.preferred-width + Space.sm * 2 - 2px;
+            height: badge-text.preferred-height + Space.xxs * 2;
+            border-radius: Radius.xs;
+            background: Palette.accent;
+            badge-text := Text {
+                text: root.data.badge;
+                font-size: Type.micro;
+                font-weight: Type.heavy;
+                letter-spacing: 1px;
+                color: Palette.on-accent;
+            }
+        }
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding: Space.md;
+            alignment: end;
+            spacing: Space.xxs;
+            Text {
+                text: root.data.title;
+                font-family: Type.family-display;
+                font-size: Type.label;
+                font-weight: Type.bold;
+                color: Palette.text;
+                wrap: word-wrap;
+                max-lines: 3;
+                overflow: elide;
+            }
+            Text {
+                text: root.data.subtitle;
+                font-size: Type.micro;
+                font-weight: Type.medium;
+                color: Palette.text-dim;
+                overflow: elide;
+            }
+        }
+        if root.data.progress >= 0: ProgressBar {
+            x: Space.md;
+            y: parent.height - Space.sm - self.height;
+            width: parent.width - Space.md * 2;
+            value: root.data.progress;
+        }
+    }
+}
+
+// 16:9 card with title and subtitle underneath (e.g. "Continue watching").
+export component LandscapeCard {
+    in property <CardData> data;
+    in property <bool> focused;
+    callback clicked();
+    callback hovered();
+    width: Sizes.landscape-w;
+    height: Sizes.landscape-h + Space.sm + caption.preferred-height;
+
+    CardFrame {
+        width: root.width;
+        height: Sizes.landscape-h;
+        y: 0;
+        focused: root.focused;
+        art: root.data.art;
+        clicked => { root.clicked(); }
+        hovered => { root.hovered(); }
+
+        Rectangle {
+            y: parent.height * 0.55;
+            height: parent.height * 0.45;
+            background: @linear-gradient(180deg, #00000000 0%, #00000099 100%);
+        }
+        if root.data.progress >= 0: ProgressBar {
+            x: Space.md;
+            y: parent.height - Space.md - self.height;
+            width: parent.width - Space.md * 2;
+            value: root.data.progress;
+        }
+    }
+
+    caption := VerticalLayout {
+        width: root.width;
+        y: Sizes.landscape-h + Space.sm + (root.focused ? Space.md : 0);
+        animate y { duration: Motion.base; easing: Motion.emphasized; }
+        height: self.preferred-height;
+        spacing: Space.xxs;
+        Text {
+            text: root.data.title;
+            font-family: Type.family-text;
+            font-size: Type.label;
+            font-weight: Type.semibold;
+            color: root.focused ? Palette.text : Palette.text-dim;
+            overflow: elide;
+        }
+        Text {
+            text: root.data.subtitle;
+            font-size: Type.caption;
+            color: Palette.text-mute;
+            overflow: elide;
+        }
+    }
+}
