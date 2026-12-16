@@ -1,0 +1,22 @@
+[package]
+name = "mp-settings"
+description = "Settings, app config and credential storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dirs = "6"
+keyring-core = "1.1.0"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml = "1.2.3"
+tracing.workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
+
+[dev-dependencies]
+tempfile = "3.27.0"

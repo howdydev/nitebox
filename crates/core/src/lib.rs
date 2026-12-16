@@ -9,6 +9,7 @@ pub use mp_skip as skip;
 pub use mp_streams as streams;
 pub use mp_subtitles as subtitles;
 pub use mp_sync as sync;
+pub use mp_settings as settings;
 pub use mp_torrent as torrent;
 
 use mp_addons::{AddonClient, AddonError, Manifest};

@@ -19,3 +19,4 @@ mp-sync.workspace = true
 mp-torrent.workspace = true
 mp-subtitles.workspace = true
 mp-skip.workspace = true
+mp-settings.workspace = true
