@@ -113,7 +113,7 @@ pub fn render(seed: u64, w: u32, h: u32, framing: Framing) -> SharedPixelBuffer<
     };
     // Ridge parameters (Horizon).
     let ridges: Vec<(f32, f32, f32, f32)> =
-        (0..3).map(|i| (0.6 + i as f32 * 0.12, rng.range(3.0, 9.0), rng.range(0.0, 6.28), rng.range(0.02, 0.05))).collect();
+        (0..3).map(|i| (0.6 + i as f32 * 0.12, rng.range(3.0, 9.0), rng.range(0.0, std::f32::consts::TAU), rng.range(0.02, 0.05))).collect();
     // Mesh blobs.
     let blobs: Vec<(f32, f32, f32, Rgb)> = (0..4)
         .map(|i| {
