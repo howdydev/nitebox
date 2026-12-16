@@ -111,7 +111,9 @@ export component EmptyState {
 
                                 keys := FocusScope {
                                     x: Space.lg;
+                                    y: 0;
                                     width: parent.width - Space.lg * 2;
+                                    height: parent.height;
                                     property <bool> want-focus: root.field-focused;
                                     changed want-focus => {
                                         if (self.want-focus) {
@@ -140,8 +142,10 @@ export component EmptyState {
                                     }
 
                                     input := TextInput {
-                                        y: (parent.height - self.height) / 2;
+                                        y: 0;
                                         width: parent.width;
+                                        height: parent.height;
+                                        vertical-alignment: center;
                                         text <=> root.url;
                                         single-line: true;
                                         enabled: !root.busy;
@@ -160,7 +164,11 @@ export component EmptyState {
                                     }
                                     Text {
                                         visible: root.url == "";
-                                        y: (parent.height - self.height) / 2;
+                                        y: 0;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        vertical-alignment: center;
+                                        overflow: elide;
                                         text: "https://example.org/manifest.json";
                                         font-family: Type.family-text;
                                         font-size: Type.label;

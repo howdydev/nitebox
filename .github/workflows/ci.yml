@@ -17,6 +17,10 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Full debug info for every test binary filled the Linux runner's disk
+  # (ld died with SIGBUS while linking). Line tables keep backtraces useful.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
   RUSTFLAGS: -D warnings
 
 jobs:
