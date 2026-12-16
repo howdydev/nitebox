@@ -4287,6 +4287,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mp-search"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "mp-addons",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "mp-settings"
 version = "0.1.0"
 dependencies = [
