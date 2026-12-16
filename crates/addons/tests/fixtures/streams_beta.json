@@ -1,0 +1,4 @@
+{ "streams": [
+  { "infoHash": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "name": "Beta", "title": "Example Film 1080p AV1 4.2 GB Opus" },
+  { "url": "https://media.example/beta/film-1080.mkv", "name": "Beta 1080p", "description": "H.264 · 💾 9.8 GB · AAC 2.0" }
+] }

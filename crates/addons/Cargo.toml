@@ -1,6 +1,6 @@
 [package]
 name = "mp-addons"
-description = "Models and HTTP client for Stremio-compatible add-ons"
+description = "Models, HTTP client and add-on manager for Stremio-compatible add-ons"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,9 @@ thiserror.workspace = true
 reqwest.workspace = true
 url.workspace = true
 tracing.workspace = true
+tokio.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-tokio.workspace = true
+tokio = { workspace = true, features = ["net", "io-util"] }
+tempfile = "3"
