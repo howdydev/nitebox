@@ -1,0 +1,4 @@
+{ "metas": [
+  { "id": "demo:1", "type": "movie", "name": "Example One", "poster": "https://img.example/1.jpg", "posterShape": "poster", "genres": ["Drama"] },
+  { "id": "demo:2", "type": "movie", "name": "Example Two", "releaseInfo": "2008" }
+] }

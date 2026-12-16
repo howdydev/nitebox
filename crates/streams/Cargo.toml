@@ -1,0 +1,9 @@
+[package]
+name = "mp-streams"
+description = "Stream resolution and ranking (stub)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

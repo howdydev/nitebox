@@ -1,0 +1,11 @@
+[package]
+name = "mp-debrid"
+description = "Debrid provider abstraction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+async-trait = "0.1"

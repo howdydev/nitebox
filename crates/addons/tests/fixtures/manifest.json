@@ -1,0 +1,18 @@
+{
+  "id": "org.example.demo",
+  "version": "0.0.1",
+  "name": "Demo Add-on",
+  "description": "Hand-written fixture for tests",
+  "types": ["movie", "series"],
+  "resources": [
+    "catalog",
+    { "name": "meta", "types": ["movie"], "idPrefixes": ["demo:"] },
+    { "name": "stream", "types": ["movie", "series"], "idPrefixes": ["tt", "demo:"] }
+  ],
+  "catalogs": [
+    { "type": "movie", "id": "demo-top", "name": "Demo Top",
+      "extra": [{ "name": "search" }, { "name": "skip" }, { "name": "genre", "options": ["Drama", "Comedy"] }] }
+  ],
+  "behaviorHints": { "configurable": true },
+  "someUnknownField": 42
+}

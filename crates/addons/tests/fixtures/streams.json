@@ -1,0 +1,7 @@
+{ "streams": [
+  { "url": "https://media.example/video.mp4", "name": "Direct", "title": "1080p",
+    "behaviorHints": { "notWebReady": true, "bingeGroup": "demo-1080p", "proxyHeaders": { "request": { "User-Agent": "x" } } } },
+  { "infoHash": "0123456789abcdef0123456789abcdef01234567", "fileIdx": 1, "sources": ["tracker:udp://tracker.example:80"] },
+  { "ytId": "abcdefghijk" },
+  { "externalUrl": "https://example.org/watch" }
+] }

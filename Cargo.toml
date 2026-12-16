@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+mp-core = { path = "crates/core" }
+mp-addons = { path = "crates/addons" }
+mp-debrid = { path = "crates/debrid" }
+mp-streams = { path = "crates/streams" }
+mp-player = { path = "crates/player" }
+mp-library = { path = "crates/library" }
+mp-net = { path = "crates/net" }
+mp-sync = { path = "crates/sync" }
+mp-torrent = { path = "crates/torrent" }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+slint = "1.19"
+slint-build = "1.19"
+url = "2.5"

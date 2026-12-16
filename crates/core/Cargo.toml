@@ -1,0 +1,19 @@
+[package]
+name = "mp-core"
+description = "Public async API facade"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mp-addons.workspace = true
+mp-debrid.workspace = true
+mp-player.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+mp-streams.workspace = true
+mp-library.workspace = true
+mp-net.workspace = true
+mp-sync.workspace = true
+mp-torrent.workspace = true
