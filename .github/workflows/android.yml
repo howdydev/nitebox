@@ -45,7 +45,14 @@ jobs:
         env:
           MPV_ANDROID_DIR: ${{ runner.temp }}/mpv-android
         run: |
-          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          # NDK r27: newer NDK headers reject the unversioned clang target
+          # bindgen uses for armv7 ("Unversioned target triples are not
+          # supported"), and cargo-ndk overrides bindgen's clang args.
+          ndk=27.3.13750724
+          if [ ! -d "$ANDROID_HOME/ndk/$ndk" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" >/dev/null
+          fi
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk"
           crates/app-android/scripts/build-apk.sh arm64-v8a armeabi-v7a
 
       - uses: actions/upload-artifact@v4

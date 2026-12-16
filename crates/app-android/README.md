@@ -24,7 +24,9 @@ dependency versions in step.
 
 ## Build an APK
 
-Needs the Android SDK (build-tools, `platforms/android-35`), NDK r27+, Rust
+Needs the Android SDK (build-tools, `platforms/android-35`), NDK r27 (newer
+NDKs break the armv7 libmpv bindings: bindgen passes an unversioned clang
+target, which their headers reject), Rust
 targets and `cargo-ndk`:
 
 ```sh
@@ -50,7 +52,7 @@ has a name).
 
 ## Status and known gaps
 
-Built and packaged (arm64-v8a and armeabi-v7a); **not yet run on a device or
+Built and packaged (arm64-v8a locally, both ABIs in CI); **not yet run on a device or
 emulator** (the build machine has no KVM). To check on a device:
 
 1. It launches to the home screen, and the D-pad moves focus.

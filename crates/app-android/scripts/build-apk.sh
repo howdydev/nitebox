@@ -5,7 +5,7 @@
 #
 # abi: arm64-v8a (default), armeabi-v7a, x86_64. Needs:
 #   ANDROID_HOME      SDK with build-tools and platforms/android-35
-#   ANDROID_NDK_HOME  NDK r27+
+#   ANDROID_NDK_HOME  NDK r27 (see README: newer NDKs break armv7 bindgen)
 #   MPV_ANDROID_DIR   libmpv for Android (scripts/fetch-libmpv.sh)
 #   cargo-ndk         cargo install cargo-ndk
 # Output: target/apk/media-player-<profile>.apk, signed with a debug key.
