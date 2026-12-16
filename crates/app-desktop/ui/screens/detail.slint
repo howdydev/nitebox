@@ -11,7 +11,7 @@ import { Icon } from "../components/icons.slint";
 import { FocusRingFrame } from "../components/focus-ring.slint";
 
 // Three softly pulsing dots.
-component LoadingDots {
+export component LoadingDots {
     in property <length> dot: max(6px, 10px * Theme.s);
     height: self.dot;
     width: self.dot * 5;

@@ -1,7 +1,7 @@
 //! Home screen state: catalog, artwork, focus and hero / backdrop updates.
 
 use crate::art::{self, Framing};
-use crate::catalog::{Catalog, Entry, Item, Kind, Row, RowStyle};
+use crate::catalog::{Catalog, CatalogSource, Entry, Item, Kind, Row, RowStyle};
 use crate::focus::{Focus, FocusModel, Move};
 use crate::input::Command;
 use crate::sources::Request;
@@ -14,7 +14,11 @@ use std::sync::mpsc;
 pub const NAV_LANE: usize = 0;
 pub const HERO_LANE: usize = 1;
 pub const FIRST_ROW_LANE: usize = 2;
-pub const TABS: [&str; 4] = ["Home", "Movies", "Series", "Library"];
+pub const TABS: [&str; 5] = ["Home", "Discover", "Movies", "Series", "Library"];
+pub const TAB_DISCOVER: usize = 1;
+pub const TAB_MOVIES: usize = 2;
+pub const TAB_SERIES: usize = 3;
+pub const TAB_LIBRARY: usize = 4;
 /// Nav lane: the tabs, then search and settings.
 pub const NAV_LEN: usize = TABS.len() + 2;
 pub const HERO_BUTTONS: usize = 3;
@@ -158,6 +162,11 @@ pub enum HomeAction {
     },
     /// Install the add-on whose manifest URL is in the field.
     Install,
+    /// Open Discover, on a row's catalog ("See all") or the first one.
+    Discover {
+        source: Option<usize>,
+        title: Option<String>,
+    },
 }
 
 pub struct Home {
@@ -184,6 +193,8 @@ pub struct Home {
     /// Network worker, for backdrops (none for the mock catalog).
     requests: Option<mpsc::Sender<Request>>,
     requested_backdrops: HashSet<u32>,
+    /// Every browsable add-on catalog (Discover, See all).
+    pub sources: Vec<CatalogSource>,
 }
 
 impl Home {
@@ -209,6 +220,7 @@ impl Home {
             cells: HashMap::new(),
             requests: None,
             requested_backdrops: HashSet::new(),
+            sources: Vec::new(),
         };
         h.full_rows = catalog.rows.clone();
         h.reset(catalog, Mode::Ready);
@@ -249,7 +261,13 @@ impl Home {
                 } else {
                     HERO_BUTTONS
                 });
-                lens.extend(catalog.rows.iter().map(|r| r.entries.len()));
+                // Rows with a catalog end with a "See all" tile.
+                lens.extend(
+                    catalog
+                        .rows
+                        .iter()
+                        .map(|r| r.entries.len() + usize::from(r.source.is_some())),
+                );
             }
             Mode::Loading => lens.push(0),
             Mode::Empty => lens.extend([0, 2]),
@@ -292,8 +310,8 @@ impl Home {
             )
         };
         match tab {
-            1 | 2 => {
-                let want_series = tab == 2;
+            TAB_MOVIES | TAB_SERIES => {
+                let want_series = tab == TAB_SERIES;
                 // This type's titles from each add-on row (mixed rows are
                 // filtered down to it).
                 let mut rows: Vec<Row> = self
@@ -303,6 +321,7 @@ impl Home {
                     .map(|r| Row {
                         title: r.title.clone(),
                         style: r.style,
+                        source: r.source,
                         entries: r
                             .entries
                             .iter()
@@ -336,6 +355,7 @@ impl Home {
                 rows.extend(by_genre.into_iter().take(8).map(|(genre, ids)| {
                     Row {
                         title: genre,
+                        source: None,
                         style: RowStyle::Poster,
                         entries: ids
                             .into_iter()
@@ -349,7 +369,7 @@ impl Home {
                 }));
                 rows
             }
-            3 => {
+            TAB_LIBRARY => {
                 let mut rows = Vec::new();
                 let resume: Vec<Entry> = self
                     .full_rows
@@ -361,6 +381,7 @@ impl Home {
                 if !resume.is_empty() {
                     rows.push(Row {
                         title: "Continue watching".into(),
+                        source: None,
                         style: RowStyle::Landscape,
                         entries: resume,
                     });
@@ -384,6 +405,7 @@ impl Home {
                 if !list.is_empty() {
                     rows.push(Row {
                         title: "My List".into(),
+                        source: None,
                         style: RowStyle::Poster,
                         entries: list,
                     });
@@ -392,6 +414,7 @@ impl Home {
                 if !watched.is_empty() {
                     rows.push(Row {
                         title: "Watched".into(),
+                        source: None,
                         style: RowStyle::Poster,
                         entries: watched,
                     });
@@ -430,7 +453,7 @@ impl Home {
         ui.set_rows(self.row_models());
         ui.set_home_state(if empty { 3 } else { 0 });
         ui.set_page_message(
-            if empty && tab == 3 {
+            if empty && tab == TAB_LIBRARY {
                 "Your library is empty. Add titles to My List from a poster's menu or a title's page, and what you start watching will show up here."
             } else if empty {
                 "Nothing here yet. Your add-ons don't list any titles of this type."
@@ -443,8 +466,9 @@ impl Home {
     }
 
     /// Show real rows from the add-ons. Artwork arrives later.
-    pub fn set_catalog(&mut self, ui: &AppWindow, catalog: Catalog) {
+    pub fn set_catalog(&mut self, ui: &AppWindow, catalog: Catalog, sources: Vec<CatalogSource>) {
         self.art = ArtSet::empty();
+        self.sources = sources;
         self.full_rows = catalog.rows.clone();
         self.reset(catalog, Mode::Ready);
         self.install(ui);
@@ -493,8 +517,8 @@ impl Home {
         if !self.in_list.remove(&id) {
             self.in_list.insert(id);
         }
-        if self.active_tab == 3 {
-            self.show_tab(ui, 3, false);
+        if self.active_tab == TAB_LIBRARY {
+            self.show_tab(ui, TAB_LIBRARY, false);
         }
         self.sync_hero(ui);
     }
@@ -521,8 +545,8 @@ impl Home {
         if !self.watched.remove(&id) {
             self.watched.insert(id);
         }
-        if self.active_tab == 3 {
-            self.show_tab(ui, 3, false);
+        if self.active_tab == TAB_LIBRARY {
+            self.show_tab(ui, TAB_LIBRARY, false);
         }
     }
 
@@ -586,6 +610,7 @@ impl Home {
                     items: ModelRc::from(model),
                     posters_before: posters,
                     landscapes_before: landscapes,
+                    see_all: row.source.is_some(),
                 };
                 if landscape {
                     landscapes += 1;
@@ -597,6 +622,32 @@ impl Home {
             .collect();
         self.row_cards = row_cards;
         ModelRc::new(VecModel::from(rows))
+    }
+
+    /// A poster card for a title (Discover's grid).
+    pub fn poster_card(&self, id: u32) -> Option<CardData> {
+        self.card(
+            &Entry {
+                item: id,
+                progress: None,
+                episode: None,
+            },
+            false,
+        )
+    }
+
+    /// "See all" for the row in a focus lane: its catalog and title.
+    pub fn see_all_at(&self, lane: usize) -> HomeAction {
+        let row = lane
+            .checked_sub(FIRST_ROW_LANE)
+            .and_then(|r| self.catalog.rows.get(r));
+        match row {
+            Some(r) if r.source.is_some() && self.mode == Mode::Ready => HomeAction::Discover {
+                source: r.source,
+                title: Some(r.title.clone()),
+            },
+            _ => HomeAction::None,
+        }
     }
 
     fn card(&self, e: &Entry, landscape: bool) -> Option<CardData> {
@@ -732,6 +783,10 @@ impl Home {
             return HomeAction::None;
         };
         match f.lane {
+            NAV_LANE if f.col == TAB_DISCOVER => HomeAction::Discover {
+                source: None,
+                title: None,
+            },
             NAV_LANE if f.col < TABS.len() => {
                 self.show_tab(ui, f.col, true);
                 HomeAction::None
@@ -780,7 +835,7 @@ impl Home {
                     episode: e.episode,
                     progress: e.progress,
                 },
-                None => HomeAction::None,
+                None => self.see_all_at(f.lane),
             },
         }
     }
@@ -950,7 +1005,11 @@ mod tests {
         assert_eq!(h.focus.len(NAV_LANE), NAV_LEN);
         assert_eq!(h.focus.len(HERO_LANE), HERO_BUTTONS);
         for (i, row) in h.catalog.rows.iter().enumerate() {
-            assert_eq!(h.focus.len(FIRST_ROW_LANE + i), row.entries.len());
+            // Rows with a catalog end with a "See all" tile.
+            assert_eq!(
+                h.focus.len(FIRST_ROW_LANE + i),
+                row.entries.len() + usize::from(row.source.is_some())
+            );
         }
     }
 

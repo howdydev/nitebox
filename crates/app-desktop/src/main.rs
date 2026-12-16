@@ -8,6 +8,7 @@
 mod art;
 mod catalog;
 mod detail;
+mod discover;
 mod focus;
 mod gamepad;
 mod home;
@@ -18,12 +19,13 @@ mod session;
 mod sources;
 
 use detail::{Detail, DetailAction, Load};
+use discover::{Discover, DiscoverAction, PanelButton};
 use home::{Home, HomeAction, Mode};
 use input::Command;
 use menu::{Menu, MenuAction, MenuOutcome, MenuState};
 use mp_core::player::{GlRenderer, Player};
 use session::{Effect, Panel, Reported, Session};
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Model, ModelRc, SharedString, VecModel};
 use sources::{Event, Request};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -73,6 +75,11 @@ struct App {
     thumbs_requested: HashSet<usize>,
     /// The context menu, over everything but the player.
     menu: Option<Menu>,
+    /// Discover / See all, over the home screen (under the detail page).
+    discover: Option<Discover>,
+    discover_cards: Rc<VecModel<CardData>>,
+    /// Full meta for the title selected in Discover (cast, trailer...).
+    discover_meta: Option<(u32, Box<mp_core::addons::MetaItem>)>,
 }
 
 impl App {
@@ -83,6 +90,9 @@ impl App {
     /// A key, gamepad or remote command. After it is handled, pages scroll
     /// the focused element into view (see `FocusState.key-seq`).
     fn command(&mut self, cmd: Command) -> bool {
+        if let (Some(d), Some(ui)) = (self.discover.as_mut(), self.ui.upgrade()) {
+            d.cols = ui.get_discover_cols().max(1) as usize;
+        }
         let handled = self.command_inner(cmd);
         if let Some(ui) = self.ui() {
             let g = ui.global::<FocusState>();
@@ -111,6 +121,16 @@ impl App {
             self.render_detail(&ui);
             return handled;
         }
+        if let Some(d) = self.discover.as_mut() {
+            let (handled, action) = d.command(cmd);
+            let more = d.near_end();
+            self.discover_action(&ui, action);
+            if more {
+                self.discover_load(&ui);
+            }
+            self.render_discover(&ui);
+            return handled;
+        }
         let (handled, action) = self.home.command(&ui, cmd);
         self.home_action(&ui, action);
         handled
@@ -134,7 +154,15 @@ impl App {
                         self.render_detail(&ui);
                     }
                 }
-                FocusScopeId::Home if self.detail.is_none() => self.home.hover(&ui, lane, col),
+                FocusScopeId::Discover if self.detail.is_none() => {
+                    if let Some(d) = self.discover.as_mut() {
+                        d.hover(lane, col);
+                        self.render_discover(&ui);
+                    }
+                }
+                FocusScopeId::Home if self.detail.is_none() && self.discover.is_none() => {
+                    self.home.hover(&ui, lane, col)
+                }
                 _ => {}
             }
             return;
@@ -168,7 +196,14 @@ impl App {
                         self.render_detail(&ui);
                     }
                 }
-                FocusScopeId::Home if self.detail.is_none() => {
+                FocusScopeId::Discover if self.detail.is_none() => {
+                    if let Some(d) = self.discover.as_mut() {
+                        let action = d.click(lane, col);
+                        self.discover_action(&ui, action);
+                        self.render_discover(&ui);
+                    }
+                }
+                FocusScopeId::Home if self.detail.is_none() && self.discover.is_none() => {
                     let action = self.home.click(&ui, lane, col);
                     self.home_action(&ui, action);
                 }
@@ -200,7 +235,18 @@ impl App {
         if self.menu.is_some() {
             self.close_menu(&ui);
         }
-        if scope == FocusScopeId::Home && self.detail.is_none() {
+        if scope == FocusScopeId::Discover && self.detail.is_none() {
+            let id = self
+                .discover
+                .as_ref()
+                .and_then(|d| d.items.get(col).copied());
+            if let Some(id) = id {
+                let progress = self.home.progress_of(id, None);
+                self.open_menu(&ui, id, None, progress, true);
+            }
+            return;
+        }
+        if scope == FocusScopeId::Home && self.detail.is_none() && self.discover.is_none() {
             let action = self.home.context(&ui, lane, col);
             self.home_action(&ui, action);
         }
@@ -221,6 +267,7 @@ impl App {
         match action {
             HomeAction::None => {}
             HomeAction::Install => self.install(ui),
+            HomeAction::Discover { source, title } => self.open_discover(ui, source, title),
             HomeAction::Play { item, episode } => self.play(ui, item, episode, None, None),
             HomeAction::Details {
                 item,
@@ -249,6 +296,11 @@ impl App {
         let Some(it) = self.home.item(item).cloned() else {
             return;
         };
+        // A series without a chosen episode: pick one on its page first.
+        if url.is_none() && episode.is_none() && matches!(it.kind, catalog::Kind::Series { .. }) {
+            self.open_detail(ui, item, None, None);
+            return;
+        }
         self.current_url = match url {
             Some(u) => u,
             None => {
@@ -301,9 +353,7 @@ impl App {
         self.pending_url.borrow_mut().take();
         ui.set_player_open(false);
         self.home.sync(ui);
-        if self.detail.is_some() {
-            self.render_detail(ui);
-        }
+        self.sync_top(ui);
     }
 
     // ---- detail page -------------------------------------------------------
@@ -354,7 +404,281 @@ impl App {
         let mut v = ui.get_detail();
         v.open = false;
         ui.set_detail(v);
+        self.sync_top(ui);
+    }
+
+    /// Re-push the focus of the topmost page (detail, Discover or home).
+    fn sync_top(&mut self, ui: &AppWindow) {
+        if self.detail.is_some() {
+            self.render_detail(ui);
+        } else if self.discover.is_some() {
+            self.render_discover(ui);
+        } else {
+            self.home.sync(ui);
+        }
+    }
+
+    // ---- Discover / See all -------------------------------------------------
+
+    fn open_discover(&mut self, ui: &AppWindow, source: Option<usize>, title: Option<String>) {
+        let mut d = Discover::new(self.home.sources.clone(), source, title);
+        d.cols = ui.get_discover_cols().max(1) as usize;
+        self.discover = Some(d);
+        self.discover_cards.set_vec(Vec::new());
+        self.discover_meta = None;
+        self.discover_load(ui);
+        self.render_discover(ui);
+    }
+
+    fn close_discover(&mut self, ui: &AppWindow) {
+        self.discover = None;
+        self.discover_cards.set_vec(Vec::new());
+        self.discover_meta = None;
+        let mut v = ui.get_discover();
+        v.open = false;
+        v.dropdown = -1;
+        ui.set_discover(v);
         self.home.sync(ui);
+    }
+
+    /// Ask for the next page if the grid wants one.
+    fn discover_load(&mut self, ui: &AppWindow) {
+        let Some(d) = self.discover.as_mut() else {
+            return;
+        };
+        let Some((query, skip)) = d.next_page() else {
+            return;
+        };
+        let Some(src) = d.current().cloned() else {
+            return;
+        };
+        let genre = d.genre.clone();
+        match &self.requests {
+            Some(tx) => {
+                let _ = tx.send(Request::Browse {
+                    query,
+                    source: src,
+                    genre,
+                    skip,
+                });
+            }
+            None => {
+                let ids = catalog::mock_page(
+                    &self.home.catalog.items,
+                    &src,
+                    genre.as_deref(),
+                    skip,
+                    discover::MOCK_PAGE,
+                );
+                self.discover_page(ui, query, Ok(ids));
+            }
+        }
+    }
+
+    /// A page of titles arrived.
+    fn discover_page(&mut self, ui: &AppWindow, query: u64, result: Result<Vec<u32>, String>) {
+        let Some(d) = self.discover.as_mut() else {
+            return;
+        };
+        let before = d.items.len();
+        if !d.add_page(query, result) {
+            return;
+        }
+        let new: Vec<u32> = d.items[before..].to_vec();
+        let first = d.after_first_page();
+        let mut posters = Vec::new();
+        for &id in &new {
+            if let Some(card) = self.home.poster_card(id) {
+                self.discover_cards.push(card);
+            }
+            if !self.home.art.poster.contains_key(&id)
+                && let Some(url) = self.home.item(id).and_then(|i| i.poster_url.clone())
+            {
+                posters.push((id, url));
+            }
+        }
+        if let (Some(tx), false) = (&self.requests, posters.is_empty()) {
+            let _ = tx.send(Request::Posters(posters));
+        }
+        if let Some(a) = first {
+            self.discover_action(ui, a);
+        }
+        self.render_discover(ui);
+    }
+
+    fn discover_action(&mut self, ui: &AppWindow, action: DiscoverAction) {
+        match action {
+            DiscoverAction::None => {}
+            DiscoverAction::Close => self.close_discover(ui),
+            DiscoverAction::Reload => {
+                self.discover_cards.set_vec(Vec::new());
+                self.discover_meta = None;
+                self.discover_load(ui);
+            }
+            DiscoverAction::Open(id) => {
+                let progress = self.home.progress_of(id, None);
+                self.open_detail(ui, id, None, progress);
+            }
+            DiscoverAction::Menu(id) => {
+                let progress = self.home.progress_of(id, None);
+                self.open_menu(ui, id, None, progress, false);
+            }
+            DiscoverAction::Trailer(id) => {
+                if let Some((_, m)) = self.discover_meta.as_ref().filter(|(i, _)| *i == id)
+                    && let Some(yt) = m.trailer_youtube_id()
+                {
+                    open_url(&format!("https://www.youtube.com/watch?v={yt}"));
+                }
+            }
+            DiscoverAction::ToggleList(id) => self.home.toggle_list(ui, id),
+            DiscoverAction::ToggleWatched(id) => self.home.toggle_watched(ui, id),
+            DiscoverAction::Select(id) => {
+                self.discover_meta = None;
+                self.home.request_backdrop(id);
+                if let (Some(tx), Some((type_, sid))) = (
+                    &self.requests,
+                    self.home.item(id).and_then(|i| i.source.clone()),
+                ) {
+                    let _ = tx.send(Request::Meta {
+                        item: id,
+                        type_,
+                        id: sid,
+                    });
+                }
+            }
+        }
+    }
+
+    fn render_discover(&mut self, ui: &AppWindow) {
+        let Some(d) = self.discover.as_ref() else {
+            return;
+        };
+        let (state, message) = match &d.error {
+            Some(e) => (3, format!("Couldn't load this catalog. {e}")),
+            None if !d.items.is_empty() => (0, String::new()),
+            None if d.sources.is_empty() => (
+                2,
+                "None of your add-ons has a catalog to browse. Install one with catalogs from Settings.".to_owned(),
+            ),
+            None if d.done => (
+                2,
+                match &d.genre {
+                    Some(g) => format!("Nothing in this catalog for {g}."),
+                    None => "Nothing in this catalog.".to_owned(),
+                },
+            ),
+            None => (1, String::new()),
+        };
+        let filters: Vec<SharedString> = d.filter_labels().iter().map(|l| l.into()).collect();
+        let (options, option_selected) = match d.dropdown {
+            Some(w) => d.options(w),
+            None => (Vec::new(), 0),
+        };
+        let sel = d.selected_item().and_then(|id| self.home.item(id).cloned());
+        let meta = self
+            .discover_meta
+            .as_ref()
+            .filter(|(i, _)| sel.as_ref().is_some_and(|s| s.id == *i))
+            .map(|(_, m)| m);
+        let mut view = DiscoverView {
+            open: true,
+            title: d.title.as_str().into(),
+            filters: ModelRc::new(VecModel::from(filters)),
+            dropdown: d.dropdown.map_or(-1, |w| w as i32),
+            options: ModelRc::new(VecModel::from(
+                options
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect::<Vec<_>>(),
+            )),
+            option_selected: option_selected as i32,
+            state,
+            message: message.into(),
+            loading_more: d.loading && !d.items.is_empty(),
+            selected: d.selected.map_or(-1, |i| i as i32),
+            panel: sel.is_some(),
+            ..Default::default()
+        };
+        if let Some(it) = &sel {
+            let series = matches!(it.kind, catalog::Kind::Series { .. });
+            let length = match it.kind {
+                catalog::Kind::Movie if it.runtime_min > 0 => catalog::fmt_runtime(it.runtime_min),
+                catalog::Kind::Series { seasons } if seasons > 1 => format!("{seasons} seasons"),
+                catalog::Kind::Series { seasons: 1 } => "1 season".into(),
+                catalog::Kind::Series { .. } => "Series".into(),
+                catalog::Kind::Movie => String::new(),
+            };
+            let runtime = meta
+                .and_then(|m| m.runtime.clone())
+                .filter(|_| it.runtime_min == 0 && !series);
+            view.p_meta = [
+                (it.year > 0).then(|| it.year.to_string()),
+                runtime.or((!length.is_empty()).then_some(length)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("   ·   ")
+            .into();
+            view.p_title = it.title.as_str().into();
+            view.p_rating = it.rating.as_str().into();
+            let desc = meta
+                .and_then(|m| m.description.clone())
+                .filter(|t| t.len() > it.description.len())
+                .unwrap_or_else(|| it.description.clone());
+            view.p_description = desc.into();
+            let genres = if it.genres.is_empty() {
+                meta.map(|m| m.genres.clone()).unwrap_or_default()
+            } else {
+                it.genres.clone()
+            };
+            view.p_genres = genres.join(" · ").into();
+            if let Some(m) = meta {
+                let mut cast = m.people("Cast", &m.cast);
+                cast.truncate(6);
+                view.p_cast = cast.join(", ").into();
+                let mut dirs = m.people("Directors", &m.director);
+                if dirs.is_empty() {
+                    dirs = m.people("Director", &m.director);
+                }
+                dirs.truncate(3);
+                view.p_directors = dirs.join(", ").into();
+            }
+            view.p_backdrop = self
+                .home
+                .art
+                .backdrop
+                .get(&it.id)
+                .or(self.home.art.poster.get(&it.id))
+                .cloned()
+                .unwrap_or_default();
+            let in_list = self.home.in_list(it.id);
+            let watched = self.home.watched(it.id);
+            let buttons: Vec<MenuItemData> = d
+                .panel_buttons()
+                .into_iter()
+                .map(|b| {
+                    let (label, icon) = match b {
+                        PanelButton::Open if series => ("Show", "info"),
+                        PanelButton::Open => ("Play", "play"),
+                        PanelButton::Trailer => ("", "film"),
+                        PanelButton::List if in_list => ("on", "check"),
+                        PanelButton::List => ("", "plus"),
+                        PanelButton::Watched if watched => ("on", "eye"),
+                        PanelButton::Watched => ("", "eye"),
+                    };
+                    MenuItemData {
+                        label: label.into(),
+                        icon: icon.into(),
+                    }
+                })
+                .collect();
+            view.p_buttons = ModelRc::new(VecModel::from(buttons));
+        }
+        ui.set_discover(view);
+        if self.menu.is_none() && self.detail.is_none() {
+            set_focus(ui, FocusScopeId::Discover, d.ui_focus(), true);
+        }
     }
 
     fn detail_action(&mut self, ui: &AppWindow, action: DetailAction) {
@@ -665,11 +989,7 @@ impl App {
         let mut v = ui.get_menu();
         v.open = false;
         ui.set_menu(v);
-        if self.detail.is_some() {
-            self.render_detail(ui);
-        } else {
-            self.home.sync(ui);
-        }
+        self.sync_top(ui);
     }
 
     fn menu_outcome(&mut self, ui: &AppWindow, out: MenuOutcome) {
@@ -683,8 +1003,14 @@ impl App {
                 match action {
                     MenuAction::Play => self.play(ui, m.item, m.episode, None, None),
                     MenuAction::Details => self.open_detail(ui, m.item, m.episode, progress),
-                    MenuAction::ToggleList => self.home.toggle_list(ui, m.item),
-                    MenuAction::ToggleWatched => self.home.toggle_watched(ui, m.item),
+                    MenuAction::ToggleList => {
+                        self.home.toggle_list(ui, m.item);
+                        self.sync_top(ui);
+                    }
+                    MenuAction::ToggleWatched => {
+                        self.home.toggle_watched(ui, m.item);
+                        self.sync_top(ui);
+                    }
                     MenuAction::RemoveFromContinue => {
                         self.home.remove_from_continue(ui, m.item, false)
                     }
@@ -774,10 +1100,19 @@ impl App {
                 ui.set_install_busy(false);
                 self.home.set_mode(ui, Mode::Empty);
             }
-            Event::Home(catalog) => {
+            Event::Home(catalog, sources) => {
                 ui.set_install_busy(false);
                 ui.set_install_message(SharedString::new());
-                self.home.set_catalog(ui, catalog);
+                self.home.set_catalog(ui, catalog, sources);
+            }
+            Event::Browse { query, result, .. } => {
+                let ids = result.map(|metas| {
+                    metas
+                        .into_iter()
+                        .map(|m| self.home.catalog.intern(m))
+                        .collect()
+                });
+                self.discover_page(ui, query, ids);
             }
             Event::LoadFailed(why) => {
                 tracing::warn!("home: {why}");
@@ -795,16 +1130,40 @@ impl App {
                 ui.set_install_error(true);
                 ui.set_install_message(format!("Couldn't install that add-on: {why}").into());
             }
-            Event::Poster { item, image } => self.home.add_poster(item, image),
+            Event::Poster { item, image } => {
+                self.home.add_poster(item, image);
+                if let Some(d) = self.discover.as_ref() {
+                    let img = self.home.art.poster.get(&item).cloned().unwrap_or_default();
+                    for (i, _) in d.items.iter().enumerate().filter(|(_, id)| **id == item) {
+                        if let Some(mut c) = self.discover_cards.row_data(i) {
+                            c.art = img.clone();
+                            self.discover_cards.set_row_data(i, c);
+                        }
+                    }
+                }
+            }
             Event::Backdrop { item, image } => {
                 self.home.add_backdrop(ui, item, image);
                 if self.detail.as_ref().is_some_and(|d| d.item == item) {
                     self.render_detail(ui);
                 }
+                if self.discover.as_ref().and_then(Discover::selected_item) == Some(item) {
+                    self.render_discover(ui);
+                }
             }
-            ev @ (Event::Meta { .. } | Event::Streams { .. } | Event::Thumb { .. }) => {
-                self.detail_event(ui, ev)
+            Event::Meta { item, result } => {
+                if let (Some(d), Ok(m)) = (self.discover.as_mut(), result.as_ref())
+                    && d.selected_item() == Some(item)
+                {
+                    d.has_trailer = m.trailer_youtube_id().is_some();
+                    self.discover_meta = Some((item, m.clone()));
+                    if self.detail.is_none() {
+                        self.render_discover(ui);
+                    }
+                }
+                self.detail_event(ui, Event::Meta { item, result })
             }
+            ev @ (Event::Streams { .. } | Event::Thumb { .. }) => self.detail_event(ui, ev),
         }
     }
 
@@ -997,7 +1356,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let catalog = catalog::mock();
         let art = home::ArtSet::generate(&catalog);
         tracing::info!("mock catalog: generated artwork in {:?}", started.elapsed());
-        let home = Home::new(catalog, art);
+        let mut home = Home::new(catalog, art);
+        home.sources = catalog::mock_sources(&home.catalog.items);
         let backdrops = home::ArtSet::spawn_backdrops(home.backdrop_order());
         (home, None, None, Some(backdrops))
     } else {
@@ -1017,6 +1377,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_install_url(url.into());
     }
 
+    let discover_cards = Rc::new(VecModel::<CardData>::default());
     let app = Rc::new(RefCell::new(App {
         ui: ui.as_weak(),
         home,
@@ -1033,7 +1394,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         detail_thumbs: HashMap::new(),
         thumbs_requested: HashSet::new(),
         menu: None,
+        discover: None,
+        discover_cards: discover_cards.clone(),
+        discover_meta: None,
     }));
+    ui.set_discover_items(ModelRc::from(discover_cards));
+    {
+        let db = ui.global::<DiscoverBridge>();
+        let a = app.clone();
+        db.on_near_end(move || {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && a.discover.is_some()
+            {
+                a.discover_load(&ui);
+                a.render_discover(&ui);
+            }
+        });
+        let a = app.clone();
+        db.on_double_clicked(move |i| {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(d) = a.discover.as_mut()
+            {
+                let action = d.double_click(i.max(0) as usize);
+                a.discover_action(&ui, action);
+                a.render_discover(&ui);
+            }
+        });
+    }
 
     {
         let weak = ui.as_weak();
@@ -1139,6 +1528,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 && let Some(ui) = a.ui()
             {
                 a.close_menu(&ui);
+            }
+        });
+        let a = app.clone();
+        hb.on_see_all(move |lane| {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && a.discover.is_none()
+                && a.detail.is_none()
+            {
+                let action = a.home.see_all_at(lane.max(0) as usize);
+                a.home_action(&ui, action);
             }
         });
         let a = app.clone();
@@ -1270,4 +1670,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _perf_timer = perf::init();
     ui.run()?;
     Ok(())
+}
+
+/// Open a web page in the default browser (trailers).
+fn open_url(url: &str) {
+    #[cfg(windows)]
+    let r = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    if let Err(e) = r {
+        tracing::warn!("open {url}: {e}");
+    }
 }

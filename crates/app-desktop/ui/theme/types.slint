@@ -32,6 +32,8 @@ export struct RowData {
     // Number of poster / landscape rows above this one (for vertical offset).
     posters-before: int,
     landscapes-before: int,
+    // The row's add-on catalog can be browsed: "See all" button and tile.
+    see-all: bool,
 }
 
 export struct HeroData {
@@ -136,7 +138,7 @@ export struct DetailView {
 }
 
 // Focus scopes: one shared focus model, three scopes.
-export enum FocusScopeId { home, player, panel, detail, menu }
+export enum FocusScopeId { home, player, panel, detail, menu, discover }
 
 // The single focus state, owned by Rust (src/focus.rs). Components read it to
 // draw focus and report hover / click back through the callbacks.
@@ -204,7 +206,38 @@ export global PlayerBridge {
 }
 
 // Home commands.
+// Discover / See all: a filterable, endless poster grid with a side panel.
+export struct DiscoverView {
+    open: bool,
+    title: string,
+    filters: [string],         // type, catalog, genre labels
+    dropdown: int,             // open filter, -1 none
+    options: [string],
+    option-selected: int,
+    state: int,                // 0 grid, 1 loading, 2 empty, 3 error
+    message: string,
+    loading-more: bool,
+    selected: int,             // selected card, -1 none
+    panel: bool,
+    p-title: string,
+    p-meta: string,
+    p-rating: string,
+    p-description: string,
+    p-genres: string,
+    p-cast: string,
+    p-directors: string,
+    p-backdrop: image,
+    p-buttons: [MenuItemData], // first is the main action
+}
+
+export global DiscoverBridge {
+    callback near-end();
+    callback double-clicked(int);
+}
+
 export global HomeBridge {
+    // "See all" on the row in this focus lane.
+    callback see-all(int);
     // A navigation key pressed while the URL field has keyboard focus
     // (arrows other than Left/Right, Tab, Esc). Returns whether it was used.
     callback field-key(NavKey) -> bool;

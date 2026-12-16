@@ -4,13 +4,14 @@
 // transparent apart from its overlay.
 
 import { Theme, Palette } from "theme/tokens.slint";
-import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView } from "theme/types.slint";
+import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, DiscoverView, DiscoverBridge } from "theme/types.slint";
 import { DetailScreen } from "screens/detail.slint";
+import { DiscoverScreen } from "screens/discover.slint";
 import { ContextMenu } from "components/context-menu.slint";
 import { HomeScreen } from "screens/home.slint";
 import { PlayerScreen } from "screens/player.slint";
 
-export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, Theme }
+export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, DiscoverView, DiscoverBridge, Theme }
 
 export component AppWindow inherits Window {
     title: "media player";
@@ -38,6 +39,11 @@ export component AppWindow inherits Window {
     // Detail page and context menu (over the home screen).
     in property <DetailView> detail;
     in property <MenuView> menu;
+
+    // Discover / See all (over the home screen, under the detail page).
+    in property <DiscoverView> discover;
+    in property <[CardData]> discover-items;
+    out property <int> discover-cols: discover-screen.cols;
 
     // Player.
     in property <bool> player-open;
@@ -91,6 +97,16 @@ export component AppWindow inherits Window {
             install-error: root.install-error;
             install-url <=> root.install-url;
             release-focus => { keys.focus(); }
+        }
+
+        discover-screen := DiscoverScreen {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            visible: root.discover.open && !root.player-open;
+            view: root.discover;
+            items: root.discover-items;
         }
 
         if !root.player-open: DetailScreen {

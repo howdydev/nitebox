@@ -187,6 +187,85 @@ pub struct MetaItem {
     pub genres: Vec<String>,
     #[serde(default)]
     pub videos: Vec<Video>,
+    #[serde(default)]
+    pub imdb_rating: Option<String>,
+    /// Legacy cast / director lists (Cinemeta still sends them).
+    #[serde(default, deserialize_with = "lenient_strings")]
+    pub cast: Vec<String>,
+    #[serde(default, deserialize_with = "lenient_strings")]
+    pub director: Vec<String>,
+    /// People and genres as links (`category` "Cast", "Directors", "Genres"...).
+    #[serde(default)]
+    pub links: Vec<MetaLink>,
+    #[serde(default)]
+    pub trailers: Vec<Trailer>,
+}
+
+impl MetaItem {
+    /// Names from `links` of a category ("Cast", "Directors"), else `fallback`.
+    pub fn people(&self, category: &str, fallback: &[String]) -> Vec<String> {
+        let from_links: Vec<String> = self
+            .links
+            .iter()
+            .filter(|l| l.category.eq_ignore_ascii_case(category))
+            .map(|l| l.name.clone())
+            .collect();
+        if from_links.is_empty() {
+            fallback.to_vec()
+        } else {
+            from_links
+        }
+    }
+
+    /// The first YouTube trailer id, if any.
+    pub fn trailer_youtube_id(&self) -> Option<&str> {
+        self.trailers
+            .iter()
+            .find(|t| {
+                t.type_
+                    .as_deref()
+                    .is_none_or(|k| k.eq_ignore_ascii_case("trailer"))
+            })
+            .or(self.trailers.first())
+            .map(|t| t.source.as_str())
+            .filter(|s| !s.is_empty())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MetaLink {
+    pub name: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Trailer {
+    /// A YouTube video id.
+    pub source: String,
+    #[serde(rename = "type", default)]
+    pub type_: Option<String>,
+}
+
+/// A list of strings, accepting null or a single string too.
+fn lenient_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        One(String),
+        Many(Vec<serde_json::Value>),
+        Null(()),
+    }
+    Ok(match Option::<Raw>::deserialize(d)? {
+        Some(Raw::One(s)) => vec![s],
+        Some(Raw::Many(v)) => v
+            .into_iter()
+            .filter_map(|x| x.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    })
 }
 
 /// An episode (series) or a part of a channel.
