@@ -1,10 +1,10 @@
 //! Account tokens in the OS credential store.
 //!
 //! [`SecretStore`] is the seam: [`KeyringStore`] uses any `keyring-core`
-//! store (Windows Credential Manager via [`KeyringStore::os`] today; the
-//! Android Keystore-backed store, or a Kotlin bridge implementing this
-//! trait, later), and [`MemoryStore`] is for tests and for running with no
-//! credential store at all. [`Accounts`] puts typed accounts on top.
+//! store (via [`KeyringStore::os`]: Windows Credential Manager, or on
+//! Android SharedPreferences encrypted with a Keystore key), and
+//! [`MemoryStore`] is for tests and for running with no credential store
+//! at all. [`Accounts`] puts typed accounts on top.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -117,8 +117,16 @@ impl KeyringStore {
         Ok(Self::new(store, SERVICE))
     }
 
+    /// Android: SharedPreferences encrypted with a Keystore key. Needs
+    /// ndk-context, which the NativeActivity glue (android-activity) sets up.
+    #[cfg(target_os = "android")]
+    pub fn os() -> Result<Self, SecretError> {
+        let store = android_native_keyring_store::Store::new().map_err(map_err)?;
+        Ok(Self::new(store, SERVICE))
+    }
+
     /// No OS store is wired up on this platform yet.
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "android")))]
     pub fn os() -> Result<Self, SecretError> {
         Err(SecretError::Unavailable(
             "no credential store for this platform".into(),

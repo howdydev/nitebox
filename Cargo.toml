@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# The Android build is its own workspace (Android-only dependencies, its own
+# lock file), so desktop `cargo build/clippy --workspace` never touches it.
+exclude = ["crates/app-android"]
 
 [workspace.package]
 version = "0.1.0"

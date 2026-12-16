@@ -14,6 +14,11 @@ mod perf;
 mod session;
 mod sources;
 
+// The Android build (crates/app-android) uses this file as its crate root.
+#[cfg(target_os = "android")]
+#[path = "../../app-android/src/android.rs"]
+mod android;
+
 use home::{Home, HomeAction, Mode};
 use sources::{Event, Request};
 use input::Command;
@@ -371,7 +376,9 @@ impl App {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+// `pub(crate)`: the Android build (crates/app-android) includes this file as
+// a module and calls `main` from its `android_main`.
+pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
@@ -379,6 +386,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     // The video is drawn with OpenGL, so require Slint's OpenGL renderer.
+    // (On Android the platform is set up by `android_main` instead: Skia on
+    // OpenGL ES.)
+    #[cfg(not(target_os = "android"))]
     slint::BackendSelector::new()
         .renderer_name("femtovg".into())
         .require_opengl()

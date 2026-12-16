@@ -57,7 +57,8 @@ export component AppWindow inherits Window {
             if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) { return root.key(NavKey.prev) ? accept : reject; }
             if (event.text == Key.Tab) { return root.key(NavKey.next) ? accept : reject; }
             if (event.text == Key.Return || event.text == "\n") { return root.key(NavKey.activate) ? accept : reject; }
-            if (event.text == Key.Escape || event.text == Key.Backspace) { return root.key(NavKey.back) ? accept : reject; }
+            // Key.Back is the Android TV remote's back button.
+            if (event.text == Key.Escape || event.text == Key.Backspace || event.text == Key.Back) { return root.key(NavKey.back) ? accept : reject; }
             if (event.text == " ") { return root.key(NavKey.play-pause) ? accept : reject; }
             if (event.text == "f" || event.text == "F") { return root.key(NavKey.fullscreen) ? accept : reject; }
             if (event.text == "m" || event.text == "M") { return root.key(NavKey.mute) ? accept : reject; }

@@ -1,0 +1,55 @@
+# Android TV APK (debug), arm64-v8a + armeabi-v7a.
+#
+# Runs when the Android crate changes, or by hand (Actions > Android APK >
+# Run workflow). The APK is uploaded as the "media-player-android" artifact.
+#
+# armeabi-v7a has no prebuilt Skia from rust-skia, so the first run builds
+# Skia from source (slow); the cache makes later runs quick.
+name: Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "crates/app-android/**"
+      - ".github/workflows/android.yml"
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust targets and cargo-ndk
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          cargo install cargo-ndk --locked
+
+      - name: Tools for the Skia source build
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/app-android/target
+          key: android-${{ hashFiles('crates/app-android/Cargo.lock') }}
+          restore-keys: android-
+
+      - name: libmpv for Android
+        run: crates/app-android/scripts/fetch-libmpv.sh "$RUNNER_TEMP/mpv-android"
+
+      - name: Build APK
+        env:
+          MPV_ANDROID_DIR: ${{ runner.temp }}/mpv-android
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          crates/app-android/scripts/build-apk.sh arm64-v8a armeabi-v7a
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: media-player-android
+          path: crates/app-android/target/apk/media-player-debug.apk
+          if-no-files-found: error
