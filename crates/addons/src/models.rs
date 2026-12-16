@@ -405,3 +405,32 @@ pub struct Subtitle {
     pub url: String,
     pub lang: String,
 }
+
+#[cfg(test)]
+mod meta_tests {
+    use super::*;
+
+    #[test]
+    fn people_and_trailers() {
+        let m: MetaItem = serde_json::from_value(serde_json::json!({
+            "id": "tt1", "type": "movie", "name": "X", "imdbRating": "7.9",
+            "cast": ["A", "B"], "director": null,
+            "links": [
+                {"name": "Drama", "category": "Genres", "url": "stremio:///x"},
+                {"name": "D1", "category": "Directors", "url": "stremio:///y"}
+            ],
+            "trailers": [{"source": "abc123", "type": "Trailer"}]
+        }))
+        .unwrap();
+        assert_eq!(m.people("Cast", &m.cast), ["A", "B"]);
+        assert_eq!(m.people("Directors", &m.director), ["D1"]);
+        assert_eq!(m.trailer_youtube_id(), Some("abc123"));
+        assert_eq!(m.imdb_rating.as_deref(), Some("7.9"));
+        let bare: MetaItem = serde_json::from_value(
+            serde_json::json!({"id": "tt2", "type": "movie", "name": "Y", "director": "Solo"}),
+        )
+        .unwrap();
+        assert_eq!(bare.director, ["Solo"]);
+        assert_eq!(bare.trailer_youtube_id(), None);
+    }
+}
