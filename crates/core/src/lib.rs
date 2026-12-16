@@ -6,6 +6,7 @@ pub use mp_library as library;
 pub use mp_net as net;
 pub use mp_player as player;
 pub use mp_streams as streams;
+pub use mp_subtitles as subtitles;
 pub use mp_sync as sync;
 pub use mp_torrent as torrent;
 
@@ -23,7 +24,10 @@ impl Core {
     }
 
     /// Fetch and validate an add-on manifest.
-    pub async fn install_addon(&self, manifest_url: &str) -> Result<(AddonClient, Manifest), AddonError> {
+    pub async fn install_addon(
+        &self,
+        manifest_url: &str,
+    ) -> Result<(AddonClient, Manifest), AddonError> {
         let client = AddonClient::with_http(self.http.clone(), manifest_url)?;
         let manifest = client.manifest().await?;
         tracing::info!(id = %manifest.id, "add-on manifest fetched");
