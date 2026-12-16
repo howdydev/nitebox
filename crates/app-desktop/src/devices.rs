@@ -1,11 +1,12 @@
-//! Pairing with other devices (TV and PC) and syncing settings, add-ons
-//! and, if allowed, debrid sign-ins with them over the local network.
+//! Pairing with other devices (TV and PC) and syncing settings, add-ons,
+//! My List and watch progress and, if allowed, debrid sign-ins with them
+//! over the local network.
 //! Runs [`SyncService`] on its own thread.
 
 use crate::services::Services;
 use mp_pairing::{
-    AppSource, DiscoveredDevice, Identity, PeerInfo, SyncConfig, SyncEvent, SyncOptions,
-    SyncReport, SyncService,
+    AppSource, AutoSyncConfig, DiscoveredDevice, Identity, PeerInfo, SyncConfig, SyncEvent,
+    SyncOptions, SyncReport, SyncService,
 };
 use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
@@ -28,6 +29,9 @@ pub enum Request {
     Sync(String),
     Forget(String),
     ShareSignins(bool),
+    /// Something worth syncing changed here (e.g. playback stopped): sync
+    /// with paired devices in the background soon.
+    SyncSoon,
     /// Send the device lists again.
     Refresh,
 }
@@ -117,11 +121,16 @@ async fn run(
         .is_some_and(|v| v == "1");
     let identity = Identity::load_or_create(&services.store, device_name());
     let name = identity.name.clone();
-    let source = Arc::new(AppSource::new(
+    let mut source = AppSource::new(
         services.paths.settings_file(),
         crate::sources::data_dir(),
         services.accounts.clone(),
-    ));
+    );
+    // My List and watch progress sync too, so Trakt is optional.
+    if let Some(lib) = &services.library {
+        source = source.with_library(lib.clone());
+    }
+    let source = Arc::new(source);
     let mut config = SyncConfig::new(&services.paths.data_dir);
     config.allow_credentials = share;
     let svc = match SyncService::start(identity, source, config).await {
@@ -143,6 +152,9 @@ async fn run(
         }
     };
     tracing::info!(port = svc.port(), "device sync listening");
+    // Sync with paired devices at launch, when one comes online, when asked
+    // (playback stopped) and every few minutes. Changes arrive as `Synced`.
+    svc.start_auto_sync(AutoSyncConfig::default());
     let send_state = |svc: &SyncService| {
         let _ = events.send(Event::State(state(svc)));
     };
@@ -190,6 +202,10 @@ async fn handle(
     let opts = || SyncOptions::default().with_credentials(svc.allow_credentials());
     match r {
         Request::Refresh => {}
+        Request::SyncSoon => {
+            svc.request_sync();
+            return;
+        }
         Request::OpenInvite => {
             let inv = svc.open_invite();
             let _ = events.send(Event::Invite {
@@ -328,6 +344,14 @@ pub fn summary(r: &SyncReport) -> String {
     }
     if r.credentials_changed > 0 {
         parts.push(plural(r.credentials_changed, "sign-in"));
+    }
+    let lib = r.library.items + r.library.progress + r.library.watched + r.library.removed;
+    if lib > 0 {
+        parts.push(if lib == 1 {
+            "1 library entry".into()
+        } else {
+            format!("{lib} library entries")
+        });
     }
     if parts.is_empty() {
         "Everything was already the same.".into()
