@@ -3840,6 +3840,15 @@ dependencies = [
 [[package]]
 name = "mp-streams"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "mp-addons",
+ "mp-debrid",
+ "mp-torrent",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "mp-subtitles"

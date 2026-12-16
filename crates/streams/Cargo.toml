@@ -1,9 +1,24 @@
 [package]
 name = "mp-streams"
-description = "Stream resolution and ranking (stub)"
+description = "Turns add-on streams into something the player can open: direct, debrid or built-in torrent"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["torrent-engine"]
+# Build the built-in torrent engine (librqbit). Without it torrent streams
+# play only through a debrid service.
+torrent-engine = ["mp-torrent/engine"]
+
 [dependencies]
+mp-addons.workspace = true
+mp-debrid.workspace = true
+mp-torrent = { path = "../torrent", default-features = false }
+thiserror.workspace = true
+tracing.workspace = true
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
