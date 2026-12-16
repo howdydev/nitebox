@@ -104,6 +104,7 @@ export component SettingsScreen inherits Rectangle {
     in property <int> focus-row;
     in property <SettingsDialog> dialog;
     in property <bool> persistent;
+    in property <string> title: "Settings";
     in-out property <string> key-text;
 
     background: Palette.base;
@@ -139,7 +140,8 @@ export component SettingsScreen inherits Rectangle {
             clicked => { SettingsBridge.close-screen(); }
         }
         Text {
-            text: "Settings";
+            text: root.title;
+            overflow: elide;
             font-family: Type.family-display;
             font-size: Type.headline;
             font-weight: Type.heavy;
@@ -186,7 +188,7 @@ export component SettingsScreen inherits Rectangle {
                 }
             }
 
-            if !root.persistent: Text {
+            if !root.persistent && root.title == "Settings": Text {
                 x: Space.lg;
                 y: root.row-top(root.rows.length);
                 text: "No system credential store was found: sign-ins last until the app closes.";

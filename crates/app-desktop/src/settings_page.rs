@@ -6,6 +6,7 @@
 
 use crate::accounts::Target;
 use crate::input::Command;
+use mp_core::debrid::{CloudFile, CloudItem};
 use mp_core::settings::Settings;
 use mp_core::settings::secrets::DebridService;
 use mp_core::settings::settings::{SkipMode, SubtitleBorder};
@@ -34,6 +35,14 @@ pub enum RowId {
     /// A paired device.
     Paired(usize),
     ShareSignins,
+    /// Play a pasted magnet, hash or URL.
+    PlayLink,
+    /// Browse the debrid account's files.
+    MyFiles,
+    /// In the file browser: an item, a file, or a status line.
+    CloudItem(usize),
+    CloudFile(usize),
+    CloudStatus,
     /// Install an add-on from a URL.
     AddAddon,
     /// An installed add-on.
@@ -56,6 +65,27 @@ pub enum AddonAction {
     /// Move up (-1) or down (+1).
     Move(String, i32),
     Remove(String),
+}
+
+/// The debrid file browser (shown in place of the settings rows).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Files {
+    pub provider: String,
+    pub items: Vec<CloudItem>,
+    /// The item opened, and its playable files.
+    pub open: Option<(usize, Vec<CloudFile>)>,
+    pub loading: bool,
+    pub error: Option<String>,
+    /// Focus to go back to.
+    back_focus: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CloudAction {
+    List,
+    Files(CloudItem),
+    Play(CloudItem, CloudFile),
+    Link(crate::links::Link),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +171,8 @@ pub enum DeviceDialog {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Dialog {
     pub target: Option<Target>,
+    /// The "Play a link" field.
+    pub link_entry: bool,
     pub addon: Option<AddonDialog>,
     pub device: Option<DeviceDialog>,
     /// Text for a QR code under the code.
@@ -171,6 +203,7 @@ pub enum Action {
     Account(AccountAction),
     Device(crate::devices::Request),
     Addon(AddonAction),
+    Cloud(CloudAction),
     Close,
 }
 
@@ -195,6 +228,9 @@ pub struct SettingsPage {
     pub torrent_compiled_in: bool,
     pub devices: crate::devices::State,
     pub addons: Vec<AddonView>,
+    /// The signed-in debrid service, for "My … files".
+    pub debrid_name: Option<String>,
+    pub files: Option<Files>,
 }
 
 impl SettingsPage {
@@ -209,12 +245,31 @@ impl SettingsPage {
             torrent_compiled_in: true,
             devices: Default::default(),
             addons: Vec::new(),
+            debrid_name: None,
+            files: None,
         }
     }
 
     /// The fixed rows, then the devices section.
     pub fn rows(&self) -> Vec<(RowId, &'static str)> {
-        let mut rows = vec![(RowId::AddAddon, "Add-ons")];
+        if let Some(f) = &self.files {
+            return match &f.open {
+                Some((_, files)) if !f.loading && !files.is_empty() => (0..files.len())
+                    .map(|i| (RowId::CloudFile(i), ""))
+                    .collect(),
+                None if !f.loading && f.error.is_none() && !f.items.is_empty() => {
+                    (0..f.items.len())
+                        .map(|i| (RowId::CloudItem(i), ""))
+                        .collect()
+                }
+                _ => vec![(RowId::CloudStatus, "")],
+            };
+        }
+        let mut rows = vec![(RowId::PlayLink, "Play")];
+        if self.debrid_name.is_some() {
+            rows.push((RowId::MyFiles, ""));
+        }
+        rows.push((RowId::AddAddon, "Add-ons"));
         rows.extend((0..self.addons.len()).map(|i| (RowId::Addon(i), "")));
         rows.extend(ROWS.iter().copied());
         rows.push((RowId::ShowCode, "Devices"));
@@ -425,6 +480,111 @@ impl SettingsPage {
                     on: true,
                 }
             }
+            RowId::PlayLink => RowView {
+                section,
+                label: "Play a link or magnet".into(),
+                value: "Paste".into(),
+                detail: "A magnet link, an info hash or a video URL".into(),
+                kind: 2,
+                on: false,
+            },
+            RowId::MyFiles => {
+                let name = self.debrid_name.clone().unwrap_or_default();
+                RowView {
+                    section,
+                    label: format!("My {name} files"),
+                    value: "Browse".into(),
+                    detail: "Play what's already in your account".into(),
+                    kind: 2,
+                    on: false,
+                }
+            }
+            RowId::CloudItem(i) => {
+                let it = self.files.as_ref().and_then(|f| f.items.get(i)).cloned();
+                let Some(it) = it else {
+                    return RowView {
+                        section,
+                        label: String::new(),
+                        value: String::new(),
+                        detail: String::new(),
+                        kind: 2,
+                        on: false,
+                    };
+                };
+                let state = if it.ready {
+                    size_text(it.size)
+                } else {
+                    match it.progress {
+                        Some(p) => format!("Downloading on the service, {:.0}%", p * 100.0),
+                        None => "Not ready yet".into(),
+                    }
+                };
+                RowView {
+                    section,
+                    label: it.name,
+                    value: if it.ready {
+                        "Open".into()
+                    } else {
+                        "Waiting".into()
+                    },
+                    detail: state,
+                    kind: 2,
+                    on: it.ready,
+                }
+            }
+            RowId::CloudFile(i) => {
+                let f = self
+                    .files
+                    .as_ref()
+                    .and_then(|f| f.open.as_ref())
+                    .and_then(|(_, files)| files.get(i))
+                    .cloned()
+                    .unwrap_or(CloudFile {
+                        id: String::new(),
+                        name: String::new(),
+                        size: 0,
+                    });
+                let (dir, name) = match f.name.rsplit_once('/') {
+                    Some((d, n)) => (d.to_owned(), n.to_owned()),
+                    None => (String::new(), f.name.clone()),
+                };
+                let detail = if dir.is_empty() {
+                    size_text(f.size)
+                } else {
+                    format!("{} · {dir}", size_text(f.size))
+                };
+                RowView {
+                    section,
+                    label: name,
+                    value: "Play".into(),
+                    detail,
+                    kind: 2,
+                    on: true,
+                }
+            }
+            RowId::CloudStatus => {
+                let f = self.files.clone().unwrap_or_default();
+                let (label, detail) = if f.loading {
+                    ("Loading…".to_owned(), String::new())
+                } else if let Some(e) = f.error {
+                    ("Couldn't load your files".to_owned(), e)
+                } else if f.open.is_some() {
+                    ("No video files in here".to_owned(), String::new())
+                } else {
+                    (
+                        "Nothing in your account yet".to_owned(),
+                        format!("Torrents you add on {} show up here.", f.provider),
+                    )
+                };
+                RowView {
+                    section,
+                    label,
+                    value: String::new(),
+                    detail,
+                    kind: 3,
+                    on: false,
+                }
+            }
             RowId::AddAddon => RowView {
                 section,
                 label: "Install an add-on".into(),
@@ -466,6 +626,7 @@ impl SettingsPage {
             Command::Left => out.extend(self.change(-1)),
             Command::Right => out.extend(self.change(1)),
             Command::Activate | Command::PlayPause => out.extend(self.activate()),
+            Command::Back if self.files.is_some() => self.files_back(),
             Command::Back => out.push(Action::Close),
             _ => return (false, out),
         }
@@ -589,6 +750,19 @@ impl SettingsPage {
         let Some(d) = self.dialog.as_mut() else {
             return Vec::new();
         };
+        if d.link_entry {
+            return match crate::links::parse(key) {
+                Ok(link) => {
+                    self.dialog = None;
+                    vec![Action::Cloud(CloudAction::Link(link))]
+                }
+                Err(e) => {
+                    d.error = true;
+                    d.body = e;
+                    Vec::new()
+                }
+            };
+        }
         if d.addon == Some(AddonDialog::Install) {
             if d.busy || key.trim().is_empty() {
                 return Vec::new();
@@ -628,6 +802,60 @@ impl SettingsPage {
                 }
                 self.account_action(Target::Trakt)
             }
+            RowId::PlayLink => {
+                self.dialog = Some(Dialog {
+                    link_entry: true,
+                    title: "Play a link or magnet".into(),
+                    body: "Paste a magnet link, an info hash or a video URL. Torrents play through your debrid service when you're signed in, otherwise through built-in torrent streaming.".into(),
+                    key_entry: true,
+                    plain_entry: true,
+                    ..Default::default()
+                });
+                Vec::new()
+            }
+            RowId::MyFiles => {
+                self.files = Some(Files {
+                    provider: self.debrid_name.clone().unwrap_or_default(),
+                    loading: true,
+                    back_focus: vec![self.focus],
+                    ..Default::default()
+                });
+                self.focus = 0;
+                vec![Action::Cloud(CloudAction::List)]
+            }
+            RowId::CloudItem(i) => {
+                let Some(f) = self.files.as_mut() else {
+                    return Vec::new();
+                };
+                let Some(item) = f.items.get(i).cloned().filter(|it| it.ready) else {
+                    return Vec::new();
+                };
+                f.back_focus.push(self.focus);
+                self.focus = 0;
+                if item.files.is_empty() {
+                    f.open = Some((i, Vec::new()));
+                    f.loading = true;
+                    vec![Action::Cloud(CloudAction::Files(item))]
+                } else {
+                    f.open = Some((i, playable_files(item.files.clone())));
+                    Vec::new()
+                }
+            }
+            RowId::CloudFile(j) => {
+                let Some(f) = self.files.as_ref() else {
+                    return Vec::new();
+                };
+                let Some((i, files)) = &f.open else {
+                    return Vec::new();
+                };
+                match (f.items.get(*i), files.get(j)) {
+                    (Some(item), Some(file)) => {
+                        vec![Action::Cloud(CloudAction::Play(item.clone(), file.clone()))]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            RowId::CloudStatus => Vec::new(),
             RowId::AddAddon => {
                 self.dialog = Some(Dialog {
                     addon: Some(AddonDialog::Install),
@@ -725,7 +953,12 @@ impl SettingsPage {
         let s = &mut self.settings;
         let mut engine = false;
         match row {
-            RowId::AddAddon => return Vec::new(),
+            RowId::AddAddon
+            | RowId::PlayLink
+            | RowId::MyFiles
+            | RowId::CloudItem(_)
+            | RowId::CloudFile(_)
+            | RowId::CloudStatus => return Vec::new(),
             RowId::Addon(i) => {
                 return match self.addons.get_mut(i) {
                     Some(a) => {
@@ -798,6 +1031,85 @@ impl SettingsPage {
             }
         }
         vec![Action::Save { engine }]
+    }
+
+    // ---- file browser ---------------------------------------------------
+
+    /// The screen title.
+    pub fn title(&self) -> String {
+        match &self.files {
+            Some(f) => match &f.open {
+                Some((i, _)) => f
+                    .items
+                    .get(*i)
+                    .map_or_else(String::new, |it| it.name.clone()),
+                None => format!("My {} files", f.provider),
+            },
+            None => "Settings".into(),
+        }
+    }
+
+    /// Back out of the browser one level.
+    fn files_back(&mut self) {
+        let Some(f) = self.files.as_mut() else {
+            return;
+        };
+        let focus = f.back_focus.pop().unwrap_or(0);
+        if f.open.take().is_none() {
+            self.files = None;
+        } else {
+            f.loading = false;
+            f.error = None;
+        }
+        self.focus = focus;
+        self.focus = self.focus.min(self.rows().len() - 1);
+    }
+
+    /// Leave the browser (the back button on the screen header).
+    pub fn back(&mut self) -> Vec<Action> {
+        if self.dialog.is_some() {
+            return self.cancel_dialog();
+        }
+        if self.files.is_some() {
+            self.files_back();
+            Vec::new()
+        } else {
+            vec![Action::Close]
+        }
+    }
+
+    pub fn cloud_list(&mut self, result: Result<(String, Vec<CloudItem>), String>) {
+        let Some(f) = self.files.as_mut() else {
+            return;
+        };
+        f.loading = false;
+        match result {
+            Ok((provider, items)) => {
+                f.provider = provider;
+                f.items = items;
+                f.error = None;
+            }
+            Err(e) => f.error = Some(e),
+        }
+        self.focus = self.focus.min(self.rows().len() - 1);
+    }
+
+    pub fn cloud_files(&mut self, item: &str, result: Result<Vec<CloudFile>, String>) {
+        let Some(f) = self.files.as_mut() else {
+            return;
+        };
+        let Some((i, files)) = f.open.as_mut() else {
+            return;
+        };
+        if f.items.get(*i).is_none_or(|it| it.id != item) {
+            return;
+        }
+        f.loading = false;
+        match result {
+            Ok(list) => *files = playable_files(list),
+            Err(e) => f.error = Some(e),
+        }
+        self.focus = self.focus.min(self.rows().len() - 1);
     }
 
     // ---- add-on events --------------------------------------------------
@@ -960,6 +1272,32 @@ impl SettingsPage {
     }
 }
 
+/// Video files only when there are any (else everything), largest first.
+fn playable_files(mut files: Vec<CloudFile>) -> Vec<CloudFile> {
+    const VIDEO: &[&str] = &[
+        "mkv", "mp4", "avi", "mov", "m4v", "webm", "ts", "m2ts", "wmv", "mpg", "mpeg", "flv",
+    ];
+    let is_video = |f: &CloudFile| {
+        f.name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| VIDEO.contains(&ext.to_ascii_lowercase().as_str()))
+    };
+    if files.iter().any(is_video) {
+        files.retain(is_video);
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    files
+}
+
+fn size_text(bytes: u64) -> String {
+    let gb = bytes as f64 / 1e9;
+    if gb >= 1.0 {
+        format!("{gb:.1} GB")
+    } else {
+        format!("{:.0} MB", bytes as f64 / 1e6)
+    }
+}
+
 fn label_of<T: PartialEq>(list: &[(T, &'static str)], v: &T) -> &'static str {
     list.iter().find(|x| x.0 == *v).map_or("", |x| x.1)
 }
@@ -1009,6 +1347,64 @@ mod tests {
             }],
             share_signins: false,
         }
+    }
+
+    #[test]
+    fn browse_debrid_files() {
+        let mut p = page();
+        p.debrid_name = Some("TorBox".into());
+        row(&mut p, RowId::MyFiles);
+        let (_, a) = p.command(Command::Activate);
+        assert_eq!(a, vec![Action::Cloud(CloudAction::List)]);
+        assert_eq!(p.title(), "My TorBox files");
+        let file = |n: &str| CloudFile {
+            id: n.into(),
+            name: n.into(),
+            size: 1,
+        };
+        let item = CloudItem {
+            id: "1".into(),
+            name: "Sintel".into(),
+            size: 1,
+            ready: true,
+            progress: None,
+            files: vec![file("Sintel/sintel.mkv"), file("Sintel/readme.txt")],
+        };
+        p.cloud_list(Ok(("TorBox".into(), vec![item.clone()])));
+        assert_eq!(p.rows(), vec![(RowId::CloudItem(0), "")]);
+        p.command(Command::Activate);
+        assert_eq!(p.title(), "Sintel");
+        assert_eq!(p.rows().len(), 1, "only the video");
+        let (_, a) = p.command(Command::Activate);
+        assert_eq!(
+            a,
+            vec![Action::Cloud(CloudAction::Play(
+                item,
+                file("Sintel/sintel.mkv")
+            ))]
+        );
+        p.command(Command::Back);
+        assert_eq!(p.title(), "My TorBox files");
+        p.command(Command::Back);
+        assert_eq!(p.title(), "Settings");
+        assert_eq!(p.row(), RowId::MyFiles);
+    }
+
+    #[test]
+    fn play_a_link() {
+        let mut p = page();
+        row(&mut p, RowId::PlayLink);
+        p.command(Command::Activate);
+        assert!(p.submit_key("nonsense").is_empty());
+        assert!(p.dialog.as_ref().unwrap().error);
+        let a = p.submit_key("https://example.com/v.mp4");
+        assert_eq!(
+            a,
+            vec![Action::Cloud(CloudAction::Link(crate::links::Link::Url(
+                "https://example.com/v.mp4".into()
+            )))]
+        );
+        assert!(p.dialog.is_none());
     }
 
     #[test]

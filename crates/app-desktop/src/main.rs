@@ -14,6 +14,7 @@ mod focus;
 mod gamepad;
 mod home;
 mod input;
+mod links;
 mod menu;
 mod perf;
 mod playback;
@@ -115,15 +116,15 @@ impl App {
 
     fn command(&mut self, cmd: Command) -> bool {
         let Some(ui) = self.ui() else { return false };
-        if let Some(p) = self.settings.as_mut() {
-            let (handled, actions) = p.command(cmd);
-            self.settings_actions(&ui, actions);
-            return handled;
-        }
         if let Some(s) = self.session.as_mut() {
             let (handled, fx) = s.command(cmd);
             self.apply(&ui, fx);
             self.render_player(&ui);
+            return handled;
+        }
+        if let Some(p) = self.settings.as_mut() {
+            let (handled, actions) = p.command(cmd);
+            self.settings_actions(&ui, actions);
             return handled;
         }
         if let Some(m) = self.menu.as_mut() {
@@ -144,7 +145,7 @@ impl App {
 
     fn hover(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
-        if let Some(p) = self.settings.as_mut() {
+        if let Some(p) = self.settings.as_mut().filter(|_| self.session.is_none()) {
             if scope == FocusScopeId::Settings {
                 p.hover(lane);
                 self.render_settings(&ui);
@@ -183,7 +184,7 @@ impl App {
 
     fn click(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
-        if let Some(p) = self.settings.as_mut() {
+        if let Some(p) = self.settings.as_mut().filter(|_| self.session.is_none()) {
             if scope == FocusScopeId::Settings {
                 let actions = p.click(lane);
                 self.settings_actions(&ui, actions);
@@ -398,6 +399,9 @@ impl App {
         page.torrent_compiled_in = mp_core::torrent::TorrentEngine::is_compiled_in();
         page.devices = self.devices_state.clone();
         page.addons = Self::addon_views();
+        page.debrid_name = svc
+            .debrid_service()
+            .map(|d| services::kind_of(d).display_name().to_owned());
         let _ = self.devices.send(devices::Request::Refresh);
         self.settings = Some(page);
         ui.set_settings_open(true);
@@ -442,9 +446,55 @@ impl App {
                     let _ = self.devices.send(r);
                 }
                 Action::Addon(a) => self.addon_action(a),
+                Action::Cloud(c) => {
+                    use settings_page::CloudAction as C;
+                    match c {
+                        C::List => {
+                            let _ = self.play.send(playback::Request::CloudList);
+                        }
+                        C::Files(item) => {
+                            let _ = self
+                                .play
+                                .send(playback::Request::CloudFiles(Box::new(item)));
+                        }
+                        C::Play(item, file) => {
+                            let title = file
+                                .name
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or(&file.name)
+                                .to_owned();
+                            self.open_link(ui, title, playback::LinkSource::Cloud { item, file });
+                        }
+                        C::Link(link) => {
+                            let title = link.title();
+                            self.open_link(ui, title, playback::LinkSource::Link(link));
+                        }
+                    }
+                }
             }
         }
         self.render_settings(ui);
+    }
+
+    /// Play a debrid file or a pasted link (over the settings screen).
+    fn open_link(&mut self, ui: &AppWindow, title: String, source: playback::LinkSource) {
+        let mut session = Session::new(title.clone(), "Link".into(), Vec::new(), None, 0.0);
+        session.live = true;
+        session.duration = 0.0;
+        session.opts = self.session_options();
+        session.set_status(Some("Opening…".into()), false);
+        self.session = Some(session);
+        self.last_tick = Instant::now();
+        self.play_gen += 1;
+        let _ = self.play.send(playback::Request::OpenLink {
+            seq: self.play_gen,
+            title,
+            source: Box::new(source),
+        });
+        ui.set_player_open(true);
+        self.render_player(ui);
+        ui.window().request_redraw();
     }
 
     /// Installed add-ons for the settings list.
@@ -657,6 +707,7 @@ impl App {
             button: d.button as i32,
         });
         ui.set_settings_persistent(p.persistent);
+        ui.set_settings_title(p.title().into());
         set_focus(
             ui,
             FocusScopeId::Settings,
@@ -1162,6 +1213,20 @@ impl App {
             | E::Subtitles { seq, .. }
             | E::Segments { seq, .. } => *seq,
             E::LibraryChanged => return,
+            E::CloudList(result) => {
+                if let Some(p) = self.settings.as_mut() {
+                    p.cloud_list(result.clone());
+                    self.render_settings(ui);
+                }
+                return;
+            }
+            E::CloudFiles { item, result } => {
+                if let Some(p) = self.settings.as_mut() {
+                    p.cloud_files(item, result.clone());
+                    self.render_settings(ui);
+                }
+                return;
+            }
         };
         if seq != self.play_gen {
             return;
@@ -1212,7 +1277,7 @@ impl App {
                     self.pending_subs.extend(list);
                 }
             }
-            E::LibraryChanged => {}
+            E::LibraryChanged | E::CloudList(_) | E::CloudFiles { .. } => {}
         }
         self.render_player(ui);
     }
@@ -1904,8 +1969,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         sb.on_close_screen(move || {
             if let Ok(mut a) = a.try_borrow_mut()
                 && let Some(ui) = a.ui()
+                && let Some(p) = a.settings.as_mut()
             {
-                a.close_settings(&ui);
+                let actions = p.back();
+                a.settings_actions(&ui, actions);
             }
         });
     }

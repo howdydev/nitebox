@@ -315,13 +315,41 @@ impl Resolver {
     }
 
     /// Resolve one candidate to a URL.
+    /// Play a torrent that came from a pasted magnet or hash: through the
+    /// debrid service when signed in, else the built-in engine (if on).
+    pub async fn resolve_torrent(&self, t: &TorrentRef) -> Result<Playable, ResolveError> {
+        let caps = self.capabilities();
+        let route = if caps.debrid {
+            Route::Debrid(t.clone())
+        } else if caps.torrent_engine {
+            Route::Torrent(t.clone())
+        } else {
+            return Err(ResolveError::TorrentOff);
+        };
+        self.resolve_route(&route, t.filename.clone(), None).await
+    }
+
     pub async fn resolve(&self, c: &Candidate) -> Result<Playable, ResolveError> {
-        match &c.route {
+        self.resolve_route(
+            &c.route,
+            c.stream.behavior_hints.filename.clone(),
+            c.stream.behavior_hints.video_size,
+        )
+        .await
+    }
+
+    async fn resolve_route(
+        &self,
+        route: &Route,
+        filename: Option<String>,
+        size: Option<u64>,
+    ) -> Result<Playable, ResolveError> {
+        match route {
             Route::Direct { url, headers } => Ok(Playable {
                 url: url.clone(),
                 headers: headers.clone(),
-                filename: c.stream.behavior_hints.filename.clone(),
-                size: c.stream.behavior_hints.video_size,
+                filename,
+                size,
                 via: Via::Direct,
             }),
             Route::Debrid(t) => {

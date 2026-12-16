@@ -11,8 +11,9 @@ use serde::de::DeserializeOwned;
 
 use crate::http::{Poll, poll, send, trim_base};
 use crate::{
-    AccountInfo, AddedTorrent, Availability, CandidateFile, DebridError, DebridProvider, InfoHash,
-    ProviderKind, ResolveOptions, ResolvedLink, TorrentRef, default_client, pick_file,
+    AccountInfo, AddedTorrent, Availability, CandidateFile, CloudFile, CloudItem, DebridError,
+    DebridProvider, InfoHash, ProviderKind, ResolveOptions, ResolvedLink, TorrentRef,
+    default_client, pick_file,
 };
 
 pub const DEFAULT_BASE: &str = "https://api.torbox.app/v1/api";
@@ -164,6 +165,53 @@ impl DebridProvider for TorBox {
         })
     }
 
+    async fn cloud_list(&self) -> Result<Vec<CloudItem>, DebridError> {
+        let list: Vec<ListTorrent> = self
+            .call(Method::GET, "/torrents/mylist", |r| {
+                r.query(&[("bypass_cache", "true")])
+            })
+            .await?
+            .unwrap_or_default();
+        Ok(list
+            .into_iter()
+            .map(|t| CloudItem {
+                id: t.id.to_string(),
+                name: t.name,
+                size: t.size,
+                ready: t.download_present,
+                progress: t.progress,
+                files: t
+                    .files
+                    .into_iter()
+                    .map(|f| CloudFile {
+                        id: f.id.to_string(),
+                        name: f.name,
+                        size: f.size,
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
+    async fn cloud_link(
+        &self,
+        item: &CloudItem,
+        file: &CloudFile,
+    ) -> Result<ResolvedLink, DebridError> {
+        let bad = || DebridError::Decode("bad TorBox id".into());
+        let url = self
+            .request_link(
+                item.id.parse().map_err(|_| bad())?,
+                file.id.parse().map_err(|_| bad())?,
+            )
+            .await?;
+        Ok(ResolvedLink {
+            url,
+            filename: Some(crate::file_name(&file.name)),
+            size: Some(file.size),
+        })
+    }
+
     async fn resolve(
         &self,
         torrent: &TorrentRef,
@@ -246,6 +294,20 @@ struct Created {
 #[derive(Deserialize)]
 struct MyTorrent {
     id: u64,
+    #[serde(default)]
+    download_present: bool,
+    progress: Option<f32>,
+    #[serde(default)]
+    files: Vec<TbFile>,
+}
+
+#[derive(Deserialize)]
+struct ListTorrent {
+    id: u64,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    size: u64,
     #[serde(default)]
     download_present: bool,
     progress: Option<f32>,

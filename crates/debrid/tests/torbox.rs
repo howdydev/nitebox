@@ -113,3 +113,33 @@ fn factory_builds_every_provider() {
         assert_eq!(ProviderKind::from_id(p.id()), Some(kind));
     }
 }
+
+#[tokio::test]
+async fn cloud_list_and_link() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/torrents/mylist"))
+        .and(query_param("bypass_cache", "true"))
+        .respond_with(ok(json!([
+            {"id": 9, "name": "Sintel", "size": 700u64, "download_present": true, "progress": 1.0,
+             "files": [{"id": 3, "name": "Sintel/sintel.mkv", "short_name": "sintel.mkv", "size": 700u64}]}
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/torrents/requestdl"))
+        .and(query_param("torrent_id", "9"))
+        .and(query_param("file_id", "3"))
+        .respond_with(ok(json!("https://cdn.example/sintel.mkv")))
+        .mount(&server)
+        .await;
+    let t = tb(&server);
+    let list = t.cloud_list().await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(list[0].ready);
+    let files = t.cloud_files(&list[0]).await.unwrap();
+    assert_eq!(files[0].name, "Sintel/sintel.mkv");
+    let link = t.cloud_link(&list[0], &files[0]).await.unwrap();
+    assert_eq!(link.url, "https://cdn.example/sintel.mkv");
+    assert_eq!(link.filename.as_deref(), Some("sintel.mkv"));
+}

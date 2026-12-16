@@ -41,6 +41,7 @@ export component AppWindow inherits Window {
     in property <int> settings-focus;
     in property <SettingsDialog> settings-dialog;
     in property <bool> settings-persistent: true;
+    in property <string> settings-title: "Settings";
     in-out property <string> settings-key;
 
     // Detail page and context menu (over the home screen).
@@ -118,6 +119,7 @@ export component AppWindow inherits Window {
             focus-row: root.settings-focus;
             dialog: root.settings-dialog;
             persistent: root.settings-persistent;
+            title: root.settings-title;
             key-text <=> root.settings-key;
         }
 

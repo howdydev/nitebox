@@ -17,6 +17,7 @@ use crate::skipfind;
 use mp_core::addons::{
     AddonManager, Aggregator, CachePolicy, InstalledAddon, MetaItem, RankingConfig, ResponseCache,
 };
+use mp_core::debrid::{CloudFile, CloudItem};
 use mp_core::library::{ItemMeta, MIN_RESUME_MS, REMOTE_PROGRESS_SCALE, VideoRef, now_ms};
 use mp_core::settings::secrets::Account;
 use mp_core::skip::Segment;
@@ -37,6 +38,8 @@ use tokio::task::JoinHandle;
 
 /// Sources tried automatically before giving up.
 const AUTO_TRIES: usize = 4;
+/// Library kind for pasted links and debrid files: never saved.
+const LINK_KIND: &str = "link";
 
 /// What to play of a series.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +72,26 @@ pub struct PreferStream {
     pub detail: String,
 }
 
+/// Something to play that is not an add-on title.
+#[derive(Debug, Clone)]
+pub enum LinkSource {
+    /// A file in the user's debrid account.
+    Cloud { item: CloudItem, file: CloudFile },
+    /// A pasted magnet, info hash or URL.
+    Link(crate::links::Link),
+}
+
 pub enum Request {
+    /// Play a debrid file or a pasted link.
+    OpenLink {
+        seq: u64,
+        title: String,
+        source: Box<LinkSource>,
+    },
+    /// List the files in the signed-in debrid account.
+    CloudList,
+    /// The files of one item of that list.
+    CloudFiles(Box<CloudItem>),
     Open {
         seq: u64,
         item: Box<OpenItem>,
@@ -162,6 +184,12 @@ pub enum Event {
     },
     /// Watch progress changed (refresh "continue watching").
     LibraryChanged,
+    /// The debrid account's items (provider name), or why not.
+    CloudList(Result<(String, Vec<CloudItem>), String>),
+    CloudFiles {
+        item: String,
+        result: Result<Vec<CloudFile>, String>,
+    },
 }
 
 /// The item that is playing.
@@ -685,6 +713,109 @@ impl Worker {
 
     async fn request(&mut self, r: Request) {
         match r {
+            Request::CloudList => {
+                let debrid = self.ctx.resolver.debrid.clone();
+                let events = self.ctx.events.clone();
+                tokio::spawn(async move {
+                    let result = match debrid {
+                        None => Err("Sign in to a debrid service in Settings first.".to_owned()),
+                        Some(d) => d
+                            .cloud_list()
+                            .await
+                            .map(|l| (d.display_name().to_owned(), l))
+                            .map_err(|e| format!("{} didn't answer: {e}", d.display_name())),
+                    };
+                    let _ = events.send(Event::CloudList(result));
+                });
+            }
+            Request::CloudFiles(item) => {
+                let debrid = self.ctx.resolver.debrid.clone();
+                let events = self.ctx.events.clone();
+                tokio::spawn(async move {
+                    let result = match debrid {
+                        None => Err("Not signed in to a debrid service.".to_owned()),
+                        Some(d) => d.cloud_files(&item).await.map_err(|e| e.to_string()),
+                    };
+                    let _ = events.send(Event::CloudFiles {
+                        item: item.id.clone(),
+                        result,
+                    });
+                });
+            }
+            Request::OpenLink { seq, title, source } => {
+                self.stop().await;
+                let id = match &*source {
+                    LinkSource::Cloud { item, file } => format!("cloud:{}:{}", item.id, file.id),
+                    LinkSource::Link(l) => l.id(),
+                };
+                let meta = ItemMeta {
+                    id: id.clone(),
+                    kind: LINK_KIND.into(),
+                    name: title,
+                    poster: None,
+                    background: None,
+                    year: None,
+                };
+                self.current = Some(Current {
+                    seq,
+                    meta,
+                    full: None,
+                    video: VideoRef::movie(&id),
+                    candidates: Vec::new(),
+                    subtitles: Vec::new(),
+                    playing: None,
+                    last: None,
+                    scrobbled: None,
+                    skip_search: None,
+                });
+                let ctx = self.ctx.clone();
+                self.job = Some(tokio::spawn(async move {
+                    let result = match *source {
+                        LinkSource::Cloud { item, file } => match &ctx.resolver.debrid {
+                            Some(d) => d
+                                .cloud_link(&item, &file)
+                                .await
+                                .map(|l| Playable {
+                                    url: l.url,
+                                    headers: Vec::new(),
+                                    filename: l.filename,
+                                    size: l.size,
+                                    via: mp_core::streams::Via::Debrid {
+                                        provider: d.display_name(),
+                                    },
+                                })
+                                .map_err(|e| format!("{} couldn't give a link: {e}", d.display_name())),
+                            None => Err("Not signed in to a debrid service.".into()),
+                        },
+                        LinkSource::Link(crate::links::Link::Url(url)) => Ok(Playable {
+                            url,
+                            headers: Vec::new(),
+                            filename: None,
+                            size: None,
+                            via: mp_core::streams::Via::Direct,
+                        }),
+                        LinkSource::Link(crate::links::Link::Torrent { torrent, .. }) => ctx
+                            .resolver
+                            .resolve_torrent(&torrent)
+                            .await
+                            .map_err(|e| match e {
+                                mp_core::streams::ResolveError::TorrentOff => "Sign in to a debrid service, or turn on built-in torrent streaming in Settings, to play torrents.".to_owned(),
+                                e => format!("Couldn't open it: {e}"),
+                            }),
+                    };
+                    match result {
+                        Ok(playable) => {
+                            let _ = ctx.tx.send(Internal::Resolved {
+                                seq,
+                                index: 0,
+                                playable,
+                                start: None,
+                            });
+                        }
+                        Err(message) => ctx.fail(seq, message),
+                    }
+                }));
+            }
             Request::Open { seq, item } => {
                 self.stop().await;
                 let meta = ItemMeta {
@@ -980,7 +1111,7 @@ impl Worker {
         let (Some((pos, dur)), Some(lib)) = (cur.last, self.ctx.services.library.as_ref()) else {
             return;
         };
-        if dur <= 0.0 || cur.playing.is_none() {
+        if dur <= 0.0 || cur.playing.is_none() || cur.meta.kind == LINK_KIND {
             return;
         }
         match lib.report_progress(
@@ -996,7 +1127,6 @@ impl Worker {
         }
     }
 
-    /// Stop the torrent (if any) behind what is playing.
     /// Look up skip times once per video: the season's fingerprint cache
     /// and AniSkip first, then (in the background) decode this episode's
     /// audio and compare it with the season's other episodes.
@@ -1075,6 +1205,7 @@ impl Worker {
         });
     }
 
+    /// Stop the torrent (if any) behind what is playing.
     async fn release(&mut self) {
         if let Some(cancel) = self.current.as_mut().and_then(|c| c.skip_search.take()) {
             cancel.store(true, Ordering::Relaxed);
