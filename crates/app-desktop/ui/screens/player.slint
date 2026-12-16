@@ -152,7 +152,6 @@ export component PlayerScreen inherits Rectangle {
                     duration: root.view.duration;
                     buffered: root.view.buffered;
                     chapters: root.view.chapters;
-                    preview: root.view.preview-art;
                     focused: root.f(root.lane-seek, 0);
                     hovered => { FocusState.hover(FocusScopeId.player, root.lane-seek, 0); }
                     seek(t) => { PlayerBridge.seek-to(t); }
