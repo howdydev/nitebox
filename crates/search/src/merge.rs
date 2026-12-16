@@ -203,7 +203,7 @@ impl Merger {
             })
             .collect();
         // Stable sort keeps first-seen order for ties.
-        out.sort_by(|a, b| b.score.cmp(&a.score));
+        out.sort_by_key(|h| std::cmp::Reverse(h.score));
         out
     }
 }
