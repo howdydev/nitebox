@@ -17,10 +17,15 @@ use mp_core::addons::{
     AddonManager, Aggregator, CachePolicy, InstalledAddon, MetaItem, RankingConfig, ResponseCache,
 };
 use mp_core::library::{ItemMeta, MIN_RESUME_MS, REMOTE_PROGRESS_SCALE, VideoRef, now_ms};
+use mp_core::settings::secrets::Account;
 use mp_core::streams::{
     Candidate, Playable, ResolveError, Resolver, TorrentStreamer, mpv_header_fields,
 };
-use mp_core::subtitles::Language;
+use mp_core::subtitles::opensubtitles::{OpenSubtitles, Query};
+use mp_core::subtitles::{Language, rank_tracks};
+use mp_core::sync::trakt::{
+    ScrobbleAction, ScrobbleTarget, TraktClient, TraktConfig, TraktSync, TraktToken,
+};
 use mp_core::torrent::{EngineConfig, StreamInfo, TorrentEngine, TorrentError, TorrentRef};
 use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
@@ -68,10 +73,17 @@ pub enum Request {
         index: usize,
         position: f64,
     },
-    /// Current playback position, saved as the resume point.
+    /// Current playback position, saved as the resume point (and
+    /// scrobbled to Trakt when the pause state changes).
     Progress {
         position: f64,
         duration: f64,
+        paused: bool,
+    },
+    /// The file has no subtitles in `lang` (a language code): find some
+    /// on OpenSubtitles, when an API key is configured.
+    FindSubtitles {
+        lang: String,
     },
     /// The player closed.
     Stop,
@@ -144,6 +156,8 @@ struct Current {
     playing: Option<Playable>,
     /// Last reported (position, duration), saved on stop.
     last: Option<(f64, f64)>,
+    /// Trakt was told this video plays (`Some(paused)`).
+    scrobbled: Option<bool>,
 }
 
 enum Internal {
@@ -292,6 +306,13 @@ impl JobCtx {
             .resolver
             .candidates(streams, &RankingConfig::default())
             .await;
+        // The source picked last time for this title goes first.
+        let last = self
+            .services
+            .library
+            .as_ref()
+            .and_then(|l| l.kv_get(&last_source_kv(&meta.id)).ok().flatten());
+        let list = prefer_last(list, last.as_deref());
         if list.is_empty() {
             return self.fail(
                 seq,
@@ -494,6 +515,8 @@ impl TorrentStreamer for LazyEngine {
 struct Worker {
     ctx: JobCtx,
     engine: Option<Arc<LazyEngine>>,
+    /// Signed-in Trakt client (needs an app key and a sign-in).
+    trakt: Option<Arc<TraktClient>>,
     current: Option<Current>,
     job: Option<JoinHandle<()>>,
     internal_rx: Option<mpsc::UnboundedReceiver<Internal>>,
@@ -520,6 +543,7 @@ impl Worker {
                 tx,
             },
             engine: None,
+            trakt: None,
             current: None,
             job: None,
             internal_rx: Some(internal_rx),
@@ -586,7 +610,20 @@ impl Worker {
             torrent: self.engine.clone().map(|e| e as Arc<dyn TorrentStreamer>),
             debrid_options: Default::default(),
         };
-        tracing::info!(resolver = ?self.ctx.resolver, "playback configured");
+        let services = &self.ctx.services;
+        let token: Option<TraktToken> = services.accounts.get_json(Account::Trakt).ok().flatten();
+        let had_trakt = self.trakt.is_some();
+        self.trakt = match (services.config.trakt(), token) {
+            (Some((id, secret)), Some(token)) => Some(Arc::new(TraktClient::new(
+                TraktConfig::new(id, secret),
+                token,
+            ))),
+            _ => None,
+        };
+        if self.trakt.is_some() && !had_trakt {
+            self.trakt_sync();
+        }
+        tracing::info!(resolver = ?self.ctx.resolver, trakt = self.trakt.is_some(), "playback configured");
     }
 
     fn abort_job(&mut self) {
@@ -616,6 +653,7 @@ impl Worker {
                     subtitles: Vec::new(),
                     playing: None,
                     last: None,
+                    scrobbled: None,
                 });
                 self.job = Some(tokio::spawn(self.ctx.clone().open(
                     seq,
@@ -634,6 +672,7 @@ impl Worker {
                 }
                 self.abort_job();
                 self.save_progress(true);
+                self.end_scrobble();
                 self.release().await;
                 let Some(cur) = self.current.as_mut() else {
                     return;
@@ -684,12 +723,31 @@ impl Worker {
                     }
                 }));
             }
-            Request::Progress { position, duration } => {
+            Request::Progress {
+                position,
+                duration,
+                paused,
+            } => {
                 if let Some(cur) = self.current.as_mut() {
                     cur.last = Some((position, duration));
                 }
+                let changed = self
+                    .current
+                    .as_ref()
+                    .is_some_and(|c| c.playing.is_some() && c.scrobbled != Some(paused));
+                if changed {
+                    self.scrobble(if paused {
+                        ScrobbleAction::Pause
+                    } else {
+                        ScrobbleAction::Start
+                    });
+                    if let Some(cur) = self.current.as_mut() {
+                        cur.scrobbled = Some(paused);
+                    }
+                }
                 self.save_progress(false);
             }
+            Request::FindSubtitles { lang } => self.find_subtitles(lang),
             Request::Stop => self.stop().await,
             Request::Reconfigure => self.reconfigure().await,
         }
@@ -779,11 +837,73 @@ impl Worker {
                     subtitles: subs,
                     source: index,
                 };
+                if let (Some(l), Some(c)) = (
+                    self.ctx.services.library.as_ref(),
+                    cur.candidates.get(index),
+                ) && let Err(e) = l.kv_set(&last_source_kv(&cur.meta.id), &source_key(c))
+                {
+                    tracing::debug!("remember source: {e}");
+                }
                 cur.playing = Some(playable);
                 self.send(event);
             }
             _ => {}
         }
+    }
+
+    /// Search OpenSubtitles and add the best match (one download from the
+    /// daily quota). Does nothing without an API key.
+    fn find_subtitles(&mut self, lang: String) {
+        let Some(cur) = self.current.as_ref() else {
+            return;
+        };
+        let Some(key) = self.ctx.services.config.opensubtitles_api_key() else {
+            tracing::debug!("no OpenSubtitles key: online subtitle search is off");
+            return;
+        };
+        if cur.subtitles.iter().any(|s| s.lang == lang) {
+            return;
+        }
+        let client = OpenSubtitles::new(key, self.ctx.services.config.opensubtitles_user_agent());
+        let wanted = Language::parse(&lang);
+        let query = Query {
+            imdb_id: cur.meta.id.starts_with("tt").then(|| cur.meta.id.clone()),
+            season: cur.video.season,
+            episode: cur.video.episode,
+            query: (!cur.meta.id.starts_with("tt")).then(|| cur.meta.name.clone()),
+            languages: vec![wanted.clone()],
+            exclude_machine_translated: true,
+            ..Default::default()
+        };
+        let (seq, events) = (cur.seq, self.ctx.events.clone());
+        tokio::spawn(async move {
+            let found = match client.search(&query).await {
+                Ok(t) => t,
+                Err(e) => return tracing::warn!("OpenSubtitles search: {e}"),
+            };
+            let Some(best) = rank_tracks(found, std::slice::from_ref(&wanted), false)
+                .into_iter()
+                .next()
+            else {
+                return tracing::info!(lang = %wanted.code, "OpenSubtitles: nothing found");
+            };
+            match client.resolve(best).await {
+                Ok(t) => {
+                    if let Some(url) = t.url {
+                        let file = SubtitleFile {
+                            url,
+                            title: "OpenSubtitles".into(),
+                            lang: t.language.code.clone(),
+                        };
+                        let _ = events.send(Event::Subtitles {
+                            seq,
+                            list: vec![file],
+                        });
+                    }
+                }
+                Err(e) => tracing::warn!("OpenSubtitles download: {e}"),
+            }
+        });
     }
 
     /// Save the resume point; `notify` tells the UI to refresh "continue
@@ -822,9 +942,110 @@ impl Worker {
     async fn stop(&mut self) {
         self.abort_job();
         self.save_progress(true);
+        let was_playing = self.end_scrobble();
         self.release().await;
         self.current = None;
+        if was_playing {
+            self.trakt_sync();
+        }
     }
+
+    /// Tell Trakt the video stopped (watched past 80%: added to history).
+    /// Returns whether anything was scrobbled.
+    fn end_scrobble(&mut self) -> bool {
+        let started = self.current.as_ref().is_some_and(|c| c.scrobbled.is_some());
+        if started {
+            self.scrobble(ScrobbleAction::Stop);
+            if let Some(c) = self.current.as_mut() {
+                c.scrobbled = None;
+            }
+        }
+        started
+    }
+
+    fn scrobble(&self, action: ScrobbleAction) {
+        let (Some(trakt), Some(cur)) = (self.trakt.clone(), self.current.as_ref()) else {
+            return;
+        };
+        let Some(target) = ScrobbleTarget::from_library(&cur.meta, &cur.video) else {
+            return;
+        };
+        let progress = cur.last.map_or(0.0, |(p, d)| {
+            if d > 0.0 {
+                (p / d * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            }
+        });
+        let accounts = self.ctx.services.accounts.clone();
+        tokio::spawn(async move {
+            if let Err(e) = trakt.scrobble(action, &target, progress).await {
+                tracing::warn!("Trakt scrobble: {e}");
+            }
+            save_trakt_token(&accounts, &trakt).await;
+        });
+    }
+
+    /// Two-way sync of watched history and progress with Trakt.
+    fn trakt_sync(&self) {
+        let (Some(trakt), Some(lib)) = (self.trakt.clone(), self.ctx.services.library.clone())
+        else {
+            return;
+        };
+        let accounts = self.ctx.services.accounts.clone();
+        let events = self.ctx.events.clone();
+        tokio::spawn(async move {
+            match TraktSync::run(&lib, &trakt, now_ms()).await {
+                Ok(r) => {
+                    tracing::info!(?r, "Trakt sync");
+                    if r.pulled_watched > 0 || r.pulled_progress > 0 {
+                        let _ = events.send(Event::LibraryChanged);
+                    }
+                }
+                Err(e) => tracing::warn!("Trakt sync: {e}"),
+            }
+            save_trakt_token(&accounts, &trakt).await;
+        });
+    }
+}
+
+/// Keep a refreshed Trakt token.
+async fn save_trakt_token(accounts: &mp_core::settings::Accounts, trakt: &TraktClient) {
+    let token = trakt.token().await;
+    let stored: Option<TraktToken> = accounts.get_json(Account::Trakt).ok().flatten();
+    if stored.as_ref() != Some(&token)
+        && let Err(e) = accounts.set_json(Account::Trakt, &token)
+    {
+        tracing::warn!("save Trakt token: {e}");
+    }
+}
+
+fn last_source_kv(item_id: &str) -> String {
+    format!("last-source:{item_id}")
+}
+
+/// What identifies "the same source" across episodes and visits: the
+/// add-on plus its binge group (same release group / quality), else the
+/// quality line.
+fn source_key(c: &Candidate) -> String {
+    let group = c
+        .stream
+        .behavior_hints
+        .binge_group
+        .clone()
+        .unwrap_or_else(|| c.quality_line());
+    format!("{}|{group}", c.addon_id)
+}
+
+/// Move the candidate matching `last` (a [`source_key`]) to the front.
+fn prefer_last(mut list: Vec<Candidate>, last: Option<&str>) -> Vec<Candidate> {
+    if let Some(i) = last.and_then(|k| list.iter().position(|c| source_key(c) == k))
+        && i > 0
+    {
+        let c = list.remove(i);
+        list.insert(0, c);
+    }
+    list
 }
 
 /// "Debrid, cached · Torrentio · Some.Release.Name.mkv"
@@ -832,5 +1053,46 @@ fn source_detail(c: &Candidate) -> String {
     match c.title_line() {
         Some(t) => format!("{} · {t}", c.source_line()),
         None => c.source_line(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mp_core::addons::{AddonStream, Stream};
+    use mp_core::streams::{Capabilities, candidates};
+
+    fn stream(name: &str, group: Option<&str>) -> AddonStream {
+        let mut st: Stream =
+            serde_json::from_value(serde_json::json!({"url": "https://x/v.mp4", "name": name}))
+                .unwrap();
+        st.behavior_hints.binge_group = group.map(str::to_owned);
+        AddonStream {
+            addon_id: "a".into(),
+            addon_name: "A".into(),
+            stream: st,
+        }
+    }
+
+    #[test]
+    fn last_source_goes_first() {
+        let list = candidates(
+            vec![
+                stream("2160p", None),
+                stream("1080p", Some("grp-1080")),
+                stream("720p", None),
+            ],
+            &Default::default(),
+            &RankingConfig::default(),
+            Capabilities::default(),
+        );
+        assert_eq!(source_key(&list[1]), "a|grp-1080");
+        let out = prefer_last(list.clone(), Some("a|grp-1080"));
+        assert_eq!(out[0].quality_line(), "1080p");
+        assert_eq!(out[1].quality_line(), "4K");
+        let out = prefer_last(list.clone(), Some("a|720p"));
+        assert_eq!(out[0].quality_line(), "720p");
+        let out = prefer_last(list, Some("gone"));
+        assert_eq!(out[0].quality_line(), "4K");
     }
 }

@@ -74,6 +74,10 @@ struct App {
     track_sig: (usize, usize),
     /// The settings screen, while open.
     settings: Option<settings_page::SettingsPage>,
+    /// Online subtitle search already asked for this file.
+    subs_searched: bool,
+    /// Pause state last reported to the playback worker.
+    last_paused: Option<bool>,
     accounts: std::sync::mpsc::Sender<accounts::Request>,
 }
 
@@ -388,6 +392,8 @@ impl App {
 
     fn load_url(&mut self, url: &str, opts: LoadOptions) {
         self.loaded = false;
+        self.subs_searched = false;
+        self.last_paused = None;
         self.track_sig = (usize::MAX, usize::MAX);
         if self.renderer_ready.get() {
             if let Err(e) = self.player.load_with(url, &opts) {
@@ -413,6 +419,7 @@ impl App {
                 let _ = self.play.send(playback::Request::Progress {
                     position: s.position,
                     duration: s.duration,
+                    paused: true,
                 });
             }
             let _ = self.play.send(playback::Request::Stop);
@@ -555,6 +562,28 @@ impl App {
         let mut sub_list = vec![session::Track::off()];
         sub_list.extend(subs.iter().map(|t| track_choice(t)));
         s.set_tracks(audio_list, audio_sel, sub_list, sub_sel);
+        // No subtitles in the preferred language: look online, once.
+        if s.live && !self.subs_searched {
+            self.subs_searched = true;
+            let settings = self.services.settings();
+            let want = settings
+                .languages
+                .subtitles
+                .first()
+                .map(|l| Language::parse(l).code);
+            if let Some(want) = want
+                && settings.subtitles.search_online
+                && !subs.iter().any(|t| {
+                    t.lang
+                        .as_deref()
+                        .is_some_and(|l| Language::parse(l).code == want)
+                })
+            {
+                let _ = self
+                    .play
+                    .send(playback::Request::FindSubtitles { lang: want });
+            }
+        }
         if !chapters.is_empty() {
             s.set_chapters(&chapters);
         }
@@ -585,6 +614,7 @@ impl App {
                                 let _ = self.play.send(playback::Request::Progress {
                                     position: s.position,
                                     duration: s.duration,
+                                    paused: true,
                                 });
                             }
                             s.set_status(Some("Loading the next episode…".into()), false);
@@ -652,16 +682,20 @@ impl App {
             self.apply(&ui, fx);
         }
         self.sync_file_info();
-        // Save the resume point every 10 s while a real item plays.
+        // Save the resume point every 10 s while a real item plays, and
+        // right away when it pauses or resumes (for Trakt).
         if let Some(s) = self.session.as_ref()
             && s.live
             && s.real
-            && self.last_progress.elapsed() >= Duration::from_secs(10)
+            && (self.last_progress.elapsed() >= Duration::from_secs(10)
+                || self.last_paused != Some(s.paused))
         {
             self.last_progress = Instant::now();
+            self.last_paused = Some(s.paused);
             let _ = self.play.send(playback::Request::Progress {
                 position: s.position,
                 duration: s.duration,
+                paused: s.paused,
             });
         }
         self.render_player(&ui);
@@ -977,6 +1011,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         last_tracks: Instant::now(),
         track_sig: (usize::MAX, usize::MAX),
         settings: None,
+        subs_searched: false,
+        last_paused: None,
         accounts: accounts_tx,
     }));
 
