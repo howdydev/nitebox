@@ -109,7 +109,10 @@ async fn pair_by_qr_then_sync_both_ways() {
         .await
         .unwrap();
     assert_eq!(peer.name, "TV");
-    assert_eq!(report.sections, vec![Section::Settings, Section::Addons]);
+    assert_eq!(
+        report.sections,
+        vec![Section::Settings, Section::Addons, Section::Library]
+    );
     assert_eq!(report.addons_added, vec!["b".to_string()]);
     assert!(tv_data.get("secret/debrid.realdebrid").is_none());
     assert_eq!(

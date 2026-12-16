@@ -1,9 +1,11 @@
 //! Pair devices on the local network and keep their setup in sync.
 //!
-//! Watch progress already syncs through Trakt (`mp-sync`). This crate
-//! covers the rest, with no server: the PC and the TV pair once, then copy
-//! installed add-ons, settings and, only if the user agrees, debrid and
-//! OpenSubtitles sign-ins.
+//! The PC and the TV pair once, then keep in sync with no server and no
+//! account: the library (My List, resume points, watched marks, continue
+//! watching), installed add-ons, settings and, only if the user agrees,
+//! debrid and OpenSubtitles sign-ins. Trakt is optional and works alongside
+//! (each device sends only its own plays to Trakt, so none is counted
+//! twice). With [`SyncService::start_auto_sync`] this runs by itself.
 //!
 //! # Pairing
 //!
@@ -29,7 +31,15 @@
 //! the same thing the device where "Sync now" was pressed wins (or the
 //! other one, with [`SyncOptions::prefer_other`]). See [`data`] for what is
 //! synced and what is kept per device.
+//!
+//! The library is different: it is a CRDT (`mp_library::sync`), joined
+//! record by record with timestamps, so any number of devices converge and
+//! a play is never counted twice. A future self-hosted sync server only has
+//! to store a `LibraryState` and join what devices send it (plus the same
+//! three-way merge for settings and add-ons); the [`SyncSource`] trait is
+//! the seam on the device side.
 
+pub mod autosync;
 pub mod data;
 pub mod discovery;
 pub mod identity;
@@ -40,6 +50,7 @@ pub mod service;
 pub mod session;
 pub mod wire;
 
+pub use autosync::AutoSyncConfig;
 pub use data::{AppSource, Section, SourceError, SyncSource};
 pub use discovery::DiscoveredDevice;
 pub use identity::{Identity, Platform};
@@ -56,7 +67,9 @@ pub enum SyncEvent {
     DevicesChanged,
     /// A device was paired (from either side).
     Paired(PeerInfo),
-    /// Another device synced with this one: reload settings and add-ons.
+    /// Data here changed through a sync: another device synced with this
+    /// one, or a background sync did. Reload settings, add-ons and the
+    /// library views (continue watching, My List).
     Synced(SyncReport),
     /// Someone tried to pair with a wrong code.
     PairingFailed { reason: String },

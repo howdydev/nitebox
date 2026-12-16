@@ -13,6 +13,9 @@
 //! * [`LANE_EPISODES`]: episode cards (series only). Activating one selects
 //!   it and loads its streams.
 //! * [`LANE_STREAMS`] and below: one lane per stream. Activating plays it.
+//! * After the streams ([`Detail::extras_base`]): cast, trailers and "More
+//!   like this", from the optional metadata providers (mp-meta). Their lane
+//!   numbers move with the stream count.
 
 use crate::catalog::{Episode, Item, Kind};
 use crate::focus::{Focus, FocusModel, Move};
@@ -28,7 +31,15 @@ pub const LANE_STREAMS: usize = 4;
 pub const ACT_PLAY: usize = 0;
 pub const ACT_LIST: usize = 1;
 pub const ACT_WATCHED: usize = 2;
+/// Only when a trailer is known.
+pub const ACT_TRAILER: usize = 3;
 pub const ACTIONS: usize = 3;
+
+/// Extra rows after the streams, as offsets from [`Detail::extras_base`].
+pub const EXTRA_CAST: usize = 0;
+pub const EXTRA_TRAILERS: usize = 1;
+pub const EXTRA_SIMILAR: usize = 2;
+pub const EXTRA_ROWS: usize = 3;
 
 /// One episode of a series.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +98,10 @@ pub enum DetailAction {
     ToggleWatched,
     /// Ask for the streams of the selected episode (or the movie).
     LoadStreams,
+    /// Play trailer `n` of [`Detail::extras`].
+    PlayTrailer(usize),
+    /// Open "More like this" title `n`.
+    OpenSimilar(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +127,9 @@ pub struct Detail {
     pub description: String,
     /// Add-on type and id of the title (none for the mock catalog).
     pub source: Option<(String, String)>,
+    /// Ratings, cast, trailers... from the metadata providers the user
+    /// enabled. `None` until they answer (or with none enabled).
+    pub extras: Option<Box<mp_meta::Enrichment>>,
 }
 
 impl Detail {
@@ -135,6 +153,7 @@ impl Detail {
             focus,
             description: item.description.clone(),
             source: item.source.clone(),
+            extras: None,
         }
     }
 
@@ -226,6 +245,7 @@ impl Detail {
             self.focus
                 .set_len(LANE_STREAMS + i, usize::from(i < self.streams.len()));
         }
+        self.move_extra_lanes(LANE_STREAMS + old);
     }
 
     /// Load the streams again (after playback: "Last used" moved).
@@ -240,6 +260,82 @@ impl Detail {
         for i in 0..old {
             self.focus.set_len(LANE_STREAMS + i, 0);
         }
+        self.move_extra_lanes(LANE_STREAMS + old);
+    }
+
+    /// First lane after the streams: the cast row.
+    pub fn extras_base(&self) -> usize {
+        LANE_STREAMS + self.streams.len()
+    }
+
+    fn extra_len(&self, row: usize) -> usize {
+        let Some(e) = self.extras.as_deref() else {
+            return 0;
+        };
+        match row {
+            EXTRA_CAST => e.cast.len(),
+            EXTRA_TRAILERS => e.trailers.len(),
+            EXTRA_SIMILAR => e.similar.len(),
+            _ => 0,
+        }
+    }
+
+    /// Re-place the extra rows after the streams (their count changed).
+    fn move_extra_lanes(&mut self, old_base: usize) {
+        let base = self.extras_base();
+        // Keep the focus on the same extra row when it moves.
+        let focused_row = self
+            .focus
+            .focus()
+            .filter(|f| f.lane >= old_base && f.lane < old_base + EXTRA_ROWS && old_base != base)
+            .map(|f| (f.lane - old_base, f.col));
+        // Old extra lanes now below the new ones are left over; those above
+        // are stream lanes again (already sized by the caller).
+        for row in 0..EXTRA_ROWS {
+            if old_base + row >= base + EXTRA_ROWS {
+                self.focus.set_len(old_base + row, 0);
+            }
+        }
+        for row in 0..EXTRA_ROWS {
+            self.focus.set_len(base + row, self.extra_len(row));
+        }
+        if let Some((row, col)) = focused_row {
+            self.focus.focus_at(base + row, col);
+        }
+    }
+
+    /// Enrichment arrived from the metadata providers.
+    pub fn set_extras(&mut self, e: mp_meta::Enrichment) {
+        // Provider overviews are localised and usually fuller.
+        if let Some(o) = e.overview.as_ref().filter(|o| o.len() > 40) {
+            self.description = o.clone();
+        }
+        let has_trailer = !e.trailers.is_empty();
+        self.extras = Some(Box::new(e));
+        self.focus
+            .set_len(LANE_ACTIONS, ACTIONS + usize::from(has_trailer));
+        let base = self.extras_base();
+        self.move_extra_lanes(base);
+    }
+
+    /// Add-on meta arrived with a description: use it unless the metadata
+    /// providers already gave a fuller one (they can answer first, from
+    /// cache).
+    pub fn set_addon_description(&mut self, desc: &str) {
+        let extras_overview = self
+            .extras
+            .as_ref()
+            .and_then(|e| e.overview.as_ref())
+            .is_some_and(|o| o.len() > 40);
+        if !extras_overview && !desc.trim().is_empty() {
+            self.description = desc.to_owned();
+        }
+    }
+
+    /// Which extra row (`EXTRA_*`) a lane is, if any.
+    pub fn extra_row(&self, lane: usize) -> Option<usize> {
+        lane.checked_sub(self.extras_base())
+            .filter(|&r| r < EXTRA_ROWS)
     }
 
     /// Select an episode (index into `episodes`). Returns whether streams
@@ -328,6 +424,7 @@ impl Detail {
                 },
                 ACT_LIST => DetailAction::ToggleList,
                 ACT_WATCHED => DetailAction::ToggleWatched,
+                ACT_TRAILER => DetailAction::PlayTrailer(0),
                 _ => DetailAction::None,
             },
             LANE_SEASONS => {
@@ -349,9 +446,14 @@ impl Detail {
                     DetailAction::None
                 }
             }
-            lane => DetailAction::Play {
-                episode: self.play_episode(),
-                stream: Some(lane - LANE_STREAMS),
+            lane => match self.extra_row(lane) {
+                Some(EXTRA_TRAILERS) => DetailAction::PlayTrailer(f.col),
+                Some(EXTRA_SIMILAR) => DetailAction::OpenSimilar(f.col),
+                Some(_) => DetailAction::None,
+                None => DetailAction::Play {
+                    episode: self.play_episode(),
+                    stream: Some(lane - LANE_STREAMS),
+                },
             },
         }
     }
@@ -526,6 +628,76 @@ mod tests {
         assert_eq!(d.command(Command::Back).1, DetailAction::None);
         assert_eq!(d.focused(), Focus::new(LANE_ACTIONS, ACT_PLAY));
         assert_eq!(d.command(Command::Back).1, DetailAction::Close);
+    }
+
+    fn extras() -> mp_meta::Enrichment {
+        let person = |n: &str| mp_meta::CastMember {
+            name: n.into(),
+            character: None,
+            photo: None,
+            tmdb_id: None,
+        };
+        mp_meta::Enrichment {
+            overview: Some(
+                "A much fuller overview from the metadata provider, in the user's language.".into(),
+            ),
+            cast: vec![person("A"), person("B"), person("C")],
+            trailers: vec![mp_meta::Trailer {
+                name: "Trailer".into(),
+                site: mp_meta::VideoSite::YouTube,
+                key: "k".into(),
+                kind: "Trailer".into(),
+                official: true,
+                language: None,
+            }],
+            similar: vec![mp_meta::SimilarTitle {
+                tmdb_id: 1,
+                kind: mp_meta::MediaKind::Movie,
+                name: "Other".into(),
+                year: None,
+                poster: None,
+                backdrop: None,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn extras_follow_the_streams() {
+        let c = catalog::mock();
+        let mut d = Detail::new(c.item(2).unwrap(), None, None);
+        d.set_episodes(Vec::new());
+        d.set_extras(extras());
+        assert!(d.description.starts_with("A much fuller"));
+        assert_eq!(d.focus.len(LANE_ACTIONS), ACTIONS + 1, "Trailer button");
+        // No streams yet: extras start right after the actions.
+        assert_eq!(d.extras_base(), LANE_STREAMS);
+        assert_eq!(d.focus.len(LANE_STREAMS + EXTRA_CAST), 3);
+
+        // Focus the trailers row, then streams arrive: it moves down.
+        d.focus.focus_at(LANE_STREAMS + EXTRA_TRAILERS, 0);
+        let n = sample_streams(2, None).len();
+        d.set_streams(Ok(sample_streams(2, None)));
+        assert_eq!(d.extras_base(), LANE_STREAMS + n);
+        assert_eq!(d.focus.len(LANE_STREAMS), 1, "stream lane");
+        assert_eq!(d.focus.len(d.extras_base() + EXTRA_CAST), 3);
+        assert_eq!(d.focus.len(d.extras_base() + EXTRA_SIMILAR), 1);
+        assert_eq!(
+            d.focused(),
+            Focus::new(d.extras_base() + EXTRA_TRAILERS, 0),
+            "focus stays on the trailers row"
+        );
+        assert_eq!(d.command(Command::Activate).1, DetailAction::PlayTrailer(0));
+        d.command(Command::Down);
+        assert_eq!(d.command(Command::Activate).1, DetailAction::OpenSimilar(0));
+
+        // Trailer button.
+        d.focus.focus_at(LANE_ACTIONS, ACT_TRAILER);
+        assert_eq!(d.command(Command::Activate).1, DetailAction::PlayTrailer(0));
+        // Last stream: Down reaches the cast.
+        d.focus.focus_at(LANE_STREAMS + n - 1, 0);
+        d.command(Command::Down);
+        assert_eq!(d.focused(), Focus::new(d.extras_base() + EXTRA_CAST, 0));
     }
 
     #[test]

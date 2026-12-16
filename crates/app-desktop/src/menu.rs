@@ -13,6 +13,10 @@ pub enum MenuAction {
     Details,
     ToggleList,
     ToggleWatched,
+    /// Drop the title from Continue watching (progress kept).
+    RemoveFromContinue,
+    /// Forget the watch progress (also drops it from Continue watching).
+    ResetProgress,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +99,19 @@ impl Menu {
                 icon: "eye",
             },
         ];
+        let mut entries = entries;
+        if s.resume {
+            entries.push(MenuEntry {
+                action: MenuAction::RemoveFromContinue,
+                label: "Remove from Continue watching".into(),
+                icon: "close",
+            });
+            entries.push(MenuEntry {
+                action: MenuAction::ResetProgress,
+                label: "Reset progress".into(),
+                icon: "replay",
+            });
+        }
         let focus = FocusModel::new(vec![1; entries.len()]);
         Self {
             item,
@@ -179,6 +196,12 @@ mod tests {
         assert_eq!(m.entries[0].label, "Play");
         assert_eq!(m.entries[2].label, "Remove from My List");
         assert_eq!(m.entries[3].label, "Mark as unwatched");
+        assert_eq!(
+            m.entries.len(),
+            4,
+            "no continue-watching entries without progress"
+        );
+        assert_eq!(menu().entries[4].action, MenuAction::RemoveFromContinue);
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! * the user's **library** (saved movies and series),
 //! * **resume points** per video,
 //! * **watched** marks with play counts (the history Trakt sync uses),
-//! * **continue watching**, built from the two above.
+//! * **continue watching**, built from the two above,
+//! * [`sync`]: all of it as a mergeable document for syncing devices.
 //!
 //! [`Library`] is synchronous (SQLite is local and fast); call it from
 //! `spawn_blocking` in async code. All timestamps are Unix milliseconds.
@@ -12,10 +13,12 @@ mod model;
 mod next;
 mod schema;
 mod store;
+pub mod sync;
 
 pub use model::*;
 pub use next::next_episode;
-pub use store::Library;
+pub use store::{Library, ORIGIN_EXTERNAL};
+pub use sync::{LibraryState, MergeStats};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {

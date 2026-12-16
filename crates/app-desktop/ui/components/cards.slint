@@ -29,6 +29,7 @@ component CardFrame {
     callback hovered();
     // Right-click or the "more" button: FocusState.menu-x/y is already set.
     callback context();
+    callback double-clicked();
     out property <bool> pointer-over: touch.has-hover || more.has-hover;
 
     frame := Rectangle {
@@ -102,6 +103,7 @@ component CardFrame {
         touch := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.clicked(); }
+            double-clicked => { root.double-clicked(); }
             pointer-event(e) => {
                 if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
                 if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
@@ -115,15 +117,20 @@ component CardFrame {
         // "More" button in the corner: the same menu, for mouse users who
         // don't think to right-click.
         more-button := Rectangle {
-            property <length> d: max(28px, 40px * (Sizes.poster-w / 216px));
-            x: parent.width - self.d - Space.xs;
-            y: Space.xs;
+            property <length> d: max(34px, 52px * (Sizes.poster-w / 216px));
+            x: parent.width - self.d - Space.sm;
+            y: Space.sm;
             width: self.d;
             height: self.d;
             border-radius: self.d / 2;
-            background: more.has-hover ? Palette.text : #0e1015cc;
-            opacity: root.focused && root.pointer-over ? 1 : 0;
-            animate opacity, background { duration: Motion.fast; easing: Motion.standard; }
+            background: more.has-hover ? Palette.text : #0e1015e6;
+            border-width: max(1px, 2px * (Sizes.poster-w / 216px));
+            border-color: more.has-hover ? Palette.text : #ffffff80;
+            drop-shadow-blur: 8px;
+            drop-shadow-color: #00000080;
+            opacity: root.pointer-over ? 1 : 0;
+            transform-scale: more.has-hover ? 1.1 : 1;
+            animate opacity, background, border-color, transform-scale { duration: Motion.fast; easing: Motion.standard; }
             Icon {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -151,14 +158,17 @@ export component PosterCard {
     callback clicked();
     callback hovered();
     callback context();
+    callback double-clicked();
+    out property <bool> pointer-over: frame.pointer-over;
     width: Sizes.poster-w;
     height: Sizes.poster-h;
 
-    CardFrame {
+    frame := CardFrame {
         width: root.width;
         height: root.height;
         focused: root.focused;
         art: root.data.art;
+        double-clicked => { root.double-clicked(); }
         clicked => { root.clicked(); }
         hovered => { root.hovered(); }
         context => { root.context(); }
@@ -225,10 +235,11 @@ export component LandscapeCard {
     callback clicked();
     callback hovered();
     callback context();
+    out property <bool> pointer-over: frame.pointer-over;
     width: Sizes.landscape-w;
     height: Sizes.landscape-h + Space.sm + caption.preferred-height;
 
-    CardFrame {
+    frame := CardFrame {
         width: root.width;
         height: Sizes.landscape-h;
         y: 0;

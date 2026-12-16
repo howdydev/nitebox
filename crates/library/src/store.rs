@@ -83,7 +83,7 @@ impl Library {
         })
     }
 
-    fn conn(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock cannot leave SQLite inconsistent.
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -110,7 +110,7 @@ impl Library {
         let conn = self.conn();
         upsert_item(&conn, meta, at)?;
         conn.execute(
-            "UPDATE items SET in_library = 1, added_at = COALESCE(added_at, ?2), updated_at = ?2
+            "UPDATE items SET in_library = 1, added_at = COALESCE(added_at, ?2), library_at = ?2, updated_at = ?2
              WHERE id = ?1 AND in_library = 0",
             params![meta.id, at],
         )?;
@@ -119,7 +119,7 @@ impl Library {
 
     pub fn remove_from_library(&self, id: &str, at: i64) -> Result<()> {
         let n = self.conn().execute(
-            "UPDATE items SET in_library = 0, added_at = NULL, updated_at = ?2 WHERE id = ?1",
+            "UPDATE items SET in_library = 0, added_at = NULL, library_at = ?2, updated_at = ?2 WHERE id = ?1",
             params![id, at],
         )?;
         if n == 0 {
@@ -200,7 +200,9 @@ impl Library {
             }
             ProgressOutcome::MarkedWatched
         } else if position_ms < MIN_RESUME_MS {
-            delete_progress(&tx, &meta.id, &video.video_id)?;
+            if delete_progress(&tx, &meta.id, &video.video_id)? {
+                add_tombstone(&tx, TOMB_PROGRESS, &meta.id, &video.video_id, at, 0)?;
+            }
             ProgressOutcome::Ignored
         } else {
             tx.execute(
@@ -296,7 +298,11 @@ impl Library {
     }
 
     pub fn clear_progress(&self, item_id: &str, video_id: &str) -> Result<()> {
-        delete_progress(&self.conn(), item_id, video_id)
+        let conn = self.conn();
+        if delete_progress(&conn, item_id, video_id)? {
+            add_tombstone(&conn, TOMB_PROGRESS, item_id, video_id, crate::now_ms(), 0)?;
+        }
+        Ok(())
     }
 
     /// Resume points changed after `since` (for sync).
@@ -335,9 +341,10 @@ impl Library {
         let tx = conn.transaction()?;
         upsert_item(&tx, meta, watched_at)?;
         tx.execute(
-            "INSERT INTO watched (item_id, video_id, season, episode, watched_at, plays)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO watched (item_id, video_id, season, episode, watched_at, plays, origin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (item_id, video_id) DO UPDATE SET
+                origin = CASE WHEN excluded.watched_at > watched_at THEN excluded.origin ELSE origin END,
                 watched_at = MAX(watched_at, excluded.watched_at),
                 plays = MAX(plays, excluded.plays)",
             params![
@@ -346,7 +353,8 @@ impl Library {
                 video.season,
                 video.episode,
                 watched_at,
-                plays.max(1)
+                plays.max(1),
+                ORIGIN_EXTERNAL
             ],
         )?;
         // An older resume point than the watch is stale.
@@ -359,10 +367,27 @@ impl Library {
     }
 
     pub fn mark_unwatched(&self, item_id: &str, video_id: &str) -> Result<()> {
-        self.conn().execute(
-            "DELETE FROM watched WHERE item_id = ?1 AND video_id = ?2",
-            [item_id, video_id],
-        )?;
+        self.mark_unwatched_at(item_id, video_id, crate::now_ms())
+    }
+
+    /// [`Self::mark_unwatched`] at a given time (Unix ms).
+    pub fn mark_unwatched_at(&self, item_id: &str, video_id: &str, now: i64) -> Result<()> {
+        let conn = self.conn();
+        let plays: Option<u32> = conn
+            .query_row(
+                "DELETE FROM watched WHERE item_id = ?1 AND video_id = ?2 RETURNING plays",
+                [item_id, video_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(plays) = plays {
+            add_tombstone(&conn, TOMB_WATCHED, item_id, video_id, now, plays)?;
+            // Same rule as sync: older resume points go with the mark.
+            conn.execute(
+                "DELETE FROM progress WHERE item_id = ?1 AND video_id = ?2 AND updated_at <= ?3",
+                params![item_id, video_id, now],
+            )?;
+        }
         Ok(())
     }
 
@@ -385,6 +410,18 @@ impl Library {
                 "SELECT {WATCHED_COLS} FROM watched WHERE item_id = ?1 ORDER BY season, episode"
             ),
             [item_id],
+            watched_from_row,
+        )
+    }
+
+    /// Plays recorded on this device after `since`, not ones that came
+    /// from another device or service. What gets pushed to Trakt.
+    pub fn watched_here_since(&self, since: i64) -> Result<Vec<Watched>> {
+        self.query(
+            &format!(
+                "SELECT {WATCHED_COLS} FROM watched WHERE watched_at > ?1 AND origin IS NULL ORDER BY watched_at"
+            ),
+            [since],
             watched_from_row,
         )
     }
@@ -560,7 +597,8 @@ fn mark_watched(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (item_id, video_id) DO UPDATE SET
             watched_at = MAX(watched_at, excluded.watched_at),
-            plays = plays + excluded.plays",
+            plays = plays + excluded.plays,
+            origin = NULL",
         params![
             item_id,
             video.video_id,
@@ -570,13 +608,37 @@ fn mark_watched(
             plays
         ],
     )?;
-    delete_progress(conn, item_id, &video.video_id)
+    delete_progress(conn, item_id, &video.video_id)?;
+    Ok(())
 }
 
-fn delete_progress(conn: &Connection, item_id: &str, video_id: &str) -> Result<()> {
-    conn.execute(
+/// True if there was one.
+fn delete_progress(conn: &Connection, item_id: &str, video_id: &str) -> Result<bool> {
+    let n = conn.execute(
         "DELETE FROM progress WHERE item_id = ?1 AND video_id = ?2",
         [item_id, video_id],
+    )?;
+    Ok(n > 0)
+}
+
+pub(crate) const TOMB_PROGRESS: &str = "progress";
+pub(crate) const TOMB_WATCHED: &str = "watched";
+/// `watched.origin` of plays merged from a service such as Trakt.
+pub const ORIGIN_EXTERNAL: &str = "external";
+
+pub(crate) fn add_tombstone(
+    conn: &Connection,
+    kind: &str,
+    item_id: &str,
+    video_id: &str,
+    at: i64,
+    plays: u32,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO tombstones (kind, item_id, video_id, at, plays) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (kind, item_id, video_id) DO UPDATE SET
+            at = MAX(at, excluded.at), plays = MAX(plays, excluded.plays)",
+        params![kind, item_id, video_id, at, plays],
     )?;
     Ok(())
 }

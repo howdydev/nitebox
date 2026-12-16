@@ -264,6 +264,9 @@ dependencies = [
  "image",
  "mp-core",
  "mp-pairing",
+ "mp-meta",
+ "mp-settings",
+ "mp-search",
  "reqwest 0.13.5",
  "serde_json",
  "slint",
@@ -4306,6 +4309,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mp-meta"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
 name = "mp-net"
 version = "0.1.0"
 
@@ -4317,6 +4334,7 @@ dependencies = [
  "if-addrs",
  "mdns-sd",
  "mp-addons",
+ "mp-library",
  "mp-settings",
  "qrcode",
  "rand 0.9.5",
@@ -4341,6 +4359,21 @@ dependencies = [
  "libmpv2-sys",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "mp-search"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "mp-addons",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
