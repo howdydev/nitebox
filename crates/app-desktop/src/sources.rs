@@ -3,7 +3,7 @@
 //! separate thread; the UI thread sends [`Request`]s and polls [`Event`]s, so
 //! no network I/O or image decoding ever happens on the UI thread.
 
-use crate::catalog::{self, Catalog};
+use crate::catalog::{self, Catalog, CatalogSource};
 use crate::detail::StreamRow;
 use futures_util::StreamExt;
 use mp_core::addons::{
@@ -63,6 +63,16 @@ pub enum Request {
         type_: String,
         id: String,
     },
+    /// One page of an add-on catalog for Discover / See all.
+    Browse {
+        /// Echoed back, so answers to an older query can be dropped.
+        query: u64,
+        source: CatalogSource,
+        genre: Option<String>,
+        skip: usize,
+    },
+    /// Posters for titles that appeared after the home load (Discover).
+    Posters(Vec<(u32, String)>),
     /// An episode thumbnail for the detail page.
     Thumb {
         item: u32,
@@ -74,8 +84,14 @@ pub enum Request {
 pub enum Event {
     /// No enabled add-ons: show the empty state.
     NoAddons,
-    /// Home rows are ready. Artwork follows as `Poster` events.
-    Home(Catalog),
+    /// Home rows are ready, with every browsable catalog. Artwork follows
+    /// as `Poster` events.
+    Home(Catalog, Vec<CatalogSource>),
+    /// A Discover page (empty at the end of the catalog).
+    Browse {
+        query: u64,
+        result: Result<Vec<mp_core::addons::MetaPreview>, String>,
+    },
     /// Every enabled add-on failed (offline, timeouts...).
     LoadFailed(String),
     Installed {
@@ -225,6 +241,36 @@ impl Worker {
                     send(Event::Streams { item, key, result });
                 });
             }
+            Request::Browse {
+                query,
+                source,
+                genre,
+                skip,
+            } => {
+                let w = self.clone();
+                rt.spawn(async move {
+                    let result = w.browse(&source, genre.as_deref(), skip).await;
+                    send(Event::Browse { query, result });
+                });
+            }
+            Request::Posters(jobs) => {
+                let http = self.http.clone();
+                rt.spawn(async move {
+                    futures_util::stream::iter(jobs)
+                        .map(|(item, url)| {
+                            let http = http.clone();
+                            async move { (item, fetch_image(&http, &url, scaled(POSTER_SIZE)).await) }
+                        })
+                        .buffered(POSTER_CONCURRENCY)
+                        .for_each(|(item, image)| {
+                            if let Some(image) = image {
+                                send(Event::Poster { item, image });
+                            }
+                            async {}
+                        })
+                        .await;
+                });
+            }
             Request::Thumb { item, index, url } => {
                 let http = self.http.clone();
                 rt.spawn(async move {
@@ -264,6 +310,42 @@ impl Worker {
             Some((_, m)) => Ok(m),
             None => Err(agg.errors.first().map_or_else(
                 || "no add-on describes this title".to_owned(),
+                ToString::to_string,
+            )),
+        }
+    }
+
+    /// One page of one add-on catalog.
+    async fn browse(
+        &self,
+        src: &CatalogSource,
+        genre: Option<&str>,
+        skip: usize,
+    ) -> Result<Vec<mp_core::addons::MetaPreview>, String> {
+        let addons: Vec<_> = self
+            .enabled_addons()?
+            .into_iter()
+            .filter(|a| a.manifest.id == src.addon_id)
+            .collect();
+        let skip_s = skip.to_string();
+        let mut extra: Vec<(&str, &str)> = Vec::new();
+        if let Some(g) = genre {
+            extra.push(("genre", g));
+        }
+        if skip > 0 {
+            if !src.paged {
+                return Ok(Vec::new());
+            }
+            extra.push(("skip", &skip_s));
+        }
+        let agg = self
+            .agg
+            .catalogs(&addons, &src.type_, Some(&src.id), &extra)
+            .await;
+        match agg.results.into_iter().next() {
+            Some(t) => Ok(t.value.metas),
+            None => Err(agg.errors.first().map_or_else(
+                || "this catalog returned nothing".to_owned(),
                 ToString::to_string,
             )),
         }
@@ -324,8 +406,19 @@ impl Worker {
         )
         .await;
 
+        // Every browsable catalog, in add-on order (Discover, See all).
+        let sources: Vec<CatalogSource> = addons
+            .iter()
+            .filter(|a| a.enabled)
+            .flat_map(|a| {
+                a.manifest.catalogs.iter().filter_map(|c| {
+                    CatalogSource::from_manifest(&a.manifest.id, &a.manifest.name, c)
+                })
+            })
+            .collect();
+
         // Order rows by add-on order, then the add-on's catalog order.
-        let mut pages: Vec<(usize, usize, String, CatalogPage)> = Vec::new();
+        let mut pages: Vec<(usize, usize, String, Option<usize>, CatalogPage)> = Vec::new();
         let mut errors = Vec::new();
         for (type_, agg) in results {
             errors.extend(agg.errors.iter().map(|e| e.to_string()));
@@ -344,14 +437,24 @@ impl Worker {
                     &type_,
                     &tagged.addon_name,
                 );
-                pages.push((ai, ci, title, tagged.value));
+                let src = sources.iter().position(|s| {
+                    s.addon_id == tagged.addon_id
+                        && s.id == tagged.value.catalog_id
+                        && s.type_ == type_
+                });
+                pages.push((ai, ci, title, src, tagged.value));
             }
         }
         pages.sort_by_key(|(ai, ci, ..)| (*ai, *ci));
         for e in &errors {
             tracing::warn!("catalog: {e}");
         }
-        let catalog = Catalog::from_pages(pages.into_iter().map(|(_, _, t, p)| (t, p)).collect());
+        let catalog = Catalog::from_pages(
+            pages
+                .into_iter()
+                .map(|(_, _, t, src, p)| (t, src, p))
+                .collect(),
+        );
         if catalog.rows.is_empty() {
             let why = errors
                 .first()
@@ -380,7 +483,7 @@ impl Worker {
             items = catalog.items.len(),
             "home catalog loaded"
         );
-        if !send(Event::Home(catalog)) {
+        if !send(Event::Home(catalog, sources)) {
             return;
         }
         let http = self.http.clone();
