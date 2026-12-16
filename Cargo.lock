@@ -262,6 +262,7 @@ dependencies = [
  "gilrs",
  "image",
  "mp-core",
+ "mp-search",
  "reqwest 0.13.5",
  "serde_json",
  "slint",
@@ -4339,6 +4340,21 @@ dependencies = [
  "libmpv2-sys",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "mp-search"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "mp-addons",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

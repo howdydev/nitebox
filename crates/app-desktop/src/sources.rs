@@ -79,6 +79,14 @@ pub enum Request {
         index: usize,
         url: String,
     },
+    /// Search every searchable add-on (and TMDB with a key). Replaces any
+    /// search still running; waits [`mp_search::DEBOUNCE`] first unless
+    /// `now`, so typing doesn't fire a request per key.
+    Search {
+        generation: u64,
+        query: String,
+        now: bool,
+    },
 }
 
 pub enum Event {
@@ -118,6 +126,22 @@ pub enum Event {
     Thumb {
         item: u32,
         index: usize,
+        image: SharedPixelBuffer<Rgba8Pixel>,
+    },
+    /// A search started (after the debounce).
+    SearchStarted {
+        generation: u64,
+        query: String,
+    },
+    /// Search results so far; sent again as each source answers.
+    Search {
+        generation: u64,
+        query: String,
+        results: Box<mp_search::SearchResults>,
+    },
+    /// A search result's poster, by URL.
+    SearchPoster {
+        url: String,
         image: SharedPixelBuffer<Rgba8Pixel>,
     },
 }
@@ -176,7 +200,27 @@ struct Worker {
     dir: PathBuf,
     http: reqwest::Client,
     agg: Aggregator,
+    search: std::sync::Arc<SearchState>,
 }
+
+/// The search engine (with its result cache) and the running search.
+struct SearchState {
+    engine: tokio::sync::RwLock<mp_search::SearchEngine>,
+    tmdb_key: std::sync::Mutex<Option<String>>,
+    running: std::sync::Mutex<Option<tokio::task::AbortHandle>>,
+}
+
+/// The user's TMDB key, if any. Until the metadata settings land, it comes
+/// from `MP_TMDB_KEY`.
+fn tmdb_key() -> Option<String> {
+    std::env::var("MP_TMDB_KEY")
+        .ok()
+        .map(|k| k.trim().to_owned())
+        .filter(|k| !k.is_empty())
+}
+
+/// Posters of the first results are fetched; the rest rarely get seen.
+const SEARCH_POSTERS: usize = 60;
 
 impl Worker {
     fn new(dir: PathBuf) -> Self {
@@ -188,7 +232,110 @@ impl Worker {
             dir.join("cache"),
             CachePolicy::default(),
         ));
-        Self { dir, http, agg }
+        let engine = mp_search::SearchEngine::new(http.clone()).with_aggregator(
+            Aggregator::new(http.clone())
+                .with_timeout(mp_search::engine::SOURCE_TIMEOUT)
+                .with_cache(ResponseCache::new(
+                    dir.join("cache"),
+                    CachePolicy::default(),
+                )),
+        );
+        let search = std::sync::Arc::new(SearchState {
+            engine: tokio::sync::RwLock::new(engine),
+            tmdb_key: std::sync::Mutex::new(None),
+            running: std::sync::Mutex::new(None),
+        });
+        Self {
+            dir,
+            http,
+            agg,
+            search,
+        }
+    }
+
+    /// Start a search, cancelling the previous one.
+    fn search(
+        &self,
+        rt: &tokio::runtime::Runtime,
+        generation: u64,
+        query: String,
+        now: bool,
+        send: impl Fn(Event) -> bool + Clone + Send + Sync + 'static,
+    ) {
+        let w = self.clone();
+        let task = rt.spawn(async move {
+            if !now {
+                tokio::time::sleep(mp_search::DEBOUNCE).await;
+            }
+            let key = tmdb_key();
+            let changed = w
+                .search
+                .tmdb_key
+                .lock()
+                .map(|mut k| {
+                    let changed = *k != key;
+                    *k = key.clone();
+                    changed
+                })
+                .unwrap_or(false);
+            if changed {
+                w.search
+                    .engine
+                    .write()
+                    .await
+                    .set_tmdb(key.map(|k| mp_search::TmdbSearch::new(w.http.clone(), k)));
+            }
+            // Add-ons are read fresh each time: installs and toggles apply
+            // to the next search.
+            let addons = match AddonManager::open(&w.dir, w.http.clone()) {
+                Ok(m) => m.addons().to_vec(),
+                Err(e) => {
+                    tracing::warn!("search: {e}");
+                    Vec::new()
+                }
+            };
+            send(Event::SearchStarted {
+                generation,
+                query: query.clone(),
+            });
+            let posters = std::sync::Arc::new(tokio::sync::Semaphore::new(POSTER_CONCURRENCY));
+            let mut requested = std::collections::HashSet::new();
+            let engine = w.search.engine.read().await;
+            engine
+                .search(&addons, &query, |r| {
+                    send(Event::Search {
+                        generation,
+                        query: query.clone(),
+                        results: Box::new(r.clone()),
+                    });
+                    for url in r
+                        .hits
+                        .iter()
+                        .take(SEARCH_POSTERS)
+                        .filter_map(|h| h.poster.clone())
+                    {
+                        if !requested.insert(url.clone()) {
+                            continue;
+                        }
+                        let (http, send, posters) = (w.http.clone(), send.clone(), posters.clone());
+                        tokio::spawn(async move {
+                            let Ok(_permit) = posters.acquire().await else {
+                                return;
+                            };
+                            if let Some(image) = fetch_image(&http, &url, scaled(POSTER_SIZE)).await
+                            {
+                                send(Event::SearchPoster { url, image });
+                            }
+                        });
+                    }
+                })
+                .await;
+        });
+        if let Ok(mut running) = self.search.running.lock()
+            && let Some(prev) = running.replace(task.abort_handle())
+        {
+            prev.abort();
+        }
     }
 
     async fn handle(
@@ -241,6 +388,11 @@ impl Worker {
                     send(Event::Streams { item, key, result });
                 });
             }
+            Request::Search {
+                generation,
+                query,
+                now,
+            } => self.search(rt, generation, query, now, send),
             Request::Browse {
                 query,
                 source,

@@ -138,7 +138,7 @@ export struct DetailView {
 }
 
 // Focus scopes: one shared focus model, three scopes.
-export enum FocusScopeId { home, player, panel, detail, menu, discover }
+export enum FocusScopeId { home, player, panel, detail, menu, discover, search }
 
 // The single focus state, owned by Rust (src/focus.rs). Components read it to
 // draw focus and report hover / click back through the callbacks.
@@ -245,4 +245,53 @@ export global HomeBridge {
     callback install();
     // Click outside the context menu.
     callback dismiss-menu();
+}
+
+// ---- Search screen ----------------------------------------------------------
+
+// One on-screen keyboard key. `x` and `span` are in key columns.
+export struct SearchKeyData {
+    label: string,
+    icon: string,
+    row: int,
+    col: int,
+    x: int,
+    span: int,
+}
+
+// One line of the results grid. `heading` is set on a group's first line.
+export struct SearchLineData {
+    heading: string,
+    count: string,
+    items: [CardData],
+    headings-before: int,
+}
+
+// Everything the search screen shows. Lanes in the search focus scope:
+// keyboard rows from 0, recent searches from 20, result lines from 40.
+export struct SearchView {
+    open: bool,
+    query: string,
+    // 0 idle (recent searches), 1 too short, 2 searching, 3 results,
+    // 4 no results, 5 nothing can search.
+    state: int,
+    // Small text at the right end of the field, e.g. "24 results".
+    status: string,
+    // Some sources still answering (results so far are shown).
+    busy: bool,
+    message: string,
+    detail: string,
+    keys: [SearchKeyData],
+    recents: [string],
+    lines: [SearchLineData],
+    // Line index the grid scrolls to.
+    scroll-line: int,
+    footnote: string,
+}
+
+export global SearchBridge {
+    callback wheel(float);               // pixels, positive = down
+    callback close();                    // back button (mouse)
+    callback clear-recents();
+    callback remove-recent(int);
 }
