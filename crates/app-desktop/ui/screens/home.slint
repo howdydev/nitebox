@@ -4,49 +4,7 @@ import { NavBar } from "../components/nav-bar.slint";
 import { Button, IconButton } from "../components/buttons.slint";
 import { ContentRow, RowMetrics } from "../components/content-row.slint";
 import { EmptyState } from "../components/empty-state.slint";
-
-// Full-bleed backdrop with two layers that crossfade when `show-b` flips.
-component Backdrop {
-    in property <image> a;
-    in property <image> b;
-    in property <bool> show-b;
-    Image {
-        width: parent.width;
-        height: parent.height;
-        source: root.a;
-        image-fit: cover;
-        opacity: root.show-b ? 0 : 1;
-        animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
-    }
-    Image {
-        width: parent.width;
-        height: parent.height;
-        source: root.b;
-        image-fit: cover;
-        opacity: root.show-b ? 1 : 0;
-        animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
-    }
-    // Scrims: left for the hero text, bottom for the rows, top for the bar.
-    Rectangle { background: @linear-gradient(90deg, #0e1015f5 0%, #0e1015c8 32%, #0e101540 62%, #0e101500 85%); }
-    Rectangle { background: @linear-gradient(180deg, #0e101500 0%, #0e101500 34%, #0e1015d9 60%, #0e1015 78%); }
-    Rectangle { background: @linear-gradient(180deg, #0a0b0ea6 0%, #0a0b0e00 16%); }
-}
-
-// Small outlined tag, e.g. an age rating.
-component Tag inherits Rectangle {
-    in property <string> text;
-    width: t.preferred-width + Space.sm * 2;
-    height: t.preferred-height + Space.xxs;
-    border-radius: Radius.xs;
-    border-width: 1px;
-    border-color: Palette.outline-strong;
-    t := Text {
-        text: root.text;
-        font-size: Type.caption;
-        font-weight: Type.semibold;
-        color: Palette.text-dim;
-    }
-}
+import { Backdrop, Tag } from "../components/backdrop.slint";
 
 export component HomeScreen inherits Rectangle {
     in property <image> backdrop-a;
@@ -89,7 +47,7 @@ export component HomeScreen inherits Rectangle {
         }
     }
 
-    property <int> focused-row: FocusState.scope == FocusScopeId.home && FocusState.lane >= root.first-row-lane ? FocusState.lane - root.first-row-lane : -1;
+    property <int> focused-row: FocusState.base-scope == FocusScopeId.home && FocusState.base-lane >= root.first-row-lane ? FocusState.base-lane - root.first-row-lane : -1;
     // Vertical scroll: the focused row is brought to the top of the rows area.
     property <length> rows-scroll: root.focused-row < 0 || root.focused-row >= root.rows.length ? 0
         : root.rows[root.focused-row].posters-before * RowMetrics.poster-row-height
@@ -115,11 +73,15 @@ export component HomeScreen inherits Rectangle {
         }
 
         // Hero: details of the focused item.
-        if root.state == 0: VerticalLayout {
+        if root.state == 0: hero := VerticalLayout {
+            // Never squeezed by the rows below (a long synopsis used to push
+            // the buttons into the first row's title).
+            min-height: self.preferred-height;
+            vertical-stretch: 0;
             padding-left: Space.page;
             padding-right: Space.page;
             padding-top: Space.xl;
-            padding-bottom: Space.lg;
+            padding-bottom: Space.xl;
             spacing: Space.sm;
             alignment: start;
 

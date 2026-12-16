@@ -55,6 +55,22 @@ Requires Rust (edition 2024), the MSVC build tools, and libmpv: see
 (defaults to the Big Buck Bunny trailer, (c) Blender Foundation, CC BY 3.0).
 Space or the on-screen button toggles pause.
 
+### Controls
+
+Keyboard, mouse and gamepad all drive one focus model, so every screen works
+with any of them.
+
+| | Keyboard | Gamepad / remote | Mouse |
+|---|---|---|---|
+| Move | Arrows, Tab / Shift+Tab | D-pad, left stick, LB / RB | hover |
+| Select | Enter | A | click |
+| Back | Esc, Backspace | B | back button |
+| Options menu | Menu key, Shift+F10 | Menu (Start) | right-click, or the `⋯` on a card |
+| Play / pause | Space | Menu (Start) in the player | click the video |
+
+Held directions repeat (gamepad included). Posters open the title's detail
+page; *Continue watching* cards resume directly.
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).

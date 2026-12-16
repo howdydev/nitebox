@@ -577,6 +577,12 @@ impl Session {
 
     /// Handle a command. Returns whether it was used, and the effects.
     pub fn command(&mut self, cmd: Command) -> (bool, Vec<Effect>) {
+        // The pad's Menu / Start button is play / pause while watching.
+        let cmd = if cmd == Command::Menu {
+            Command::PlayPause
+        } else {
+            cmd
+        };
         let mut fx = Vec::new();
         let was_visible = self.overlay;
         if cmd != Command::Back {

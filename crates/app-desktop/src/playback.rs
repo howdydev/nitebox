@@ -57,12 +57,22 @@ pub struct OpenItem {
     pub background: Option<String>,
     pub year: Option<String>,
     pub episode: EpisodePick,
+    /// The stream picked on the detail page, tried first.
+    pub prefer: Option<PreferStream>,
+}
+
+/// A stream picked on the detail page, matched by its labels.
+#[derive(Debug, Clone)]
+pub struct PreferStream {
+    pub addon: String,
+    pub name: String,
+    pub detail: String,
 }
 
 pub enum Request {
     Open {
         seq: u64,
-        item: OpenItem,
+        item: Box<OpenItem>,
     },
     /// Another episode of the open series.
     Episode {
@@ -267,7 +277,14 @@ impl JobCtx {
     }
 
     /// Episodes, streams, ranking and the first source that opens.
-    async fn open(self, seq: u64, meta: ItemMeta, full: Option<MetaItem>, pick: EpisodePick) {
+    async fn open(
+        self,
+        seq: u64,
+        meta: ItemMeta,
+        full: Option<MetaItem>,
+        pick: EpisodePick,
+        prefer: Option<PreferStream>,
+    ) {
         let addons = self.addons();
         if addons.is_empty() {
             return self.fail(
@@ -327,7 +344,17 @@ impl JobCtx {
             .library
             .as_ref()
             .and_then(|l| l.kv_get(&last_source_kv(&meta.id)).ok().flatten());
-        let list = prefer_last(list, last.as_deref());
+        let mut list = prefer_last(list, last.as_deref());
+        if let Some(p) = &prefer
+            && let Some(i) = list.iter().position(|c| {
+                c.addon_name == p.addon
+                    && crate::sources::stream_labels(&c.stream, &c.addon_name)
+                        == (p.name.clone(), p.detail.clone())
+            })
+        {
+            let c = list.remove(i);
+            list.insert(0, c);
+        }
         if list.is_empty() {
             return self.fail(
                 seq,
@@ -676,6 +703,7 @@ impl Worker {
                     meta,
                     None,
                     item.episode,
+                    item.prefer,
                 )));
             }
             Request::Episode {
@@ -702,6 +730,7 @@ impl Worker {
                     meta,
                     full,
                     EpisodePick::Exact(season, number),
+                    None,
                 )));
             }
             Request::Pick {

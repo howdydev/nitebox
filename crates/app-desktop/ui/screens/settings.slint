@@ -116,6 +116,16 @@ export component SettingsScreen inherits Rectangle {
         return i * (root.row-h + Space.xs) + (i < root.rows.length ? root.rows[i].sections : root.rows[root.rows.length - 1].sections) * root.section-h;
     }
 
+    // Wheel steps between rows (under the header, so the back button
+    // still gets clicks).
+    TouchArea {
+        scroll-event(e) => {
+            if (root.dialog.open || e.delta-y == 0) { return reject; }
+            HomeBridge.wheel(-e.delta-y / 1px);
+            accept
+        }
+    }
+
     // Header.
     HorizontalLayout {
         y: Space.xl;
@@ -136,15 +146,6 @@ export component SettingsScreen inherits Rectangle {
             letter-spacing: Type.tracking-tight;
             color: Palette.text;
             vertical-alignment: center;
-        }
-    }
-
-    // Wheel steps between rows.
-    TouchArea {
-        scroll-event(e) => {
-            if (root.dialog.open || e.delta-y == 0) { return reject; }
-            HomeBridge.wheel(-e.delta-y / 1px);
-            accept
         }
     }
 
