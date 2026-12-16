@@ -34,6 +34,34 @@ pub enum RowId {
     /// A paired device.
     Paired(usize),
     ShareSignins,
+    /// Install an add-on from a URL.
+    AddAddon,
+    /// An installed add-on.
+    Addon(usize),
+}
+
+/// An installed add-on as the list shows it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AddonView {
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AddonAction {
+    Install(String),
+    SetEnabled(String, bool),
+    /// Move up (-1) or down (+1).
+    Move(String, i32),
+    Remove(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AddonDialog {
+    Install,
+    Manage(String),
 }
 
 pub const ROWS: &[(RowId, &str)] = &[
@@ -113,6 +141,7 @@ pub enum DeviceDialog {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Dialog {
     pub target: Option<Target>,
+    pub addon: Option<AddonDialog>,
     pub device: Option<DeviceDialog>,
     /// Text for a QR code under the code.
     pub qr_text: String,
@@ -141,6 +170,7 @@ pub enum Action {
     },
     Account(AccountAction),
     Device(crate::devices::Request),
+    Addon(AddonAction),
     Close,
 }
 
@@ -164,6 +194,7 @@ pub struct SettingsPage {
     pub persistent: bool,
     pub torrent_compiled_in: bool,
     pub devices: crate::devices::State,
+    pub addons: Vec<AddonView>,
 }
 
 impl SettingsPage {
@@ -177,12 +208,15 @@ impl SettingsPage {
             persistent: true,
             torrent_compiled_in: true,
             devices: Default::default(),
+            addons: Vec::new(),
         }
     }
 
     /// The fixed rows, then the devices section.
     pub fn rows(&self) -> Vec<(RowId, &'static str)> {
-        let mut rows = ROWS.to_vec();
+        let mut rows = vec![(RowId::AddAddon, "Add-ons")];
+        rows.extend((0..self.addons.len()).map(|i| (RowId::Addon(i), "")));
+        rows.extend(ROWS.iter().copied());
         rows.push((RowId::ShowCode, "Devices"));
         rows.extend((0..self.devices.nearby.len()).map(|i| (RowId::Nearby(i), "")));
         rows.extend((0..self.devices.paired.len()).map(|i| (RowId::Paired(i), "")));
@@ -391,6 +425,25 @@ impl SettingsPage {
                     on: true,
                 }
             }
+            RowId::AddAddon => RowView {
+                section,
+                label: "Install an add-on".into(),
+                value: "Add".into(),
+                detail: "Paste a manifest URL or a stremio:// link".into(),
+                kind: 2,
+                on: false,
+            },
+            RowId::Addon(i) => {
+                let a = self.addons.get(i).cloned().unwrap_or_default();
+                RowView {
+                    section,
+                    label: a.name,
+                    value: if a.enabled { "On".into() } else { "Off".into() },
+                    detail: a.detail,
+                    kind: 1,
+                    on: a.enabled,
+                }
+            }
             RowId::ShareSignins => switch(
                 "Share debrid sign-ins with paired devices",
                 self.devices.share_signins,
@@ -483,6 +536,22 @@ impl SettingsPage {
         let Some(d) = self.dialog.as_ref() else {
             return Vec::new();
         };
+        if let Some(AddonDialog::Manage(id)) = d.addon.clone() {
+            self.dialog = None;
+            let enabled = self
+                .addons
+                .iter()
+                .find(|a| a.id == id)
+                .is_some_and(|a| a.enabled);
+            let a = match button {
+                0 => AddonAction::SetEnabled(id, !enabled),
+                1 => AddonAction::Move(id, -1),
+                2 => AddonAction::Move(id, 1),
+                3 => AddonAction::Remove(id),
+                _ => return Vec::new(),
+            };
+            return vec![Action::Addon(a)];
+        }
         let Some(DeviceDialog::Peer(id)) = d.device.clone() else {
             self.dialog = None;
             return Vec::new();
@@ -520,6 +589,15 @@ impl SettingsPage {
         let Some(d) = self.dialog.as_mut() else {
             return Vec::new();
         };
+        if d.addon == Some(AddonDialog::Install) {
+            if d.busy || key.trim().is_empty() {
+                return Vec::new();
+            }
+            d.busy = true;
+            d.error = false;
+            d.body = "Installing…".into();
+            return vec![Action::Addon(AddonAction::Install(key.trim().to_owned()))];
+        }
         if let Some(DeviceDialog::Pair(id)) = d.device.clone() {
             if d.busy || key.trim().is_empty() {
                 return Vec::new();
@@ -549,6 +627,35 @@ impl SettingsPage {
                     return Vec::new();
                 }
                 self.account_action(Target::Trakt)
+            }
+            RowId::AddAddon => {
+                self.dialog = Some(Dialog {
+                    addon: Some(AddonDialog::Install),
+                    title: "Install an add-on".into(),
+                    body: "Paste the add-on's manifest URL (ending in manifest.json) or its stremio:// link.".into(),
+                    key_entry: true,
+                    plain_entry: true,
+                    ..Default::default()
+                });
+                Vec::new()
+            }
+            RowId::Addon(i) => {
+                let Some(a) = self.addons.get(i).cloned() else {
+                    return Vec::new();
+                };
+                let mut buttons = vec![if a.enabled { "Turn off" } else { "Turn on" }.to_owned()];
+                buttons.extend(["Up", "Down", "Remove", "Close"].map(String::from));
+                self.dialog = Some(Dialog {
+                    addon: Some(AddonDialog::Manage(a.id)),
+                    title: a.name,
+                    body: format!(
+                        "{}. Add-ons higher in the list come first in catalogs and sources.",
+                        a.detail
+                    ),
+                    buttons,
+                    ..Default::default()
+                });
+                Vec::new()
             }
             RowId::ShowCode => {
                 if !self.devices.available {
@@ -618,6 +725,19 @@ impl SettingsPage {
         let s = &mut self.settings;
         let mut engine = false;
         match row {
+            RowId::AddAddon => return Vec::new(),
+            RowId::Addon(i) => {
+                return match self.addons.get_mut(i) {
+                    Some(a) => {
+                        a.enabled = !a.enabled;
+                        vec![Action::Addon(AddonAction::SetEnabled(
+                            a.id.clone(),
+                            a.enabled,
+                        ))]
+                    }
+                    None => Vec::new(),
+                };
+            }
             RowId::Debrid(_)
             | RowId::Trakt
             | RowId::ShowCode
@@ -678,6 +798,52 @@ impl SettingsPage {
             }
         }
         vec![Action::Save { engine }]
+    }
+
+    // ---- add-on events --------------------------------------------------
+
+    pub fn set_addons(&mut self, addons: Vec<AddonView>) {
+        self.addons = addons;
+        self.focus = self.focus.min(self.rows().len() - 1);
+    }
+
+    /// Focus an add-on row by id (after moving it).
+    pub fn focus_addon(&mut self, id: &str) {
+        if let Some(i) = self.addons.iter().position(|a| a.id == id) {
+            self.focus = 1 + i;
+        }
+    }
+
+    pub fn addon_installed(&mut self, name: String) {
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.addon == Some(AddonDialog::Install))
+        {
+            self.dialog = Some(Dialog {
+                title: "Add-on installed".into(),
+                body: format!("{name} is ready. Its catalogs are loading on the home screen."),
+                ..Default::default()
+            });
+        }
+    }
+
+    pub fn addon_failed(&mut self, message: String) {
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.addon == Some(AddonDialog::Install))
+        {
+            self.dialog = Some(Dialog {
+                addon: Some(AddonDialog::Install),
+                title: "Install an add-on".into(),
+                body: message,
+                key_entry: true,
+                plain_entry: true,
+                error: true,
+                ..Default::default()
+            });
+        }
     }
 
     // ---- device events --------------------------------------------------
@@ -843,6 +1009,40 @@ mod tests {
             }],
             share_signins: false,
         }
+    }
+
+    #[test]
+    fn manage_addons() {
+        let mut p = page();
+        p.set_addons(vec![AddonView {
+            id: "a".into(),
+            name: "A".into(),
+            detail: String::new(),
+            enabled: true,
+        }]);
+        row(&mut p, RowId::Addon(0));
+        let (_, a) = p.command(Command::Left);
+        assert_eq!(
+            a,
+            vec![Action::Addon(AddonAction::SetEnabled("a".into(), false))]
+        );
+        p.command(Command::Activate);
+        assert_eq!(p.dialog.as_ref().unwrap().buttons[0], "Turn on");
+        p.command(Command::Right);
+        p.command(Command::Right);
+        let (_, a) = p.command(Command::Activate);
+        assert_eq!(a, vec![Action::Addon(AddonAction::Move("a".into(), 1))]);
+        row(&mut p, RowId::AddAddon);
+        p.command(Command::Activate);
+        let a = p.submit_key(" stremio://x/manifest.json ");
+        assert_eq!(
+            a,
+            vec![Action::Addon(AddonAction::Install(
+                "stremio://x/manifest.json".into()
+            ))]
+        );
+        p.addon_failed("nope".into());
+        assert!(p.dialog.as_ref().unwrap().error);
     }
 
     #[test]

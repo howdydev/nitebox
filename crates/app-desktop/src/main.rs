@@ -261,7 +261,7 @@ impl App {
             HomeAction::None => {}
             HomeAction::Install => self.install(ui),
             HomeAction::Settings => self.open_settings(ui),
-            HomeAction::Play { item, episode } => self.play(ui, item, episode, None, None, None),
+            HomeAction::Play { item, episode } => self.choose_source(ui, item, episode),
             HomeAction::Details {
                 item,
                 episode,
@@ -397,6 +397,7 @@ impl App {
         page.persistent = svc.accounts_persistent;
         page.torrent_compiled_in = mp_core::torrent::TorrentEngine::is_compiled_in();
         page.devices = self.devices_state.clone();
+        page.addons = Self::addon_views();
         let _ = self.devices.send(devices::Request::Refresh);
         self.settings = Some(page);
         ui.set_settings_open(true);
@@ -440,9 +441,73 @@ impl App {
                 Action::Device(r) => {
                     let _ = self.devices.send(r);
                 }
+                Action::Addon(a) => self.addon_action(a),
             }
         }
         self.render_settings(ui);
+    }
+
+    /// Installed add-ons for the settings list.
+    fn addon_views() -> Vec<settings_page::AddonView> {
+        let Ok(mgr) =
+            mp_core::addons::AddonManager::open(sources::data_dir(), reqwest::Client::new())
+        else {
+            return Vec::new();
+        };
+        mgr.addons()
+            .iter()
+            .map(|a| {
+                let m = &a.manifest;
+                let what: Vec<&str> = m.resources.iter().map(|r| r.name()).collect();
+                settings_page::AddonView {
+                    id: m.id.clone(),
+                    name: m.name.clone(),
+                    detail: format!("v{} · {}", m.version, what.join(", ")),
+                    enabled: a.enabled,
+                }
+            })
+            .collect()
+    }
+
+    fn addon_action(&mut self, a: settings_page::AddonAction) {
+        use settings_page::AddonAction as A;
+        if let A::Install(url) = &a {
+            if let Some(tx) = &self.requests {
+                let _ = tx.send(Request::Install(url.clone()));
+            }
+            return;
+        }
+        let result = (|| {
+            let mut mgr =
+                mp_core::addons::AddonManager::open(sources::data_dir(), reqwest::Client::new())?;
+            match &a {
+                A::SetEnabled(id, on) => mgr.set_enabled(id, *on)?,
+                A::Move(id, dir) => {
+                    if let Some(i) = mgr.addons().iter().position(|x| x.id() == id) {
+                        let to =
+                            (i as i64 + i64::from(*dir)).clamp(0, mgr.addons().len() as i64 - 1);
+                        mgr.move_to(id, to as usize)?;
+                    }
+                }
+                A::Remove(id) => {
+                    mgr.uninstall(id)?;
+                }
+                A::Install(_) => {}
+            }
+            Ok::<_, mp_core::addons::ManagerError>(())
+        })();
+        if let Err(e) = result {
+            tracing::warn!("add-on change: {e}");
+        }
+        if let Some(p) = self.settings.as_mut() {
+            p.set_addons(Self::addon_views());
+            if let A::Move(id, _) = &a {
+                p.focus_addon(id);
+            }
+        }
+        if let Some(tx) = &self.requests {
+            let _ = tx.send(Request::LoadHome);
+        }
     }
 
     fn device_event(&mut self, ui: &AppWindow, ev: devices::Event) {
@@ -667,12 +732,28 @@ impl App {
         self.pending_url.borrow_mut().take();
         ui.set_player_open(false);
         self.home.sync(ui);
-        if self.detail.is_some() {
+        if let Some(d) = self.detail.as_mut() {
+            // Refresh the picker: the source just used goes on top.
+            d.reload_streams();
+            self.request_streams();
             self.render_detail(ui);
         }
     }
 
     // ---- detail page -------------------------------------------------------
+
+    /// Play pressed outside the title page: add-on titles open the title
+    /// page, where the episode and then the source are chosen (the source
+    /// used last time is on top). The mock catalog plays right away.
+    fn choose_source(&mut self, ui: &AppWindow, item: u32, episode: Option<(u32, u32)>) {
+        let live = self.home.item(item).is_some_and(|it| it.source.is_some());
+        if live {
+            let progress = self.home.progress_of(item, episode);
+            self.open_detail(ui, item, episode, progress);
+        } else {
+            self.play(ui, item, episode, None, None, None);
+        }
+    }
 
     fn open_detail(
         &mut self,
@@ -701,6 +782,7 @@ impl App {
                         key: None,
                         type_: type_.clone(),
                         id: id.clone(),
+                        meta_id: id.clone(),
                     });
                 }
             }
@@ -755,12 +837,14 @@ impl App {
         match (&d.source, &self.requests) {
             (Some((type_, id)), Some(tx)) => {
                 let key = ep.as_ref().and_then(|e| e.video_id.clone());
+                let meta_id = id.clone();
                 let id = key.clone().unwrap_or_else(|| id.clone());
                 let _ = tx.send(Request::Streams {
                     item: d.item,
                     key,
                     type_: type_.clone(),
                     id,
+                    meta_id,
                 });
             }
             _ => {
@@ -1048,7 +1132,7 @@ impl App {
                 self.close_menu(ui);
                 let progress = self.home.progress_of(m.item, m.episode);
                 match action {
-                    MenuAction::Play => self.play(ui, m.item, m.episode, None, None, None),
+                    MenuAction::Play => self.choose_source(ui, m.item, m.episode),
                     MenuAction::Details => self.open_detail(ui, m.item, m.episode, progress),
                     MenuAction::ToggleList => self.home.toggle_list(ui, m.item),
                     MenuAction::ToggleWatched => self.home.toggle_watched(m.item),
@@ -1369,10 +1453,19 @@ impl App {
                 self.home.set_mode(ui, Mode::Empty);
             }
             Event::Installed { name } => {
+                if let Some(p) = self.settings.as_mut() {
+                    p.addon_installed(name.clone());
+                    p.set_addons(Self::addon_views());
+                    self.render_settings(ui);
+                }
                 ui.set_install_message(format!("Installed {name}. Loading its catalogs…").into());
                 ui.set_install_url(SharedString::new());
             }
             Event::InstallFailed(why) => {
+                if let Some(p) = self.settings.as_mut() {
+                    p.addon_failed(format!("Couldn't install that add-on: {why}"));
+                    self.render_settings(ui);
+                }
                 ui.set_install_busy(false);
                 ui.set_install_error(true);
                 ui.set_install_message(format!("Couldn't install that add-on: {why}").into());
@@ -1612,7 +1705,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (home, None, None, Some(backdrops))
     } else {
         tracing::info!(data_dir = %sources::data_dir().display(), "loading add-ons");
-        let (tx, rx) = sources::spawn(services.library.clone(), || {});
+        let (tx, rx) = sources::spawn(Some(services.clone()), || {});
         let _ = tx.send(Request::LoadHome);
         (
             Home::placeholder(Mode::Loading, tx.clone()),

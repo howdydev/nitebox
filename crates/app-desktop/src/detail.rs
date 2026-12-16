@@ -228,6 +228,11 @@ impl Detail {
         }
     }
 
+    /// Load the streams again (after playback: "Last used" moved).
+    pub fn reload_streams(&mut self) {
+        self.clear_streams();
+    }
+
     fn clear_streams(&mut self) {
         let old = self.streams.len();
         self.streams.clear();

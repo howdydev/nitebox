@@ -345,6 +345,8 @@ impl JobCtx {
             .as_ref()
             .and_then(|l| l.kv_get(&last_source_kv(&meta.id)).ok().flatten());
         let mut list = prefer_last(list, last.as_deref());
+        // A source picked by hand is the only one tried.
+        let mut tries = AUTO_TRIES;
         if let Some(p) = &prefer
             && let Some(i) = list.iter().position(|c| {
                 c.addon_name == p.addon
@@ -354,6 +356,7 @@ impl JobCtx {
         {
             let c = list.remove(i);
             list.insert(0, c);
+            tries = 1;
         }
         if list.is_empty() {
             return self.fail(
@@ -380,7 +383,13 @@ impl JobCtx {
             });
         }
         self.status(seq, format!("Opening {}…", list[0].quality_line()));
-        match self.resolver.resolve_first(&list, 0, AUTO_TRIES).await {
+        let result = if tries == 1 {
+            // Keep the service's own error for a hand-picked source.
+            self.resolver.resolve(&list[0]).await.map(|p| (0, p))
+        } else {
+            self.resolver.resolve_first(&list, 0, tries).await
+        };
+        match result {
             Ok((index, playable)) => {
                 let _ = self.tx.send(Internal::Resolved {
                     seq,
@@ -427,7 +436,7 @@ fn open_error(e: &ResolveError) -> String {
         ResolveError::AllFailed(n) => {
             format!("None of the best {n} sources would open. Try another one from Sources.")
         }
-        e => format!("Couldn't open the source: {e}"),
+        e => format!("Couldn't open this source: {e}. Pick another one from Sources."),
     }
 }
 
@@ -830,7 +839,10 @@ impl Worker {
                     .iter()
                     .map(|c| SourceRow {
                         label: c.quality_line(),
-                        detail: source_detail(c),
+                        detail: source_detail(
+                            c,
+                            self.ctx.resolver.debrid.as_ref().map(|d| d.display_name()),
+                        ),
                     })
                     .collect();
                 cur.candidates = list;
@@ -1158,14 +1170,14 @@ async fn save_trakt_token(accounts: &mp_core::settings::Accounts, trakt: &TraktC
 /// competes with starting playback).
 const SKIP_SEARCH_AFTER: f64 = 20.0;
 
-fn last_source_kv(item_id: &str) -> String {
+pub(crate) fn last_source_kv(item_id: &str) -> String {
     format!("last-source:{item_id}")
 }
 
 /// What identifies "the same source" across episodes and visits: the
 /// add-on plus its binge group (same release group / quality), else the
 /// quality line.
-fn source_key(c: &Candidate) -> String {
+pub(crate) fn source_key(c: &Candidate) -> String {
     let group = c
         .stream
         .behavior_hints
@@ -1186,11 +1198,25 @@ fn prefer_last(mut list: Vec<Candidate>, last: Option<&str>) -> Vec<Candidate> {
     list
 }
 
-/// "Debrid, cached · Torrentio · Some.Release.Name.mkv"
-fn source_detail(c: &Candidate) -> String {
+/// "TorBox, cached · Torrentio · Some.Release.Name.mkv": how it plays
+/// (TorBox / P2P / Direct), the add-on, the release.
+fn source_detail(c: &Candidate, provider: Option<&str>) -> String {
+    use mp_core::streams::Route;
+    let how = match &c.route {
+        Route::Direct { .. } => "Direct".to_owned(),
+        Route::Debrid(_) => {
+            let p = provider.unwrap_or("Debrid");
+            if c.attrs.cached {
+                format!("{p}, cached")
+            } else {
+                p.to_owned()
+            }
+        }
+        Route::Torrent(_) => "P2P".to_owned(),
+    };
     match c.title_line() {
-        Some(t) => format!("{} · {t}", c.source_line()),
-        None => c.source_line(),
+        Some(t) => format!("{how} · {} · {t}", c.addon_name),
+        None => format!("{how} · {}", c.addon_name),
     }
 }
 
