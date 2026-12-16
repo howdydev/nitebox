@@ -5,8 +5,10 @@ use crate::catalog::{Catalog, Entry, Item, Kind, RowStyle};
 use crate::focus::{Focus, FocusModel, Move};
 use crate::input::Command;
 use crate::{AppWindow, CardData, HeroData, RowData};
-use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use crate::sources::Request;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::mpsc;
 
 pub const NAV_LANE: usize = 0;
@@ -16,6 +18,29 @@ pub const TABS: [&str; 4] = ["Home", "Movies", "Series", "Library"];
 /// Nav lane: the tabs, then search and settings.
 pub const NAV_LEN: usize = TABS.len() + 2;
 pub const HERO_BUTTONS: usize = 3;
+/// In the empty state: the manifest URL field (col 0) and Install (col 1).
+pub const EMPTY_LANE: usize = FIRST_ROW_LANE;
+
+/// What the home screen is showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Rows from the catalog (add-ons or the mock).
+    Ready,
+    /// Waiting for the add-on catalogs.
+    Loading,
+    /// No add-ons installed: "Add add-on by URL".
+    Empty,
+}
+
+impl Mode {
+    fn ui_state(self) -> i32 {
+        match self {
+            Mode::Ready => 0,
+            Mode::Loading => 1,
+            Mode::Empty => 2,
+        }
+    }
+}
 
 /// Generated artwork for every item.
 pub struct ArtSet {
@@ -28,6 +53,10 @@ pub struct ArtSet {
 pub const BACKDROP_SIZE: (u32, u32) = (960, 540);
 
 impl ArtSet {
+    pub fn empty() -> Self {
+        Self { poster: HashMap::new(), thumb: HashMap::new(), backdrop: HashMap::new() }
+    }
+
     /// Render posters and thumbnails in parallel (a fraction of a second,
     /// even in debug builds).
     pub fn generate(catalog: &Catalog) -> Self {
@@ -84,12 +113,15 @@ impl ArtSet {
 pub enum HomeAction {
     None,
     Play { item: u32, episode: Option<(u8, u8)> },
+    /// Install the add-on whose manifest URL is in the field.
+    Install,
 }
 
 pub struct Home {
     pub catalog: Catalog,
     pub art: ArtSet,
     pub focus: FocusModel,
+    pub mode: Mode,
     hero_item: u32,
     hero_episode: Option<(u8, u8)>,
     hero_progress: Option<f32>,
@@ -97,29 +129,95 @@ pub struct Home {
     backdrop_b: bool,
     in_list: HashSet<u32>,
     active_tab: usize,
+    /// Card models per row, kept so artwork can be swapped in place.
+    row_cards: Vec<Rc<VecModel<CardData>>>,
+    /// Where each item appears: (row, col).
+    cells: HashMap<u32, Vec<(usize, usize)>>,
+    /// Network worker, for backdrops (none for the mock catalog).
+    requests: Option<mpsc::Sender<Request>>,
+    requested_backdrops: HashSet<u32>,
 }
 
 impl Home {
     pub fn new(catalog: Catalog, art: ArtSet) -> Self {
-        let mut lens = vec![NAV_LEN, HERO_BUTTONS];
-        lens.extend(catalog.rows.iter().map(|r| r.entries.len()));
-        let mut focus = FocusModel::new(lens);
-        // Start on the first card of the first row.
-        focus.focus_at(FIRST_ROW_LANE, 0);
-        let first = catalog.rows.first().and_then(|r| r.entries.first()).cloned();
-        let hero_item = first.as_ref().map_or(1, |e| e.item);
-        Self {
-            catalog,
+        let mut h = Self {
+            catalog: Catalog { items: Vec::new(), rows: Vec::new() },
             art,
-            focus,
-            hero_item,
-            hero_episode: first.as_ref().and_then(|e| e.episode),
-            hero_progress: first.as_ref().and_then(|e| e.progress),
+            focus: FocusModel::new(vec![NAV_LEN]),
+            mode: Mode::Ready,
+            hero_item: 0,
+            hero_episode: None,
+            hero_progress: None,
             backdrop_item: u32::MAX,
             backdrop_b: true,
-            in_list: HashSet::from([6, 22]),
+            in_list: HashSet::new(),
             active_tab: 0,
+            row_cards: Vec::new(),
+            cells: HashMap::new(),
+            requests: None,
+            requested_backdrops: HashSet::new(),
+        };
+        h.reset(catalog, Mode::Ready);
+        h
+    }
+
+    /// A home screen without rows yet (loading, or no add-ons installed).
+    pub fn placeholder(mode: Mode, requests: mpsc::Sender<Request>) -> Self {
+        let mut h = Self::new(Catalog { items: Vec::new(), rows: Vec::new() }, ArtSet::empty());
+        h.requests = Some(requests);
+        h.reset(Catalog { items: Vec::new(), rows: Vec::new() }, mode);
+        h
+    }
+
+    /// Replace the catalog (or switch to loading / empty) and rebuild focus.
+    fn reset(&mut self, catalog: Catalog, mode: Mode) {
+        let mut lens = vec![NAV_LEN];
+        match mode {
+            Mode::Ready => {
+                lens.push(if catalog.rows.is_empty() { 0 } else { HERO_BUTTONS });
+                lens.extend(catalog.rows.iter().map(|r| r.entries.len()));
+            }
+            Mode::Loading => lens.push(0),
+            Mode::Empty => lens.extend([0, 2]),
         }
+        self.focus = FocusModel::new(lens);
+        match mode {
+            Mode::Ready => self.focus.focus_at(FIRST_ROW_LANE, 0),
+            Mode::Empty => self.focus.focus_at(EMPTY_LANE, 0),
+            Mode::Loading => false,
+        };
+        let first = catalog.rows.first().and_then(|r| r.entries.first()).cloned();
+        self.hero_item = first.as_ref().map_or(0, |e| e.item);
+        self.hero_episode = first.as_ref().and_then(|e| e.episode);
+        self.hero_progress = first.as_ref().and_then(|e| e.progress);
+        self.mode = mode;
+        self.catalog = catalog;
+        self.cells.clear();
+        for (r, row) in self.catalog.rows.iter().enumerate() {
+            for (c, e) in row.entries.iter().enumerate() {
+                self.cells.entry(e.item).or_default().push((r, c));
+            }
+        }
+        self.row_cards.clear();
+        self.requested_backdrops.clear();
+        self.backdrop_item = u32::MAX;
+        if self.requests.is_none() {
+            // Mock catalog: a few titles start on the list.
+            self.in_list = HashSet::from([6, 22]);
+        }
+    }
+
+    /// Show real rows from the add-ons. Artwork arrives later.
+    pub fn set_catalog(&mut self, ui: &AppWindow, catalog: Catalog) {
+        self.art = ArtSet::empty();
+        self.reset(catalog, Mode::Ready);
+        self.install(ui);
+    }
+
+    pub fn set_mode(&mut self, ui: &AppWindow, mode: Mode) {
+        self.art = ArtSet::empty();
+        self.reset(Catalog { items: Vec::new(), rows: Vec::new() }, mode);
+        self.install(ui);
     }
 
     pub fn item(&self, id: u32) -> Option<&Item> {
@@ -127,14 +225,18 @@ impl Home {
     }
 
     fn entry_at(&self, f: Focus) -> Option<&Entry> {
+        if self.mode != Mode::Ready {
+            return None;
+        }
         let row = f.lane.checked_sub(FIRST_ROW_LANE)?;
         self.catalog.rows.get(row)?.entries.get(f.col)
     }
 
-    /// Build the static row models once.
-    pub fn row_models(&self) -> ModelRc<RowData> {
+    /// Build the row models (once per catalog).
+    pub fn row_models(&mut self) -> ModelRc<RowData> {
         let mut posters = 0;
         let mut landscapes = 0;
+        let mut row_cards = Vec::new();
         let rows: Vec<RowData> = self
             .catalog
             .rows
@@ -142,10 +244,12 @@ impl Home {
             .map(|row| {
                 let landscape = row.style == RowStyle::Landscape;
                 let cards: Vec<CardData> = row.entries.iter().filter_map(|e| self.card(e, landscape)).collect();
+                let model = Rc::new(VecModel::from(cards));
+                row_cards.push(model.clone());
                 let data = RowData {
-                    title: row.title.into(),
+                    title: row.title.as_str().into(),
                     landscape,
-                    items: ModelRc::new(VecModel::from(cards)),
+                    items: ModelRc::from(model),
                     posters_before: posters,
                     landscapes_before: landscapes,
                 };
@@ -157,6 +261,7 @@ impl Home {
                 data
             })
             .collect();
+        self.row_cards = row_cards;
         ModelRc::new(VecModel::from(rows))
     }
 
@@ -175,11 +280,12 @@ impl Home {
                 (None, None) => item.year.to_string(),
             }
         } else {
-            format!("{} · {}", item.year, item.genres.first().copied().unwrap_or(""))
+            let year = (item.year > 0).then(|| item.year.to_string());
+            [year, item.genres.first().cloned()].into_iter().flatten().collect::<Vec<_>>().join(" · ")
         };
         let badge = if !landscape && item.year >= 2026 { "NEW" } else { "" };
         Some(CardData {
-            title: item.title.into(),
+            title: item.title.as_str().into(),
             subtitle: subtitle.into(),
             badge: badge.into(),
             art: art.get(&item.id).cloned().unwrap_or_default(),
@@ -191,6 +297,7 @@ impl Home {
     pub fn install(&mut self, ui: &AppWindow) {
         ui.set_tabs(ModelRc::new(VecModel::from(TABS.iter().map(|&t| t.into()).collect::<Vec<slint::SharedString>>())));
         ui.set_rows(self.row_models());
+        ui.set_home_state(self.mode.ui_state());
         self.sync(ui);
     }
 
@@ -253,6 +360,9 @@ impl Home {
                 tracing::info!("{} is not implemented yet", if f.col == TABS.len() { "search" } else { "settings" });
                 HomeAction::None
             }
+            EMPTY_LANE if self.mode == Mode::Empty => {
+                if f.col == 1 { HomeAction::Install } else { HomeAction::None }
+            }
             HERO_LANE => match f.col {
                 0 => HomeAction::Play { item: self.hero_item, episode: self.hero_episode },
                 1 => {
@@ -284,7 +394,10 @@ impl Home {
             self.hero_episode = e.episode;
             self.hero_progress = e.progress;
         }
-        let Some(item) = self.item(self.hero_item).cloned() else { return };
+        let Some(item) = self.item(self.hero_item).cloned() else {
+            ui.set_hero(HeroData::default());
+            return;
+        };
 
         let eyebrow = match (item.kind, self.hero_episode, self.hero_progress) {
             (_, Some((s, n)), Some(_)) => format!("CONTINUE  ·  SEASON {s}, EPISODE {n}"),
@@ -294,14 +407,15 @@ impl Home {
         };
         ui.set_hero(HeroData {
             eyebrow: eyebrow.into(),
-            title: item.title.into(),
+            title: item.title.as_str().into(),
             meta: item.meta_line().into(),
-            rating: item.rating.into(),
-            description: item.description.into(),
+            rating: item.rating.as_str().into(),
+            description: item.description.as_str().into(),
             in_list: self.in_list.contains(&item.id),
         });
 
         self.sync_backdrop(ui);
+        self.prefetch_neighbours();
     }
 
     /// Crossfade to the hero item's backdrop, if it has been rendered yet
@@ -310,7 +424,10 @@ impl Home {
         if self.backdrop_item == self.hero_item {
             return;
         }
-        let Some(img) = self.art.backdrop.get(&self.hero_item).cloned() else { return };
+        let Some(img) = self.art.backdrop.get(&self.hero_item).cloned() else {
+            self.request_backdrop(self.hero_item);
+            return;
+        };
         self.backdrop_item = self.hero_item;
         // Load the new art into the hidden layer, then flip to crossfade.
         self.backdrop_b = !self.backdrop_b;
@@ -320,6 +437,38 @@ impl Home {
             ui.set_backdrop_a(img);
         }
         ui.set_backdrop_show_b(self.backdrop_b);
+    }
+
+    /// Ask the network worker for an item's backdrop (real items only).
+    fn request_backdrop(&mut self, id: u32) {
+        let Some(tx) = &self.requests else { return };
+        let Some(url) = self.catalog.item(id).and_then(|i| i.backdrop_url.clone()) else { return };
+        if self.requested_backdrops.insert(id) {
+            let _ = tx.send(Request::Backdrop { item: id, url });
+        }
+    }
+
+    /// Prefetch backdrops for the items next to the focused one.
+    fn prefetch_neighbours(&mut self) {
+        let Some(f) = self.focus.focus() else { return };
+        let Some(row) = f.lane.checked_sub(FIRST_ROW_LANE).and_then(|r| self.catalog.rows.get(r)) else { return };
+        let ids: Vec<u32> = [f.col.wrapping_sub(1), f.col + 1].iter().filter_map(|&c| row.entries.get(c)).map(|e| e.item).collect();
+        for id in ids {
+            self.request_backdrop(id);
+        }
+    }
+
+    /// A poster finished downloading: swap it into every card showing it.
+    pub fn add_poster(&mut self, id: u32, buf: SharedPixelBuffer<Rgba8Pixel>) {
+        let img = Image::from_rgba8(buf);
+        self.art.poster.insert(id, img.clone());
+        for &(r, c) in self.cells.get(&id).map(Vec::as_slice).unwrap_or_default() {
+            let Some(model) = self.row_cards.get(r) else { continue };
+            if let Some(mut card) = model.row_data(c) {
+                card.art = img.clone();
+                model.set_row_data(c, card);
+            }
+        }
     }
 
     /// A backdrop finished rendering in the background.
@@ -377,5 +526,81 @@ mod tests {
         let order = h.backdrop_order();
         assert_eq!(order[0], h.hero_item);
         assert_eq!(order.len(), h.catalog.items.len());
+    }
+}
+
+/// Turns wheel and trackpad deltas into row steps.
+///
+/// A mouse wheel notch is about 60 px, a trackpad sends many small deltas.
+/// Deltas accumulate until they reach [`WHEEL_STEP`]; each event moves at
+/// most one row and steps are at least [`WHEEL_MIN_GAP`] apart, so a fast
+/// trackpad fling glides row by row instead of jumping to the bottom.
+#[derive(Debug, Default)]
+pub struct WheelSteps {
+    acc: f32,
+    last_event: Option<std::time::Instant>,
+    last_step: Option<std::time::Instant>,
+}
+
+pub const WHEEL_STEP: f32 = 48.0;
+pub const WHEEL_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(90);
+const WHEEL_IDLE_RESET: std::time::Duration = std::time::Duration::from_millis(350);
+
+impl WheelSteps {
+    /// Feed a vertical delta (pixels, positive = down). Returns -1, 0 or 1.
+    pub fn push(&mut self, delta: f32, now: std::time::Instant) -> i32 {
+        let idle = self.last_event.is_none_or(|t| now.duration_since(t) > WHEEL_IDLE_RESET);
+        if idle || (self.acc != 0.0 && self.acc.signum() != delta.signum()) {
+            self.acc = 0.0;
+        }
+        self.last_event = Some(now);
+        self.acc += delta;
+        if self.acc.abs() < WHEEL_STEP {
+            return 0;
+        }
+        if self.last_step.is_some_and(|t| now.duration_since(t) < WHEEL_MIN_GAP) {
+            // Too soon: keep at most one pending step.
+            self.acc = self.acc.clamp(-WHEEL_STEP, WHEEL_STEP);
+            return 0;
+        }
+        self.last_step = Some(now);
+        let dir = self.acc.signum() as i32;
+        self.acc = 0.0;
+        dir
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn one_notch_is_one_row() {
+        let mut w = WheelSteps::default();
+        let t = Instant::now();
+        assert_eq!(w.push(60.0, t), 1);
+        assert_eq!(w.push(-60.0, t + Duration::from_millis(500)), -1);
+    }
+
+    #[test]
+    fn trackpad_deltas_accumulate_and_are_rate_limited() {
+        let mut w = WheelSteps::default();
+        let t = Instant::now();
+        let mut steps = 0;
+        // 40 events of 8 px over 400 ms = 320 px.
+        for i in 0..40 {
+            steps += w.push(8.0, t + Duration::from_millis(i * 10));
+        }
+        assert!((2..=5).contains(&steps), "{steps} steps");
+    }
+
+    #[test]
+    fn direction_change_and_idle_reset() {
+        let mut w = WheelSteps::default();
+        let t = Instant::now();
+        assert_eq!(w.push(30.0, t), 0);
+        assert_eq!(w.push(-30.0, t + Duration::from_millis(10)), 0, "reversal drops the partial step");
+        assert_eq!(w.push(30.0, t + Duration::from_millis(1000)), 0, "idle resets");
     }
 }

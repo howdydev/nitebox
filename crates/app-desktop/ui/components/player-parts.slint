@@ -93,7 +93,7 @@ export component SeekBar {
         mouse-cursor: pointer;
         pointer-event(e) => {
             if (e.kind == PointerEventKind.move) {
-                if (!root.focused) { root.hovered(); }
+                if (FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
                 if (root.dragging) { root.drag-time = clamp(self.mouse-x / root.width, 0, 1) * root.dur; }
             } else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
                 root.dragging = true;
@@ -211,13 +211,20 @@ export component VolumeSlider {
     touch := TouchArea {
         mouse-cursor: pointer;
         pointer-event(e) => {
-            if (e.kind == PointerEventKind.move && !root.focused) { root.hovered(); }
+            if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
                 root.changed-value(clamp(self.mouse-x / root.width, 0, 1) * 100);
             }
         }
         moved => {
             if (self.pressed) { root.changed-value(clamp(self.mouse-x / root.width, 0, 1) * 100); }
+        }
+        // Wheel or trackpad over the slider: one notch (60 px) is 5 %.
+        scroll-event(e) => {
+            let d = e.delta-y != 0 ? e.delta-y : -e.delta-x;
+            if (d == 0) { return reject; }
+            root.changed-value(clamp(root.value + d / 12px, 0, 100));
+            accept
         }
     }
 }
@@ -298,7 +305,7 @@ export component TrackPanel inherits Rectangle {
             t := TouchArea {
                 mouse-cursor: pointer;
                 pointer-event(e) => {
-                    if (e.kind == PointerEventKind.move && !focused) { FocusState.hover(FocusScopeId.panel, i, 0); }
+                    if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !focused) { FocusState.hover(FocusScopeId.panel, i, 0); }
                 }
                 clicked => { FocusState.activate(FocusScopeId.panel, i, 0); }
             }

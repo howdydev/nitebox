@@ -11,8 +11,10 @@ mod focus;
 mod home;
 mod input;
 mod session;
+mod sources;
 
-use home::{Home, HomeAction};
+use home::{Home, HomeAction, Mode};
+use sources::{Event, Request};
 use input::Command;
 use mp_core::player::{GlRenderer, Player};
 use session::{Effect, Panel, Reported, Session};
@@ -47,6 +49,8 @@ struct App {
     /// Item playing, for artwork.
     playing_item: u32,
     last_tick: Instant,
+    /// Network worker (none when running on the mock catalog).
+    requests: Option<std::sync::mpsc::Sender<Request>>,
 }
 
 impl App {
@@ -111,8 +115,16 @@ impl App {
     }
 
     fn home_action(&mut self, ui: &AppWindow, action: HomeAction) {
-        let HomeAction::Play { item, episode } = action else { return };
+        let (item, episode) = match action {
+            HomeAction::None => return,
+            HomeAction::Install => return self.install(ui),
+            HomeAction::Play { item, episode } => (item, episode),
+        };
         let Some(it) = self.home.item(item).cloned() else { return };
+        if let Some((type_, id)) = &it.source {
+            // Stream resolving comes next; until then every item plays the test video.
+            tracing::info!(%type_, %id, "play (stream resolving not wired yet: playing the test video)");
+        }
         let episodes = catalog::episodes(&it);
         let index = episode
             .and_then(|(s, n)| episodes.iter().position(|e| e.season == s && e.number == n))
@@ -198,6 +210,58 @@ impl App {
             self.apply(&ui, fx);
         }
         self.render_player(&ui);
+    }
+
+    /// Install the add-on whose manifest URL is in the empty-state field.
+    fn install(&mut self, ui: &AppWindow) {
+        let Some(tx) = &self.requests else { return };
+        if ui.get_install_busy() {
+            return;
+        }
+        let url = ui.get_install_url().trim().to_owned();
+        let looks_ok = url.starts_with("https://") || url.starts_with("http://");
+        if !looks_ok {
+            ui.set_install_error(true);
+            ui.set_install_message("Enter the add-on's manifest URL, starting with https://".into());
+            return;
+        }
+        ui.set_install_error(false);
+        ui.set_install_busy(true);
+        ui.set_install_message("Fetching the manifest…".into());
+        let _ = tx.send(Request::Install(url));
+    }
+
+    /// Apply one event from the network worker.
+    fn source_event(&mut self, ui: &AppWindow, ev: Event) {
+        match ev {
+            Event::NoAddons => {
+                ui.set_install_busy(false);
+                self.home.set_mode(ui, Mode::Empty);
+            }
+            Event::Home(catalog) => {
+                ui.set_install_busy(false);
+                ui.set_install_message(SharedString::new());
+                self.home.set_catalog(ui, catalog);
+            }
+            Event::LoadFailed(why) => {
+                tracing::warn!("home: {why}");
+                ui.set_install_busy(false);
+                ui.set_install_error(true);
+                ui.set_install_message(format!("Couldn't load catalogs: {why}").into());
+                self.home.set_mode(ui, Mode::Empty);
+            }
+            Event::Installed { name } => {
+                ui.set_install_message(format!("Installed {name}. Loading its catalogs…").into());
+                ui.set_install_url(SharedString::new());
+            }
+            Event::InstallFailed(why) => {
+                ui.set_install_busy(false);
+                ui.set_install_error(true);
+                ui.set_install_message(format!("Couldn't install that add-on: {why}").into());
+            }
+            Event::Poster { item, image } => self.home.add_poster(item, image),
+            Event::Backdrop { item, image } => self.home.add_backdrop(ui, item, image),
+        }
     }
 
     fn stats(&self, s: &Session) -> Vec<StatLine> {
@@ -326,10 +390,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pending_url: Rc<RefCell<Option<String>>> = Rc::default();
     let renderer_ready: Rc<Cell<bool>> = Rc::default();
 
-    let started = Instant::now();
-    let catalog = catalog::mock();
-    let art = home::ArtSet::generate(&catalog);
-    tracing::info!("generated artwork in {:?}", started.elapsed());
+    // `--mock` (or MP_MOCK_CATALOG=1) shows the built-in mock catalog with
+    // generated art instead of add-on catalogs: a development fallback.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mock = args.iter().any(|a| a == "--mock") || std::env::var("MP_MOCK_CATALOG").is_ok_and(|v| v == "1");
+    let video_url = args.iter().find(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| DEFAULT_VIDEO.to_owned());
 
     // Dev aid for screenshots and testing: MP_WINDOW_SIZE=1920x1080.
     if let Some((w, h)) = std::env::var("MP_WINDOW_SIZE").ok().and_then(|v| {
@@ -339,20 +404,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.window().set_size(slint::PhysicalSize::new(w, h));
     }
 
-    let mut home = Home::new(catalog, art);
+    let (mut home, requests, events, backdrops) = if mock {
+        let started = Instant::now();
+        let catalog = catalog::mock();
+        let art = home::ArtSet::generate(&catalog);
+        tracing::info!("mock catalog: generated artwork in {:?}", started.elapsed());
+        let home = Home::new(catalog, art);
+        let backdrops = home::ArtSet::spawn_backdrops(home.backdrop_order());
+        (home, None, None, Some(backdrops))
+    } else {
+        tracing::info!(data_dir = %sources::data_dir().display(), "loading add-ons");
+        let (tx, rx) = sources::spawn(|| {});
+        let _ = tx.send(Request::LoadHome);
+        (Home::placeholder(Mode::Loading, tx.clone()), Some(tx), Some(rx), None)
+    };
     home.install(&ui);
-    let backdrops = home::ArtSet::spawn_backdrops(home.backdrop_order());
+    // Dev aid for automated UI tests: pre-fill the add-on URL field.
+    if let Ok(url) = std::env::var("MP_PREFILL_ADDON_URL") {
+        ui.set_install_url(url.into());
+    }
 
     let app = Rc::new(RefCell::new(App {
         ui: ui.as_weak(),
         home,
         player: player.clone(),
-        video_url: std::env::args().nth(1).unwrap_or_else(|| DEFAULT_VIDEO.to_owned()),
+        video_url,
         pending_url: pending_url.clone(),
         renderer_ready: renderer_ready.clone(),
         session: None,
         playing_item: 0,
         last_tick: Instant::now(),
+        requests,
     }));
 
     {
@@ -435,9 +517,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
+        let hb = ui.global::<HomeBridge>();
         let a = app.clone();
-        ui.global::<HomeBridge>().on_wheel(move |dir| {
-            if let Ok(mut a) = a.try_borrow_mut() {
+        hb.on_field_key(move |k| a.try_borrow_mut().is_ok_and(|mut a| a.command(Command::from(k))));
+        let a = app.clone();
+        hb.on_install(move || {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+            {
+                a.install(&ui);
+            }
+        });
+    }
+    {
+        let a = app.clone();
+        let steps = RefCell::new(home::WheelSteps::default());
+        ui.global::<HomeBridge>().on_wheel(move |delta| {
+            let dir = steps.borrow_mut().push(delta, Instant::now());
+            if dir != 0
+                && let Ok(mut a) = a.try_borrow_mut()
+            {
                 a.command(if dir > 0 { Command::Down } else { Command::Up });
             }
         });
@@ -499,15 +598,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Backdrops arrive from worker threads.
-    let backdrop_timer = slint::Timer::default();
+    // Artwork and catalogs arrive from worker threads.
+    let worker_timer = slint::Timer::default();
     {
         let a = app.clone();
-        backdrop_timer.start(slint::TimerMode::Repeated, Duration::from_millis(40), move || {
+        worker_timer.start(slint::TimerMode::Repeated, Duration::from_millis(40), move || {
             let Ok(mut a) = a.try_borrow_mut() else { return };
             let Some(ui) = a.ui() else { return };
-            while let Ok((id, buf)) = backdrops.try_recv() {
-                a.home.add_backdrop(&ui, id, buf);
+            if let Some(rx) = &backdrops {
+                while let Ok((id, buf)) = rx.try_recv() {
+                    a.home.add_backdrop(&ui, id, buf);
+                }
+            }
+            if let Some(rx) = &events {
+                // Bounded per tick so a burst of posters never stalls a frame.
+                for ev in rx.try_iter().take(24) {
+                    a.source_event(&ui, ev);
+                }
             }
         });
     }

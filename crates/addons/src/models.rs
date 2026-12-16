@@ -150,6 +150,12 @@ pub struct MetaPreview {
     pub imdb_rating: Option<String>,
     #[serde(default)]
     pub genres: Vec<String>,
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub logo: Option<String>,
+    #[serde(default)]
+    pub runtime: Option<String>,
 }
 
 /// `GET {base}/meta/{type}/{id}.json`

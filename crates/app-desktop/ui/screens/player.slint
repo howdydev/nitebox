@@ -223,7 +223,7 @@ export component PlayerScreen inherits Rectangle {
                     play-touch := TouchArea {
                         mouse-cursor: pointer;
                         pointer-event(e) => {
-                            if (e.kind == PointerEventKind.move && !play.focused) { FocusState.hover(FocusScopeId.player, root.lane-controls, 2); }
+                            if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !play.focused) { FocusState.hover(FocusScopeId.player, root.lane-controls, 2); }
                         }
                         clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 2); }
                     }

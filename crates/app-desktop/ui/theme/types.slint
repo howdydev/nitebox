@@ -101,6 +101,23 @@ export global FocusState {
         return self.active && self.scope == scope && self.lane == lane && self.col == col;
     }
 
+    // Last pointer position (window coordinates) seen by a hover check.
+    in-out property <length> pointer-x: -10000px;
+    in-out property <length> pointer-y: -10000px;
+
+    // True when the pointer itself moved. Slint also reports "move" events
+    // when content scrolls under a still pointer; treating those as hover
+    // made focus chase the pointer along a row (or down the page) on its
+    // own. Every hover site calls this with the absolute pointer position.
+    public function pointer-moved(x: length, y: length) -> bool {
+        if (abs(x - self.pointer-x) < 0.5px && abs(y - self.pointer-y) < 0.5px) {
+            return false;
+        }
+        self.pointer-x = x;
+        self.pointer-y = y;
+        return true;
+    }
+
     // The pointer moved over an element: focus it.
     callback hover(FocusScopeId, int, int);
     // The element was clicked: focus and activate it.
@@ -119,5 +136,10 @@ export global PlayerBridge {
 
 // Home commands.
 export global HomeBridge {
-    callback wheel(int);                 // +1 down / -1 up
+    callback wheel(float);               // pixels, positive = down
+    // A navigation key pressed while the URL field has keyboard focus
+    // (arrows other than Left/Right, Tab, Esc). Returns whether it was used.
+    callback field-key(NavKey) -> bool;
+    // Install the add-on in the URL field (Enter in the field).
+    callback install();
 }

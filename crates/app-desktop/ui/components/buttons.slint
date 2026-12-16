@@ -1,4 +1,5 @@
 import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion, Elevation } from "../theme/tokens.slint";
+import { FocusState } from "../theme/types.slint";
 import { Icon } from "icons.slint";
 import { FocusRingFrame } from "focus-ring.slint";
 
@@ -67,7 +68,7 @@ export component Button {
             mouse-cursor: pointer;
             clicked => { root.clicked(); }
             pointer-event(e) => {
-                if (e.kind == PointerEventKind.move && !root.focused) { root.hovered(); }
+                if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
             }
         }
     }
@@ -118,7 +119,7 @@ export component IconButton {
             mouse-cursor: pointer;
             clicked => { root.clicked(); }
             pointer-event(e) => {
-                if (e.kind == PointerEventKind.move && !root.focused) { root.hovered(); }
+                if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
             }
         }
     }

@@ -1,0 +1,196 @@
+import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion, Theme } from "../theme/tokens.slint";
+import { NavKey, FocusState, FocusScopeId, HomeBridge } from "../theme/types.slint";
+import { Button } from "buttons.slint";
+import { Icon } from "icons.slint";
+
+// First run (no add-ons installed) and loading states of the home screen.
+// The app ships no content sources: the user adds an add-on by URL.
+//
+// Focus: lane `lane` holds the URL field (col 0) and Install (col 1). When
+// the shared focus is on the field, it takes keyboard focus so typing,
+// Left/Right and Enter work; Up/Down/Tab/Esc are handed back to Rust
+// through HomeBridge.field-key so they still move the shared focus.
+export component EmptyState {
+    in property <bool> loading;
+    in property <bool> busy;
+    in property <string> message;
+    in property <bool> error;
+    in-out property <string> url;
+    in property <int> lane;
+    callback release-focus();
+
+    property <bool> field-focused: !root.loading && FocusState.is(FocusScopeId.home, root.lane, 0);
+
+    VerticalLayout {
+        alignment: center;
+        padding-left: Space.page;
+        padding-right: Space.page;
+
+        HorizontalLayout {
+            alignment: center;
+
+            card := Rectangle {
+                width: min(980px * Theme.s, parent.width);
+                border-radius: Radius.lg;
+                background: Palette.glass-strong;
+                border-width: 1px;
+                border-color: Palette.outline;
+
+                VerticalLayout {
+                    padding: Space.xxl;
+                    spacing: Space.lg;
+
+                    if root.loading: VerticalLayout {
+                        spacing: Space.sm;
+                        Text {
+                            text: "LOADING";
+                            font-size: Type.caption;
+                            font-weight: Type.bold;
+                            letter-spacing: Type.tracking-wide;
+                            color: Palette.accent;
+                        }
+                        Text {
+                            text: "Fetching catalogs from your add-ons…";
+                            font-family: Type.family-display;
+                            font-size: Type.title;
+                            font-weight: Type.bold;
+                            color: Palette.text;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if !root.loading: VerticalLayout {
+                        spacing: Space.lg;
+
+                        Text {
+                            text: "GET STARTED";
+                            font-size: Type.caption;
+                            font-weight: Type.bold;
+                            letter-spacing: Type.tracking-wide;
+                            color: Palette.accent;
+                        }
+                        Text {
+                            text: "Add your first add-on";
+                            font-family: Type.family-display;
+                            font-size: Type.headline;
+                            font-weight: Type.heavy;
+                            letter-spacing: Type.tracking-tight;
+                            color: Palette.text;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "media player comes with no add-ons and no content sources. Paste the manifest URL of a Stremio-compatible add-on you trust (it usually ends in /manifest.json). Its catalogs will appear here.";
+                            font-family: Type.family-text;
+                            font-size: Type.body;
+                            color: Palette.text-dim;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            spacing: Space.md;
+
+                            // URL field.
+                            field := Rectangle {
+                                horizontal-stretch: 1;
+                                height: Sizes.control;
+                                border-radius: self.height / 2;
+                                background: input.has-focus ? Palette.surface-hi : (field-touch.has-hover ? Palette.surface-hi : Palette.surface);
+                                border-width: root.field-focused ? FocusRing.width : 1px;
+                                border-color: root.field-focused ? FocusRing.color : (root.error ? Palette.danger : Palette.outline-strong);
+                                animate background, border-color { duration: Motion.fast; }
+
+                                field-touch := TouchArea {
+                                    mouse-cursor: text;
+                                    clicked => { FocusState.activate(FocusScopeId.home, root.lane, 0); }
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.field-focused) {
+                                            FocusState.hover(FocusScopeId.home, root.lane, 0);
+                                        }
+                                    }
+                                }
+
+                                keys := FocusScope {
+                                    x: Space.lg;
+                                    width: parent.width - Space.lg * 2;
+                                    property <bool> want-focus: root.field-focused;
+                                    changed want-focus => {
+                                        if (self.want-focus) {
+                                            input.focus();
+                                        } else if (input.has-focus) {
+                                            input.clear-focus();
+                                            root.release-focus();
+                                        }
+                                    }
+                                    init => {
+                                        if (self.want-focus) { input.focus(); }
+                                    }
+                                    // Navigation keys go to the shared focus
+                                    // model before the text field sees them.
+                                    capture-key-pressed(event) => {
+                                        if (event.text == Key.UpArrow) { return HomeBridge.field-key(NavKey.up) ? accept : reject; }
+                                        if (event.text == Key.DownArrow) { return HomeBridge.field-key(NavKey.down) ? accept : reject; }
+                                        if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) { return HomeBridge.field-key(NavKey.prev) ? accept : reject; }
+                                        if (event.text == Key.Tab) { return HomeBridge.field-key(NavKey.next) ? accept : reject; }
+                                        if (event.text == Key.Escape) { return HomeBridge.field-key(NavKey.back) ? accept : reject; }
+                                        // Right at the end of the text moves on to Install.
+                                        if (event.text == Key.RightArrow && input.cursor-position-byte-offset >= input.text.character-count && !event.modifiers.shift) {
+                                            return HomeBridge.field-key(NavKey.right) ? accept : reject;
+                                        }
+                                        reject
+                                    }
+
+                                    input := TextInput {
+                                        y: (parent.height - self.height) / 2;
+                                        width: parent.width;
+                                        text <=> root.url;
+                                        single-line: true;
+                                        enabled: !root.busy;
+                                        font-family: Type.family-text;
+                                        font-size: Type.label;
+                                        color: Palette.text;
+                                        selection-background-color: Palette.accent-soft;
+                                        input-type: InputType.text;
+                                        accepted => { HomeBridge.install(); }
+                                        changed has-focus => {
+                                            // Clicking into the field moves the shared focus too.
+                                            if (self.has-focus && !root.field-focused) {
+                                                FocusState.hover(FocusScopeId.home, root.lane, 0);
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        visible: root.url == "";
+                                        y: (parent.height - self.height) / 2;
+                                        text: "https://example.org/manifest.json";
+                                        font-family: Type.family-text;
+                                        font-size: Type.label;
+                                        color: Palette.text-mute;
+                                    }
+                                }
+                            }
+
+                            Button {
+                                horizontal-stretch: 0;
+                                text: root.busy ? "Installing…" : "Install";
+                                icon: root.busy ? "" : "plus";
+                                kind: "primary";
+                                focused: FocusState.is(FocusScopeId.home, root.lane, 1);
+                                hovered => { FocusState.hover(FocusScopeId.home, root.lane, 1); }
+                                clicked => { FocusState.activate(FocusScopeId.home, root.lane, 1); }
+                            }
+                        }
+
+                        Text {
+                            visible: root.message != "";
+                            text: root.message;
+                            font-family: Type.family-text;
+                            font-size: Type.label;
+                            color: root.error ? Palette.danger : Palette.text-dim;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

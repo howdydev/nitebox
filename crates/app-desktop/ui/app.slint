@@ -26,6 +26,11 @@ export component AppWindow inherits Window {
     in property <[RowData]> rows;
     in property <[string]> tabs;
     in property <int> active-tab;
+    in property <int> home-state;
+    in property <bool> install-busy;
+    in property <string> install-message;
+    in property <bool> install-error;
+    in-out property <string> install-url;
 
     // Player.
     in property <bool> player-open;
@@ -71,6 +76,12 @@ export component AppWindow inherits Window {
             rows: root.rows;
             tabs: root.tabs;
             active-tab: root.active-tab;
+            state: root.home-state;
+            install-busy: root.install-busy;
+            install-message: root.install-message;
+            install-error: root.install-error;
+            install-url <=> root.install-url;
+            release-focus => { keys.focus(); }
         }
 
         if root.player-open: PlayerScreen {

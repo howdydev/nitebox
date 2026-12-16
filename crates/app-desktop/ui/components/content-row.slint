@@ -54,7 +54,25 @@ export component ContentRow {
         overflow: elide;
     }
 
+    // Horizontal wheel, trackpad swipe or Shift+wheel scrolls the row freely
+    // (focus stays put; the next key press brings it back into view).
+    // Plain vertical wheel is left to the page.
+    wheel := TouchArea {
+        y: flick.y;
+        height: flick.height;
+        scroll-event(e) => {
+            let dx = e.delta-x != 0 ? e.delta-x : (e.modifiers.shift ? e.delta-y : 0);
+            if (dx == 0) { return reject; }
+            let max-scroll = max(0px, root.content-w - flick.width);
+            flick.content-x = clamp(flick.content-x + dx, -max-scroll, 0px);
+            accept
+        }
+    }
+
     flick := Flickable {
+        // Wheel and drag are handled above, so the row never steals the
+        // page's vertical wheel.
+        interactive: false;
         y: RowMetrics.title-height + Space.lg - Sizes.card-bleed;
         height: root.card-h + Sizes.card-bleed * 2;
         content-width: root.content-w;

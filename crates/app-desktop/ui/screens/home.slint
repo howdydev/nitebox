@@ -3,6 +3,7 @@ import { RowData, HeroData, FocusState, FocusScopeId, HomeBridge } from "../them
 import { NavBar } from "../components/nav-bar.slint";
 import { Button, IconButton } from "../components/buttons.slint";
 import { ContentRow, RowMetrics } from "../components/content-row.slint";
+import { EmptyState } from "../components/empty-state.slint";
 
 // Full-bleed backdrop with two layers that crossfade when `show-b` flips.
 component Backdrop {
@@ -55,6 +56,14 @@ export component HomeScreen inherits Rectangle {
     in property <[RowData]> rows;
     in property <[string]> tabs;
     in property <int> active-tab;
+    // 0 rows, 1 loading, 2 no add-ons (empty state).
+    in property <int> state;
+    in property <bool> install-busy;
+    in property <string> install-message;
+    in property <bool> install-error;
+    in-out property <string> install-url;
+    // The URL field gave up keyboard focus: give it back to the app.
+    callback release-focus();
 
     // Focus lanes in the home scope.
     out property <int> nav-lane: 0;
@@ -71,6 +80,15 @@ export component HomeScreen inherits Rectangle {
         show-b: root.show-b;
     }
 
+    // Wheel anywhere on the page (hero included) steps between rows.
+    TouchArea {
+        scroll-event(e) => {
+            if (root.state != 0 || e.delta-y == 0 || e.modifiers.shift) { return reject; }
+            HomeBridge.wheel(-e.delta-y / 1px);
+            accept
+        }
+    }
+
     property <int> focused-row: FocusState.scope == FocusScopeId.home && FocusState.lane >= root.first-row-lane ? FocusState.lane - root.first-row-lane : -1;
     // Vertical scroll: the focused row is brought to the top of the rows area.
     property <length> rows-scroll: root.focused-row < 0 || root.focused-row >= root.rows.length ? 0
@@ -84,8 +102,20 @@ export component HomeScreen inherits Rectangle {
             lane: root.nav-lane;
         }
 
+        // Loading and empty states replace the hero and rows.
+        if root.state != 0: EmptyState {
+            vertical-stretch: 1;
+            loading: root.state == 1;
+            busy: root.install-busy;
+            message: root.install-message;
+            error: root.install-error;
+            url <=> root.install-url;
+            lane: root.first-row-lane;
+            release-focus => { root.release-focus(); }
+        }
+
         // Hero: details of the focused item.
-        VerticalLayout {
+        if root.state == 0: VerticalLayout {
             padding-left: Space.page;
             padding-right: Space.page;
             padding-top: Space.xl;
@@ -169,16 +199,18 @@ export component HomeScreen inherits Rectangle {
         }
 
         // Rows: vertically offset so the focused row sits at the top.
-        rows-area := Rectangle {
+        if root.state == 0: rows-area := Rectangle {
             vertical-stretch: 1;
             min-height: 0;
             clip: true;
 
             wheel := TouchArea {
+                // Vertical wheel / trackpad: Rust accumulates the delta and
+                // steps one row per notch (see Home::wheel).
                 scroll-event(e) => {
-                    if (e.delta-y < 0) { HomeBridge.wheel(1); return accept; }
-                    if (e.delta-y > 0) { HomeBridge.wheel(-1); return accept; }
-                    reject
+                    if (e.delta-y == 0 || e.modifiers.shift) { return reject; }
+                    HomeBridge.wheel(-e.delta-y / 1px);
+                    accept
                 }
 
             Rectangle {

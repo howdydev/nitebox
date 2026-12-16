@@ -10,24 +10,35 @@ pub enum Kind {
 #[derive(Debug, Clone)]
 pub struct Item {
     pub id: u32,
-    pub title: &'static str,
+    pub title: String,
+    /// 0 when unknown.
     pub year: u16,
     pub kind: Kind,
-    pub rating: &'static str,
+    pub rating: String,
+    /// Minutes; 0 when unknown.
     pub runtime_min: u16,
-    pub genres: &'static [&'static str],
-    pub description: &'static str,
+    pub genres: Vec<String>,
+    pub description: String,
+    /// Artwork URLs from an add-on (none for mock items).
+    pub poster_url: Option<String>,
+    pub backdrop_url: Option<String>,
+    /// Add-on type and id, e.g. ("movie", "tt0063350"), for real items.
+    pub source: Option<(String, String)>,
 }
 
 impl Item {
     /// "2025 · 1 h 52 min · Drama, Mystery" or "2024 · 3 seasons · Sci-fi".
     pub fn meta_line(&self) -> String {
         let length = match self.kind {
-            Kind::Movie => fmt_runtime(self.runtime_min),
+            Kind::Movie if self.runtime_min > 0 => fmt_runtime(self.runtime_min),
+            Kind::Movie => String::new(),
+            Kind::Series { seasons: 0 } => "Series".to_owned(),
             Kind::Series { seasons: 1 } => "1 season".to_owned(),
             Kind::Series { seasons } => format!("{seasons} seasons"),
         };
-        format!("{} · {} · {}", self.year, length, self.genres.join(", "))
+        let year = (self.year > 0).then(|| self.year.to_string());
+        let genres = (!self.genres.is_empty()).then(|| self.genres.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
+        [year, (!length.is_empty()).then_some(length), genres].into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 }
 
@@ -56,7 +67,7 @@ pub struct Entry {
 
 #[derive(Debug, Clone)]
 pub struct Row {
-    pub title: &'static str,
+    pub title: String,
     pub style: RowStyle,
     pub entries: Vec<Entry>,
 }
@@ -82,7 +93,10 @@ impl Catalog {
 
 macro_rules! item {
     ($id:expr, $title:expr, $year:expr, $kind:expr, $rating:expr, $rt:expr, [$($g:expr),*], $desc:expr) => {
-        Item { id: $id, title: $title, year: $year, kind: $kind, rating: $rating, runtime_min: $rt, genres: &[$($g),*], description: $desc }
+        Item {
+            id: $id, title: $title.into(), year: $year, kind: $kind, rating: $rating.into(), runtime_min: $rt,
+            genres: vec![$($g.into()),*], description: $desc.into(), poster_url: None, backdrop_url: None, source: None,
+        }
     };
 }
 
@@ -177,7 +191,7 @@ pub fn mock() -> Catalog {
     let resume = |item, progress, episode| Entry { item, progress: Some(progress), episode };
     let rows = vec![
         Row {
-            title: "Continue watching",
+            title: "Continue watching".into(),
             style: RowStyle::Landscape,
             entries: vec![
                 resume(1, 0.42, Some((1, 3))),
@@ -190,27 +204,27 @@ pub fn mock() -> Catalog {
             ],
         },
         Row {
-            title: "Trending now",
+            title: "Trending now".into(),
             style: RowStyle::Poster,
             entries: entries(&[6, 2, 10, 17, 12, 20, 30, 35, 19, 25, 3, 36]),
         },
         Row {
-            title: "New this month",
+            title: "New this month".into(),
             style: RowStyle::Poster,
             entries: entries(&[22, 33, 11, 26, 21, 5, 34, 7, 29, 24, 23]),
         },
         Row {
-            title: "Far horizons: science fiction",
+            title: "Far horizons: science fiction".into(),
             style: RowStyle::Poster,
             entries: entries(&[1, 6, 17, 22, 26, 4, 35, 10, 13, 2]),
         },
         Row {
-            title: "Documentaries",
+            title: "Documentaries".into(),
             style: RowStyle::Poster,
             entries: entries(&[8, 15, 16, 27, 31, 32, 14]),
         },
         Row {
-            title: "Critics' picks",
+            title: "Critics' picks".into(),
             style: RowStyle::Poster,
             entries: entries(&[5, 25, 33, 20, 3, 36, 18, 11, 12, 9]),
         },
@@ -271,5 +285,125 @@ mod tests {
         let eps = episodes(c.item(1).unwrap());
         assert_eq!(eps.len(), 16);
         assert_eq!((eps[8].season, eps[8].number), (2, 1));
+    }
+}
+
+/// Most rows shown, and most cards per row, from add-on catalogs.
+pub const MAX_ROWS: usize = 12;
+pub const MAX_ROW_LEN: usize = 40;
+
+impl Catalog {
+    /// Build home rows from add-on catalog pages, in the order given.
+    /// Items are de-duplicated across rows by add-on type and id.
+    pub fn from_pages(pages: Vec<(String, mp_core::addons::CatalogPage)>) -> Catalog {
+        use std::collections::HashMap;
+        let mut items: Vec<Item> = Vec::new();
+        let mut index: HashMap<(String, String), u32> = HashMap::new();
+        let mut rows = Vec::new();
+        for (title, page) in pages {
+            if rows.len() >= MAX_ROWS {
+                break;
+            }
+            let mut entries = Vec::new();
+            for m in page.metas.into_iter().take(MAX_ROW_LEN) {
+                let key = (m.type_.clone(), m.id.clone());
+                let id = match index.get(&key) {
+                    Some(&id) => id,
+                    None => {
+                        let id = items.len() as u32 + 1;
+                        items.push(item_from_preview(id, m));
+                        index.insert(key, id);
+                        id
+                    }
+                };
+                entries.push(Entry { item: id, progress: None, episode: None });
+            }
+            if !entries.is_empty() {
+                rows.push(Row { title, style: RowStyle::Poster, entries });
+            }
+        }
+        Catalog { items, rows }
+    }
+}
+
+/// Row title for an add-on catalog, e.g. "Popular movies".
+pub fn row_title(catalog_name: Option<&str>, type_: &str, addon_name: &str) -> String {
+    let kind = match type_ {
+        "movie" => "movies".to_owned(),
+        "series" => "series".to_owned(),
+        "tv" => "TV".to_owned(),
+        "channel" => "channels".to_owned(),
+        other => other.to_owned(),
+    };
+    match catalog_name.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(name) => format!("{name} {kind}"),
+        None => format!("{addon_name} · {kind}"),
+    }
+}
+
+fn item_from_preview(id: u32, m: mp_core::addons::MetaPreview) -> Item {
+    let year = m
+        .release_info
+        .as_deref()
+        .and_then(|r| r.get(..4))
+        .and_then(|y| y.parse().ok())
+        .unwrap_or(0);
+    let runtime_min = m
+        .runtime
+        .as_deref()
+        .and_then(|r| r.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    let kind = if m.type_ == "series" { Kind::Series { seasons: 0 } } else { Kind::Movie };
+    Item {
+        id,
+        title: m.name,
+        year,
+        kind,
+        rating: m.imdb_rating.filter(|r| !r.is_empty()).map(|r| format!("★ {r}")).unwrap_or_default(),
+        runtime_min,
+        genres: m.genres,
+        description: m.description.unwrap_or_default(),
+        poster_url: m.poster.filter(|u| u.starts_with("http")),
+        backdrop_url: m.background.filter(|u| u.starts_with("http")),
+        source: Some((m.type_, m.id)),
+    }
+}
+
+#[cfg(test)]
+mod addon_tests {
+    use super::*;
+    use mp_core::addons::{CatalogPage, MetaPreview};
+
+    fn preview(id: &str, name: &str) -> MetaPreview {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "type": "movie", "name": name, "releaseInfo": "2008–2013",
+            "runtime": "96 min", "imdbRating": "7.1", "genres": ["Drama"],
+            "poster": "https://img.example/p.jpg", "background": "data:x"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn pages_become_rows_with_shared_items() {
+        let page = |id: &str, metas| CatalogPage { catalog_id: id.into(), catalog_name: Some("Top".into()), metas };
+        let c = Catalog::from_pages(vec![
+            ("A".into(), page("a", vec![preview("x:1", "One"), preview("x:2", "Two")])),
+            ("B".into(), page("b", vec![preview("x:2", "Two"), preview("x:3", "Three")])),
+            ("Empty".into(), page("c", vec![])),
+        ]);
+        assert_eq!(c.rows.len(), 2, "empty pages are dropped");
+        assert_eq!(c.items.len(), 3, "x:2 is shared");
+        assert_eq!(c.rows[0].entries[1].item, c.rows[1].entries[0].item);
+        let one = c.item(1).unwrap();
+        assert_eq!((one.year, one.runtime_min, one.rating.as_str()), (2008, 96, "★ 7.1"));
+        assert_eq!(one.backdrop_url, None, "only http(s) artwork");
+        assert_eq!(one.meta_line(), "2008 · 1 h 36 min · Drama");
+    }
+
+    #[test]
+    fn row_titles() {
+        assert_eq!(row_title(Some("Popular"), "movie", "X"), "Popular movies");
+        assert_eq!(row_title(None, "series", "Demo"), "Demo · series");
     }
 }

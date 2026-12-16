@@ -1,0 +1,238 @@
+//! Background worker for everything that touches the network: the add-on
+//! list, catalog rows and artwork. It runs its own tokio runtime on a
+//! separate thread; the UI thread sends [`Request`]s and polls [`Event`]s, so
+//! no network I/O or image decoding ever happens on the UI thread.
+
+use crate::catalog::{self, Catalog};
+use futures_util::StreamExt;
+use mp_core::addons::{AddonManager, Aggregator, CachePolicy, CatalogPage, OnDuplicate, ResponseCache};
+use slint::{Rgba8Pixel, SharedPixelBuffer};
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+/// Poster pixel size (2:3); cards are at most ~260 px wide at 1080p.
+pub const POSTER_SIZE: (u32, u32) = (300, 450);
+/// Backdrops are shown full-bleed under heavy scrims; 1280 px is plenty.
+pub const BACKDROP_SIZE: (u32, u32) = (1280, 720);
+/// Posters downloaded at once.
+const POSTER_CONCURRENCY: usize = 8;
+
+pub enum Request {
+    /// Load the add-on list and build the home rows.
+    LoadHome,
+    /// Install an add-on by manifest URL, then reload the home rows.
+    Install(String),
+    /// Fetch a backdrop for an item.
+    Backdrop { item: u32, url: String },
+}
+
+pub enum Event {
+    /// No enabled add-ons: show the empty state.
+    NoAddons,
+    /// Home rows are ready. Artwork follows as `Poster` events.
+    Home(Catalog),
+    /// Every enabled add-on failed (offline, timeouts...).
+    LoadFailed(String),
+    Installed { name: String },
+    InstallFailed(String),
+    Poster { item: u32, image: SharedPixelBuffer<Rgba8Pixel> },
+    Backdrop { item: u32, image: SharedPixelBuffer<Rgba8Pixel> },
+}
+
+/// Where the add-on list and caches live. `MP_DATA_DIR` overrides it (used
+/// for testing so a developer's real profile is left alone).
+pub fn data_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("MP_DATA_DIR") {
+        return PathBuf::from(d);
+    }
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("media-player")
+}
+
+/// Start the worker. `wake` is called after each event is queued, so the UI
+/// can poll right away instead of on a busy timer.
+pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> (mpsc::Sender<Request>, mpsc::Receiver<Event>) {
+    let (req_tx, req_rx) = mpsc::channel::<Request>();
+    let (ev_tx, ev_rx) = mpsc::channel::<Event>();
+    std::thread::Builder::new()
+        .name("sources".into())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
+            let wake = std::sync::Arc::new(wake);
+            let send = {
+                let wake = wake.clone();
+                move |e: Event| {
+                    let ok = ev_tx.send(e).is_ok();
+                    wake();
+                    ok
+                }
+            };
+            let worker = Worker::new(data_dir());
+            // Requests are handled in order; artwork downloads run as
+            // spawned tasks so they never block an install or reload.
+            while let Ok(req) = req_rx.recv() {
+                rt.block_on(worker.handle(req, &rt, send.clone()));
+            }
+        })
+        .expect("spawn sources thread");
+    (req_tx, ev_rx)
+}
+
+#[derive(Clone)]
+struct Worker {
+    dir: PathBuf,
+    http: reqwest::Client,
+    agg: Aggregator,
+}
+
+impl Worker {
+    fn new(dir: PathBuf) -> Self {
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("media-player/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap_or_default();
+        let agg = Aggregator::new(http.clone()).with_cache(ResponseCache::new(dir.join("cache"), CachePolicy::default()));
+        Self { dir, http, agg }
+    }
+
+    async fn handle(&self, req: Request, rt: &tokio::runtime::Runtime, send: impl Fn(Event) -> bool + Clone + Send + Sync + 'static) {
+        match req {
+            Request::LoadHome => self.load_home(rt, send).await,
+            Request::Install(url) => {
+                let result = async {
+                    let mut mgr = AddonManager::open(&self.dir, self.http.clone()).map_err(|e| e.to_string())?;
+                    let (id, _) = mgr.install(url.trim(), OnDuplicate::Update).await.map_err(|e| e.to_string())?;
+                    Ok::<_, String>(mgr.get(&id).map_or(id, |a| a.manifest.name.clone()))
+                }
+                .await;
+                match result {
+                    Ok(name) => {
+                        tracing::info!(%name, "add-on installed");
+                        send(Event::Installed { name });
+                        self.load_home(rt, send).await;
+                    }
+                    Err(e) => {
+                        tracing::warn!("install failed: {e}");
+                        send(Event::InstallFailed(e));
+                    }
+                }
+            }
+            Request::Backdrop { item, url } => {
+                let http = self.http.clone();
+                rt.spawn(async move {
+                    if let Some(image) = fetch_image(&http, &url, BACKDROP_SIZE).await {
+                        send(Event::Backdrop { item, image });
+                    }
+                });
+            }
+        }
+    }
+
+    async fn load_home(&self, rt: &tokio::runtime::Runtime, send: impl Fn(Event) -> bool + Clone + Send + Sync + 'static) {
+        let mgr = match AddonManager::open(&self.dir, self.http.clone()) {
+            Ok(m) => m,
+            Err(e) => {
+                send(Event::LoadFailed(e.to_string()));
+                return;
+            }
+        };
+        let addons = mgr.addons().to_vec();
+        if !addons.iter().any(|a| a.enabled) {
+            send(Event::NoAddons);
+            return;
+        }
+
+        // One aggregated request per content type, all types in parallel.
+        let mut types: Vec<String> = Vec::new();
+        for a in addons.iter().filter(|a| a.enabled) {
+            for c in &a.manifest.catalogs {
+                if !types.contains(&c.type_) {
+                    types.push(c.type_.clone());
+                }
+            }
+        }
+        let results = futures_util::future::join_all(
+            types.iter().map(|t| async { (t.clone(), self.agg.catalogs(&addons, t, None, &[]).await) }),
+        )
+        .await;
+
+        // Order rows by add-on order, then the add-on's catalog order.
+        let mut pages: Vec<(usize, usize, String, CatalogPage)> = Vec::new();
+        let mut errors = Vec::new();
+        for (type_, agg) in results {
+            errors.extend(agg.errors.iter().map(|e| e.to_string()));
+            for tagged in agg.results {
+                let Some(ai) = addons.iter().position(|a| a.manifest.id == tagged.addon_id) else { continue };
+                let ci = addons[ai]
+                    .manifest
+                    .catalogs
+                    .iter()
+                    .position(|c| c.id == tagged.value.catalog_id && c.type_ == type_)
+                    .unwrap_or(usize::MAX);
+                let title = catalog::row_title(tagged.value.catalog_name.as_deref(), &type_, &tagged.addon_name);
+                pages.push((ai, ci, title, tagged.value));
+            }
+        }
+        pages.sort_by_key(|(ai, ci, ..)| (*ai, *ci));
+        for e in &errors {
+            tracing::warn!("catalog: {e}");
+        }
+        let catalog = Catalog::from_pages(pages.into_iter().map(|(_, _, t, p)| (t, p)).collect());
+        if catalog.rows.is_empty() {
+            let why = errors.first().cloned().unwrap_or_else(|| "the installed add-ons returned no catalogs".into());
+            send(Event::LoadFailed(why));
+            return;
+        }
+
+        // Poster jobs in row order, so the visible rows fill in first.
+        let mut seen = std::collections::HashSet::new();
+        let jobs: Vec<(u32, String)> = catalog
+            .rows
+            .iter()
+            .flat_map(|r| r.entries.iter().map(|e| e.item))
+            .filter(|id| seen.insert(*id))
+            .filter_map(|id| catalog.item(id).and_then(|i| i.poster_url.clone()).map(|u| (id, u)))
+            .collect();
+        tracing::info!(rows = catalog.rows.len(), items = catalog.items.len(), "home catalog loaded");
+        if !send(Event::Home(catalog)) {
+            return;
+        }
+        let http = self.http.clone();
+        rt.spawn(async move {
+            futures_util::stream::iter(jobs)
+                .map(|(item, url)| {
+                    let http = http.clone();
+                    async move { (item, fetch_image(&http, &url, POSTER_SIZE).await) }
+                })
+                .buffered(POSTER_CONCURRENCY)
+                .for_each(|(item, image)| {
+                    if let Some(image) = image {
+                        send(Event::Poster { item, image });
+                    }
+                    async {}
+                })
+                .await;
+        });
+    }
+}
+
+/// Download, decode and scale an image to cover `size`. Decoding runs on a
+/// blocking thread.
+async fn fetch_image(http: &reqwest::Client, url: &str, size: (u32, u32)) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let bytes = async { http.get(url).send().await?.error_for_status()?.bytes().await }
+        .await
+        .map_err(|e| tracing::debug!("image {url}: {e}"))
+        .ok()?;
+    let url = url.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let img = image::load_from_memory(&bytes).map_err(|e| tracing::debug!("decode {url}: {e}")).ok()?;
+        let img = img.resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle).to_rgba8();
+        Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height()))
+    })
+    .await
+    .ok()
+    .flatten()
+}

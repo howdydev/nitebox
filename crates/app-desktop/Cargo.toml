@@ -11,6 +11,14 @@ mp-core.workspace = true
 slint.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+dirs = "6"
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true
