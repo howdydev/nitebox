@@ -108,11 +108,18 @@ impl ArtSet {
     }
 }
 
+/// A title with the episode and progress it is shown with: (item, episode, progress).
+type TitleRef = (u32, Option<(u8, u8)>, Option<f32>);
+
 /// What activating a home element asks the app to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HomeAction {
     None,
     Play { item: u32, episode: Option<(u8, u8)> },
+    /// Open the detail page.
+    Details { item: u32, episode: Option<(u8, u8)>, progress: Option<f32> },
+    /// Open the context menu for a title (at the pointer, or centred).
+    Menu { item: u32, episode: Option<(u8, u8)>, progress: Option<f32>, at_pointer: bool },
     /// Install the add-on whose manifest URL is in the field.
     Install,
 }
@@ -128,6 +135,7 @@ pub struct Home {
     backdrop_item: u32,
     backdrop_b: bool,
     in_list: HashSet<u32>,
+    watched: HashSet<u32>,
     active_tab: usize,
     /// Card models per row, kept so artwork can be swapped in place.
     row_cards: Vec<Rc<VecModel<CardData>>>,
@@ -151,6 +159,7 @@ impl Home {
             backdrop_item: u32::MAX,
             backdrop_b: true,
             in_list: HashSet::new(),
+            watched: HashSet::new(),
             active_tab: 0,
             row_cards: Vec::new(),
             cells: HashMap::new(),
@@ -222,6 +231,53 @@ impl Home {
 
     pub fn item(&self, id: u32) -> Option<&Item> {
         self.catalog.item(id)
+    }
+
+    /// Watch progress of a title on the home rows, if it is being watched.
+    pub fn progress_of(&self, id: u32, episode: Option<(u8, u8)>) -> Option<f32> {
+        self.catalog.rows.iter().flat_map(|r| &r.entries).find(|e| e.item == id && e.episode == episode).and_then(|e| e.progress)
+    }
+
+    pub fn in_list(&self, id: u32) -> bool {
+        self.in_list.contains(&id)
+    }
+
+    pub fn watched(&self, id: u32) -> bool {
+        self.watched.contains(&id)
+    }
+
+    /// Add to or remove from My List. (Kept in memory until the library
+    /// store is wired in.)
+    pub fn toggle_list(&mut self, ui: &AppWindow, id: u32) {
+        if !self.in_list.remove(&id) {
+            self.in_list.insert(id);
+        }
+        self.sync_hero(ui);
+    }
+
+    pub fn toggle_watched(&mut self, id: u32) {
+        if !self.watched.remove(&id) {
+            self.watched.insert(id);
+        }
+    }
+
+    /// The title under focus (a card, or the hero's title on its buttons).
+    fn focused_title(&self) -> Option<TitleRef> {
+        let f = self.focus.focus()?;
+        if let Some(e) = self.entry_at(f) {
+            return Some((e.item, e.episode, e.progress));
+        }
+        (f.lane == HERO_LANE && self.item(self.hero_item).is_some()).then_some((self.hero_item, self.hero_episode, self.hero_progress))
+    }
+
+    /// Right-click on a card: focus it and open its menu at the pointer.
+    pub fn context(&mut self, ui: &AppWindow, lane: usize, col: usize) -> HomeAction {
+        self.focus.focus_at(lane, col);
+        self.sync(ui);
+        match self.entry_at(Focus::new(lane, col)) {
+            Some(e) => HomeAction::Menu { item: e.item, episode: e.episode, progress: e.progress, at_pointer: true },
+            None => HomeAction::None,
+        }
     }
 
     fn entry_at(&self, f: Focus) -> Option<&Entry> {
@@ -312,8 +368,23 @@ impl Home {
             Command::Next => mv(self.focus.go(Move::Next)),
             Command::Prev => mv(self.focus.go(Move::Prev)),
             Command::Back => mv(self.back()),
-            Command::Activate | Command::PlayPause => {
+            Command::Activate => {
                 let action = self.activate(ui);
+                return (true, action);
+            }
+            Command::PlayPause => {
+                // Play straight from a card or the hero.
+                let action = match self.focused_title() {
+                    Some((item, episode, _)) => HomeAction::Play { item, episode },
+                    None => self.activate(ui),
+                };
+                return (true, action);
+            }
+            Command::Menu => {
+                let action = match self.focused_title() {
+                    Some((item, episode, progress)) => HomeAction::Menu { item, episode, progress, at_pointer: false },
+                    None => HomeAction::None,
+                };
                 return (true, action);
             }
             _ => (false, false),
@@ -365,20 +436,16 @@ impl Home {
             }
             HERO_LANE => match f.col {
                 0 => HomeAction::Play { item: self.hero_item, episode: self.hero_episode },
-                1 => {
-                    tracing::info!("details page is not implemented yet");
-                    HomeAction::None
-                }
+                1 => HomeAction::Details { item: self.hero_item, episode: self.hero_episode, progress: self.hero_progress },
                 _ => {
-                    if !self.in_list.remove(&self.hero_item) {
-                        self.in_list.insert(self.hero_item);
-                    }
-                    self.sync(ui);
+                    self.toggle_list(ui, self.hero_item);
                     HomeAction::None
                 }
             },
+            // Continue watching resumes; any other card opens its details.
             _ => match self.entry_at(f) {
-                Some(e) => HomeAction::Play { item: e.item, episode: e.episode },
+                Some(e) if e.progress.is_some() => HomeAction::Play { item: e.item, episode: e.episode },
+                Some(e) => HomeAction::Details { item: e.item, episode: e.episode, progress: e.progress },
                 None => HomeAction::None,
             },
         }
@@ -394,9 +461,18 @@ impl Home {
             self.hero_episode = e.episode;
             self.hero_progress = e.progress;
         }
+        if !self.sync_hero(ui) {
+            return;
+        }
+        self.sync_backdrop(ui);
+        self.prefetch_neighbours();
+    }
+
+    /// Push the hero text. Returns false when there is no hero item.
+    fn sync_hero(&self, ui: &AppWindow) -> bool {
         let Some(item) = self.item(self.hero_item).cloned() else {
             ui.set_hero(HeroData::default());
-            return;
+            return false;
         };
 
         let eyebrow = match (item.kind, self.hero_episode, self.hero_progress) {
@@ -413,9 +489,7 @@ impl Home {
             description: item.description.as_str().into(),
             in_list: self.in_list.contains(&item.id),
         });
-
-        self.sync_backdrop(ui);
-        self.prefetch_neighbours();
+        true
     }
 
     /// Crossfade to the hero item's backdrop, if it has been rendered yet
@@ -440,7 +514,7 @@ impl Home {
     }
 
     /// Ask the network worker for an item's backdrop (real items only).
-    fn request_backdrop(&mut self, id: u32) {
+    pub fn request_backdrop(&mut self, id: u32) {
         let Some(tx) = &self.requests else { return };
         let Some(url) = self.catalog.item(id).and_then(|i| i.backdrop_url.clone()) else { return };
         if self.requested_backdrops.insert(id) {

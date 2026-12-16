@@ -1,11 +1,9 @@
 //! Input sources mapped onto one set of logical commands.
 //!
 //! The keyboard is mapped in `ui/app.slint` (key -> `NavKey`) and arrives
-//! here through [`Command::from`]. A gamepad or TV remote goes through
-//! [`gamepad_command`]: today nothing polls a pad, but a poller (e.g. one
-//! built on `gilrs`, driven by a `slint::Timer`) only has to translate its
-//! events to [`GamepadButton`] and call `App::command(gamepad_command(b)?)`.
-//! Everything downstream (focus, player shortcuts) is shared.
+//! here through [`Command::from`]. A gamepad or TV remote is polled by
+//! `gamepad.rs`, which translates its buttons with [`gamepad_command`].
+//! Everything downstream (focus, menus, player shortcuts) is shared.
 
 use crate::NavKey;
 
@@ -27,6 +25,8 @@ pub enum Command {
     Audio,
     NextEpisode,
     Stats,
+    /// Options for the focused item (context menu). Play / pause in the player.
+    Menu,
 }
 
 impl From<NavKey> for Command {
@@ -47,11 +47,11 @@ impl From<NavKey> for Command {
             NavKey::Audio => Self::Audio,
             NavKey::NextEpisode => Self::NextEpisode,
             NavKey::Stats => Self::Stats,
+            NavKey::Menu => Self::Menu,
         }
     }
 }
 
-#[allow(dead_code, reason = "gamepad hook: no poller is wired up yet")]
 /// Buttons of a standard (Xbox-layout) gamepad or a TV remote's D-pad.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GamepadButton {
@@ -75,9 +75,9 @@ pub enum GamepadButton {
     Select,
 }
 
-#[allow(dead_code, reason = "gamepad hook: no poller is wired up yet")]
 /// Map a gamepad button to a command. D-pad = arrows, South = Enter,
-/// East = Escape, shoulders = Shift+Tab / Tab, Start = play/pause,
+/// East = Escape, shoulders = Shift+Tab / Tab, Start (Menu) = options menu
+/// (play/pause in the player),
 /// West = subtitles, North = audio, Select = stats.
 pub fn gamepad_command(b: GamepadButton) -> Option<Command> {
     Some(match b {
@@ -89,14 +89,13 @@ pub fn gamepad_command(b: GamepadButton) -> Option<Command> {
         GamepadButton::East => Command::Back,
         GamepadButton::LeftShoulder => Command::Prev,
         GamepadButton::RightShoulder => Command::Next,
-        GamepadButton::Start => Command::PlayPause,
+        GamepadButton::Start => Command::Menu,
         GamepadButton::West => Command::Subtitles,
         GamepadButton::North => Command::Audio,
         GamepadButton::Select => Command::Stats,
     })
 }
 
-#[allow(dead_code, reason = "gamepad hook: no poller is wired up yet")]
 /// Analog stick to D-pad direction, with a dead zone. `x`/`y` are in -1..=1,
 /// y pointing down. Returns the dominant axis only.
 pub fn stick_direction(x: f32, y: f32, dead_zone: f32) -> Option<Command> {
