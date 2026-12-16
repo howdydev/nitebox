@@ -898,6 +898,8 @@ impl App {
             }
             let _ = self.play.send(playback::Request::Stop);
             self.play_gen += 1;
+            // Share the new resume point with paired devices.
+            let _ = self.devices.send(devices::Request::SyncSoon);
         }
         self.session = None;
         self.pending_subs.clear();
