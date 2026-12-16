@@ -1,0 +1,5 @@
+{ "streams": [
+  { "url": "https://media.example/alpha/film-720.mp4", "name": "Alpha\n720p", "title": "Example Film 720p x264 1.1 GB" },
+  { "infoHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "fileIdx": 0, "name": "Alpha\n2160p", "title": "Example.Film.2160p.HDR10.HEVC.DDP5.1",
+    "behaviorHints": { "videoSize": 16106127360, "filename": "Example.Film.2160p.HDR10.HEVC.DDP5.1.mkv" } }
+], "cacheMaxAge": 3600 }

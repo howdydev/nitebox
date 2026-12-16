@@ -184,22 +184,54 @@ pub struct MetaItem {
 }
 
 /// An episode (series) or a part of a channel.
+///
+/// Add-ons use `title` or `name` for the title and `episode` or `number`
+/// for the episode, sometimes both at once; either spelling is accepted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "RawVideo")]
 pub struct Video {
     pub id: String,
-    #[serde(default, alias = "name")]
     pub title: Option<String>,
-    #[serde(default)]
     pub released: Option<String>,
-    #[serde(default)]
     pub season: Option<u32>,
-    #[serde(default, alias = "number")]
     pub episode: Option<u32>,
-    #[serde(default)]
     pub thumbnail: Option<String>,
-    #[serde(default)]
     pub overview: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawVideo {
+    id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    released: Option<String>,
+    #[serde(default)]
+    season: Option<u32>,
+    #[serde(default)]
+    episode: Option<u32>,
+    #[serde(default)]
+    number: Option<u32>,
+    #[serde(default)]
+    thumbnail: Option<String>,
+    #[serde(default)]
+    overview: Option<String>,
+}
+
+impl From<RawVideo> for Video {
+    fn from(r: RawVideo) -> Self {
+        Video {
+            id: r.id,
+            title: r.title.or(r.name),
+            released: r.released,
+            season: r.season,
+            episode: r.episode.or(r.number),
+            thumbnail: r.thumbnail,
+            overview: r.overview,
+        }
+    }
 }
 
 /// `GET {base}/stream/{type}/{id}.json`

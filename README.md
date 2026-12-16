@@ -30,6 +30,23 @@ cargo run -p devtool -- catalog <manifest-url> <type> <catalog-id>
 cargo run -p app-desktop
 ```
 
+The devtool also manages an add-on list (empty until you install something)
+in your local app data folder, or in `--data-dir <dir>`:
+
+```
+cargo run -p devtool -- addon install <manifest-url>
+cargo run -p devtool -- addon list | enable <id> | disable <id> | remove <id> | move <id> <pos>
+cargo run -p devtool -- catalog <type> [<catalog-id>] [--search <text>]
+cargo run -p devtool -- meta <type> <id>
+cargo run -p devtool -- streams <type> <id> [--cached <hash,..>] [--codecs hevc,av1,h264]
+```
+
+Aggregated commands query every enabled add-on that supports the request in
+parallel (5 s timeout each), cache responses on disk according to their
+`cacheMaxAge`, and report per-add-on errors without failing the whole
+request. `streams` prints streams ranked by debrid-cached, resolution, size
+and codec, with badges.
+
 Requires Rust (edition 2024), the MSVC build tools, and libmpv: see
 [third_party/README.md](third_party/README.md).
 

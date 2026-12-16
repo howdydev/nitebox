@@ -10,6 +10,8 @@ pub enum AddonError {
     InvalidUrl(String),
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("invalid response body: {0}")]
+    Decode(#[from] serde_json::Error),
 }
 
 /// A client bound to one add-on, addressed by its manifest URL.
@@ -62,13 +64,21 @@ impl AddonClient {
         self.get(&resource_path("subtitles", type_, id, None)).await
     }
 
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, AddonError> {
-        let url = self
-            .base
-            .join(path)
-            .map_err(|e| AddonError::InvalidUrl(e.to_string()))?;
+    /// Absolute URL of a path relative to the add-on base.
+    pub fn url_for(&self, path: &str) -> Result<Url, AddonError> {
+        self.base.join(path).map_err(|e| AddonError::InvalidUrl(e.to_string()))
+    }
+
+    /// Fetch a path relative to the add-on base and return the raw body.
+    /// The response cache uses this to read `cacheMaxAge` before decoding.
+    pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, AddonError> {
+        let url = self.url_for(path)?;
         tracing::debug!(%url, "add-on request");
-        Ok(self.http.get(url).send().await?.error_for_status()?.json().await?)
+        Ok(self.http.get(url).send().await?.error_for_status()?.bytes().await?.to_vec())
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, AddonError> {
+        Ok(serde_json::from_slice(&self.get_bytes(path).await?)?)
     }
 }
 

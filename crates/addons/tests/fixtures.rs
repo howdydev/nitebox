@@ -37,6 +37,18 @@ fn meta() {
 }
 
 #[test]
+fn video_with_both_spellings() {
+    // Some add-ons send `name` and `title`, `episode` and `number` together.
+    let v: Video = serde_json::from_str(
+        r#"{"id":"x:1:3","name":"N","title":"T","season":1,"number":3,"episode":3,"rating":"0","tvdb_id":1}"#,
+    )
+    .unwrap();
+    assert_eq!((v.title.as_deref(), v.season, v.episode), (Some("T"), Some(1), Some(3)));
+    let round: Video = serde_json::from_value(serde_json::to_value(&v).unwrap()).unwrap();
+    assert_eq!(round, v);
+}
+
+#[test]
 fn streams() {
     let s: StreamResponse = load("streams.json");
     assert!(matches!(&s.streams[0].source, StreamSource::Url { url } if url.ends_with(".mp4")));
