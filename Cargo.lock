@@ -4316,6 +4316,7 @@ dependencies = [
  "if-addrs",
  "mdns-sd",
  "mp-addons",
+ "mp-library",
  "mp-settings",
  "qrcode",
  "rand 0.9.5",

@@ -37,8 +37,16 @@ jobs:
   linux:
     name: Linux (clippy + test)
     runs-on: ubuntu-24.04
+    env:
+      # Full debug info for every test binary filled the runner's disk
+      # ("No space left on device", linker bus errors).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: System libraries
         run: |
           sudo apt-get update -q
