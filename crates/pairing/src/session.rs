@@ -4,9 +4,10 @@
 //! responder -> Welcome  { device }
 //! initiator -> Request  { device, sections, winner, base fingerprints, settings version }
 //! responder -> Agreed   { sections, sections whose bases match }
-//! initiator -> Data     { initiator's data for the agreed sections }
-//! responder:   merges, applies its own changes
-//! responder -> Merged   { merged data }
+//! initiator -> Data     { initiator's data for the agreed sections, its library }
+//! responder:   merges, applies its own changes, joins the library
+//! responder -> Merged   { merged data, its library if it differs }
+//! initiator:   joins the library
 //! initiator:   applies its changes, stores the new base
 //! initiator -> Done
 //! responder:   stores the new base (the caller of [`run_responder`])
@@ -21,6 +22,7 @@
 
 use std::collections::BTreeMap;
 
+use mp_library::{LibraryState, MergeStats};
 use mp_settings::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -63,9 +65,15 @@ pub enum Msg {
     },
     Data {
         data: SyncData,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library: Option<LibraryState>,
     },
     Merged {
         data: SyncData,
+        /// The responder's library after merging; left out when it equals
+        /// what the initiator sent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library: Option<LibraryState>,
     },
     Done,
     Error {
@@ -87,6 +95,8 @@ pub struct SyncReport {
     pub addons_updated: Vec<String>,
     pub order_changed: bool,
     pub credentials_changed: usize,
+    /// Library records changed here.
+    pub library: MergeStats,
 }
 
 impl SyncReport {
@@ -116,6 +126,7 @@ impl SyncReport {
             || !self.addons_updated.is_empty()
             || self.order_changed
             || self.credentials_changed > 0
+            || !self.library.is_empty()
     }
 }
 
@@ -201,9 +212,11 @@ fn unexpected(m: &Msg) -> Error {
 
 /// Initiator: everything after the handshake. `bases(section)` reads the
 /// stored base for this peer. Returns the report and the new bases.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_initiator<S: AsyncRead + AsyncWrite + Unpin>(
     ch: &mut Channel<S>,
     source: &dyn SyncSource,
+    me_id: &str,
     me: DeviceHello,
     wanted: &[Section],
     winner: Side,
@@ -215,6 +228,7 @@ pub(crate) async fn run_initiator<S: AsyncRead + AsyncWrite + Unpin>(
     };
     let fps = wanted
         .iter()
+        .filter(|s| **s != Section::Library)
         .filter_map(|s| bases(*s).map(|b| (*s, base_fingerprint(&b))))
         .collect();
     ch.send(&Msg::Request {
@@ -238,14 +252,24 @@ pub(crate) async fn run_initiator<S: AsyncRead + AsyncWrite + Unpin>(
         .filter(|s| wanted.contains(s))
         .collect();
     let local = source.export(&sections).map_err(Error::Source)?;
+    let library = if sections.contains(&Section::Library) {
+        source.library_state(me_id).map_err(Error::Source)?
+    } else {
+        None
+    };
     ch.send(&Msg::Data {
         data: local.clone(),
+        library,
     })
     .await?;
-    let merged = match expect(ch).await? {
-        Msg::Merged { data } => sanitize(data, &sections),
+    let (merged, their_library) = match expect(ch).await? {
+        Msg::Merged { data, library } => (sanitize(data, &sections), library),
         m => return Err(unexpected(&m)),
     };
+    let mut library_stats = MergeStats::default();
+    if let Some(lib) = their_library.filter(|_| sections.contains(&Section::Library)) {
+        library_stats = source.merge_library(&lib, me_id).map_err(Error::Source)?;
+    }
     let ch_local = changes(&local, &merged);
     source.apply(&ch_local).map_err(Error::Source)?;
     let mut report = SyncReport {
@@ -255,6 +279,7 @@ pub(crate) async fn run_initiator<S: AsyncRead + AsyncWrite + Unpin>(
         ..Default::default()
     };
     report.fill(&ch_local, &local);
+    report.library = library_stats;
     let new_bases = split_bases(&merged, &sections);
     ch.send(&Msg::Done).await?;
     // The responder confirms once it has stored its side.
@@ -272,9 +297,11 @@ pub(crate) struct ResponderPolicy {
 
 /// Responder: everything after the handshake. The caller stores the new
 /// bases and then sends the final [`Msg::Done`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_responder<S: AsyncRead + AsyncWrite + Unpin>(
     ch: &mut Channel<S>,
     source: &dyn SyncSource,
+    me_id: &str,
     me: DeviceHello,
     policy: &ResponderPolicy,
     bases: impl Fn(Section) -> Option<Base>,
@@ -321,8 +348,8 @@ pub(crate) async fn run_responder<S: AsyncRead + AsyncWrite + Unpin>(
         bases_match: bases_match.clone(),
     })
     .await?;
-    let theirs = match expect(ch).await? {
-        Msg::Data { data } => sanitize(data, &sections),
+    let (theirs, their_library) = match expect(ch).await? {
+        Msg::Data { data, library } => (sanitize(data, &sections), library),
         m => return Err(unexpected(&m)),
     };
     let local = source.export(&sections).map_err(Error::Source)?;
@@ -339,8 +366,23 @@ pub(crate) async fn run_responder<S: AsyncRead + AsyncWrite + Unpin>(
             .await;
         return Err(Error::Source(e));
     }
+    // The library is a CRDT: join theirs into ours, send ours back.
+    let mut library_stats = MergeStats::default();
+    let mut library_back = None;
+    if sections.contains(&Section::Library) {
+        if let Some(lib) = &their_library {
+            library_stats = source.merge_library(lib, me_id).map_err(Error::Source)?;
+        }
+        library_back = source
+            .library_state(me_id)
+            .map_err(Error::Source)?
+            .filter(|ours| {
+                their_library.as_ref().map(LibraryState::normalized) != Some(ours.normalized())
+            });
+    }
     ch.send(&Msg::Merged {
         data: merged.clone(),
+        library: library_back,
     })
     .await?;
     match expect(ch).await? {
@@ -354,5 +396,6 @@ pub(crate) async fn run_responder<S: AsyncRead + AsyncWrite + Unpin>(
         ..Default::default()
     };
     report.fill(&ch_local, &local);
+    report.library = library_stats;
     Ok((peer, report, split_bases(&merged, &sections)))
 }
