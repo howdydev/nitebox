@@ -5,14 +5,17 @@
 //! the libmpv render API, so the UI toolkit stays in charge of the window.
 
 use libmpv2::Mpv;
-use libmpv2::render::{OpenGLInitParams, RenderContext, RenderParam, RenderParamApiType};
-use std::ffi::{CStr, CString, c_void};
+use libmpv2_sys as sys;
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ptr;
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlayerError {
     #[error("libmpv: {0}")]
     Mpv(#[from] libmpv2::Error),
+    #[error("libmpv render API error {0}")]
+    Render(c_int),
 }
 
 pub type Result<T> = std::result::Result<T, PlayerError>;
@@ -121,22 +124,26 @@ impl Player {
     /// current GL context; `get_proc_address` is only used during this call.
     /// `on_update` is called from an mpv thread when a new frame is due and
     /// must only schedule a redraw (no mpv calls inside it).
+    ///
+    /// This talks to the libmpv render API directly (not through the
+    /// `libmpv2` wrapper) because rendering must pass
+    /// `MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 0`: by default
+    /// `mpv_render_context_render` sleeps until the frame's display time,
+    /// which kept the UI thread blocked ~40 ms per video frame.
     pub fn create_gl_renderer(
         &self,
         get_proc_address: &dyn Fn(&CStr) -> *const c_void,
         on_update: impl Fn() + Send + 'static,
     ) -> Result<GlRenderer> {
-        // libmpv resolves every GL function during context creation, and the
-        // init params are freed right after it, so a pointer to the borrowed
-        // closure is valid for as long as it is used.
+        // libmpv resolves every GL function during context creation, so a
+        // pointer to the borrowed closure is valid for as long as it is used.
         type Gpa<'a> = &'a dyn Fn(&CStr) -> *const c_void;
         let gpa: Gpa<'_> = get_proc_address;
-        let gpa_ptr = &gpa as *const Gpa<'_> as usize;
 
-        fn resolve(ctx: &usize, name: &str) -> *mut c_void {
-            let gpa = unsafe { &*(*ctx as *const Gpa<'_>) };
-            let name = CString::new(name).unwrap_or_default();
-            gpa(&name) as *mut c_void
+        unsafe extern "C" fn resolve(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
+            // SAFETY: ctx points at `gpa` above, alive during the create call.
+            let gpa = unsafe { &*(ctx as *const Gpa<'_>) };
+            gpa(unsafe { CStr::from_ptr(name) }) as *mut c_void
         }
 
         let get_integerv = {
@@ -144,15 +151,39 @@ impl Player {
             (!p.is_null()).then(|| unsafe { std::mem::transmute::<*const c_void, GlGetIntegerv>(p) })
         };
 
-        let ctx = self.mpv.create_render_context([
-            RenderParam::ApiType(RenderParamApiType::OpenGl),
-            RenderParam::InitParams(OpenGLInitParams { get_proc_address: resolve, ctx: gpa_ptr }),
-        ])?;
-        // SAFETY: `ctx` borrows `*self.mpv`, which lives in an Arc that the
-        // GlRenderer keeps alive; field order drops the render context first.
-        let mut ctx: RenderContext<'static> = unsafe { std::mem::transmute(ctx) };
-        ctx.set_update_callback(on_update);
-        Ok(GlRenderer { ctx, get_integerv, _mpv: self.mpv.clone() })
+        let mut init = sys::mpv_opengl_init_params {
+            get_proc_address: Some(resolve),
+            get_proc_address_ctx: &gpa as *const Gpa<'_> as *mut c_void,
+        };
+        let mut params = [
+            sys::mpv_render_param {
+                type_: sys::mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE,
+                data: sys::MPV_RENDER_API_TYPE_OPENGL.as_ptr() as *mut c_void,
+            },
+            sys::mpv_render_param {
+                type_: sys::mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+                data: &mut init as *mut _ as *mut c_void,
+            },
+            sys::mpv_render_param { type_: 0, data: ptr::null_mut() },
+        ];
+        let mut ctx: *mut sys::mpv_render_context = ptr::null_mut();
+        // SAFETY: valid mpv handle (kept alive by the Arc stored below),
+        // params terminated by type 0.
+        let err = unsafe { sys::mpv_render_context_create(&mut ctx, self.mpv.ctx.as_ptr(), params.as_mut_ptr()) };
+        if err < 0 || ctx.is_null() {
+            return Err(PlayerError::Render(err));
+        }
+
+        let callback: Box<Box<dyn Fn() + Send>> = Box::new(Box::new(on_update));
+        let callback = Box::into_raw(callback);
+        unsafe extern "C" fn trampoline(data: *mut c_void) {
+            // SAFETY: data is the boxed callback owned by the GlRenderer.
+            let f = unsafe { &*(data as *const Box<dyn Fn() + Send>) };
+            f();
+        }
+        unsafe { sys::mpv_render_context_set_update_callback(ctx, Some(trampoline), callback as *mut c_void) };
+
+        Ok(GlRenderer { ctx, callback, get_integerv, _mpv: self.mpv.clone() })
     }
 }
 
@@ -161,27 +192,62 @@ const GL_FRAMEBUFFER_BINDING: u32 = 0x8CA6;
 
 /// Draws video into an OpenGL framebuffer. Not `Send`: keep it on the GL thread.
 pub struct GlRenderer {
-    ctx: RenderContext<'static>,
+    ctx: *mut sys::mpv_render_context,
+    callback: *mut Box<dyn Fn() + Send>,
     get_integerv: Option<GlGetIntegerv>,
+    /// Keeps the mpv core alive until the render context is freed.
     _mpv: Arc<Mpv>,
 }
 
 impl GlRenderer {
     /// Render the current frame into the currently bound framebuffer,
-    /// covering `width` x `height` physical pixels.
+    /// covering `width` x `height` physical pixels. Never waits for the
+    /// frame's display time.
     pub fn render(&self, width: u32, height: u32) -> Result<()> {
         let mut fbo = 0i32;
         if let Some(f) = self.get_integerv {
             unsafe { f(GL_FRAMEBUFFER_BINDING, &mut fbo) };
         }
         // Clear pending update flags so mpv keeps calling the update callback.
-        let _ = self.ctx.update();
-        self.ctx.render::<usize>(fbo, width as i32, height as i32, true)?;
+        unsafe { sys::mpv_render_context_update(self.ctx) };
+        let mut fbo = sys::mpv_opengl_fbo { fbo, w: width as c_int, h: height as c_int, internal_format: 0 };
+        let mut flip: c_int = 1;
+        let mut block: c_int = 0;
+        let mut params = [
+            sys::mpv_render_param {
+                type_: sys::mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_FBO,
+                data: &mut fbo as *mut _ as *mut c_void,
+            },
+            sys::mpv_render_param {
+                type_: sys::mpv_render_param_type_MPV_RENDER_PARAM_FLIP_Y,
+                data: &mut flip as *mut _ as *mut c_void,
+            },
+            sys::mpv_render_param {
+                type_: sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                data: &mut block as *mut _ as *mut c_void,
+            },
+            sys::mpv_render_param { type_: 0, data: ptr::null_mut() },
+        ];
+        let err = unsafe { sys::mpv_render_context_render(self.ctx, params.as_mut_ptr()) };
+        if err < 0 {
+            return Err(PlayerError::Render(err));
+        }
         Ok(())
     }
 
     /// Tell mpv a frame was presented (improves frame timing).
     pub fn report_swap(&self) {
-        self.ctx.report_swap();
+        unsafe { sys::mpv_render_context_report_swap(self.ctx) };
+    }
+}
+
+impl Drop for GlRenderer {
+    fn drop(&mut self) {
+        // SAFETY: freeing the context first stops all update callbacks, so
+        // the callback box can be released afterwards.
+        unsafe {
+            sys::mpv_render_context_free(self.ctx);
+            drop(Box::from_raw(self.callback));
+        }
     }
 }

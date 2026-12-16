@@ -29,3 +29,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 slint = "1.19"
 slint-build = "1.19"
 url = "2.5"
+
+# Debug builds: optimise dependencies (Slint's renderer, image decoding,
+# HTTP) but not our own crates, so `cargo run` stays smooth while our code
+# still compiles fast and debugs well.
+[profile.dev.package."*"]
+opt-level = 2

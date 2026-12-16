@@ -10,3 +10,4 @@ publish.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 libmpv2 = "7.0.1"
+libmpv2-sys = "4.0.1"
