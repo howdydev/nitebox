@@ -1,0 +1,138 @@
+import { Palette, Type, Space, Radius, Sizes, Motion, Elevation, Theme } from "../theme/tokens.slint";
+import { MenuView, FocusState, FocusScopeId, HomeBridge } from "../theme/types.slint";
+import { Icon } from "icons.slint";
+
+// One entry: icon and label. Focused: light fill (same language as buttons).
+component MenuRow {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> focused;
+    callback clicked();
+    callback hovered();
+    height: max(40px, 60px * Theme.s);
+
+    Rectangle {
+        border-radius: Radius.sm;
+        background: root.focused ? Palette.text : (touch.has-hover ? #ffffff14 : transparent);
+        animate background { duration: Motion.instant; }
+        HorizontalLayout {
+            padding-left: Space.md;
+            padding-right: Space.lg;
+            spacing: Space.md;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    name: root.icon;
+                    size: Sizes.icon-sm;
+                    color: root.focused ? Palette.on-light : Palette.text-dim;
+                }
+            }
+            Text {
+                text: root.label;
+                font-family: Type.family-text;
+                font-size: Type.label;
+                font-weight: Type.medium;
+                color: root.focused ? Palette.on-light : Palette.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
+            }
+        }
+    }
+}
+
+// Context menu layer: a click-catching scrim and the menu card. Always
+// instantiated so it can fade both ways; invisible (and input-transparent)
+// when closed.
+export component ContextMenu {
+    in property <MenuView> view;
+    property <float> shown: root.view.open ? 1 : 0;
+    property <length> menu-w: max(300px, 440px * Theme.s);
+    property <length> pad: Space.md;
+
+    visible: self.shown > 0.001;
+
+    // Dim the page a little; a click or right-click anywhere closes.
+    TouchArea {
+        clicked => { HomeBridge.dismiss-menu(); }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { HomeBridge.dismiss-menu(); }
+        }
+        scroll-event(e) => { accept }
+        Rectangle {
+            background: root.view.at-pointer ? #00000033 : #000000a0;
+            opacity: root.shown;
+        }
+    }
+
+    card := Rectangle {
+        property <length> h: col.preferred-height;
+        width: root.menu-w;
+        height: self.h;
+        x: root.view.at-pointer
+            ? clamp(FocusState.menu-x, root.pad, root.width - self.width - root.pad)
+            : (root.width - self.width) / 2;
+        y: root.view.at-pointer
+            ? (FocusState.menu-y + self.h + root.pad > root.height
+                ? max(root.pad, FocusState.menu-y - self.h)
+                : FocusState.menu-y)
+            : (root.height - self.h) / 2;
+        border-radius: Radius.md;
+        background: Palette.glass-strong;
+        border-width: 1px;
+        border-color: Palette.outline;
+        drop-shadow-blur: Elevation.e3-blur;
+        drop-shadow-offset-y: Elevation.e3-y;
+        drop-shadow-color: Elevation.e3-color;
+        opacity: root.shown;
+        transform-scale: root.view.open ? 1 : 0.94;
+        animate opacity { duration: Motion.fast; easing: Motion.standard; }
+        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+
+        // Swallow clicks on the card's padding.
+        TouchArea { }
+
+        col := VerticalLayout {
+            padding: Space.xs;
+            spacing: Space.xxs;
+            VerticalLayout {
+                padding-left: Space.md;
+                padding-right: Space.md;
+                padding-top: Space.sm;
+                padding-bottom: Space.sm;
+                spacing: Space.xxs;
+                Text {
+                    text: root.view.title;
+                    font-family: Type.family-display;
+                    font-size: Type.body;
+                    font-weight: Type.bold;
+                    color: Palette.text;
+                    overflow: elide;
+                }
+                if root.view.subtitle != "": Text {
+                    text: root.view.subtitle;
+                    font-size: Type.caption;
+                    color: Palette.text-mute;
+                    overflow: elide;
+                }
+            }
+            Rectangle {
+                height: 1px;
+                background: Palette.outline;
+            }
+            for item[i] in root.view.items: MenuRow {
+                label: item.label;
+                icon: item.icon;
+                focused: FocusState.is(FocusScopeId.menu, i, 0);
+                hovered => { FocusState.hover(FocusScopeId.menu, i, 0); }
+                clicked => { FocusState.activate(FocusScopeId.menu, i, 0); }
+            }
+        }
+    }
+}

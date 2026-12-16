@@ -14,6 +14,7 @@ export enum NavKey {
     audio,                 // A
     next-episode,          // N
     stats,                 // I
+    menu,                  // Menu key, Shift+F10: options for the focused item
 }
 
 export struct CardData {
@@ -85,8 +86,57 @@ export struct PlayerView {
     preview-art: image,
 }
 
+export struct MenuItemData {
+    label: string,
+    icon: string,
+}
+
+// The context menu. `at-pointer`: drawn at FocusState.menu-x/y (mouse);
+// otherwise centred (keyboard / gamepad).
+export struct MenuView {
+    open: bool,
+    at-pointer: bool,
+    title: string,
+    subtitle: string,
+    items: [MenuItemData],
+}
+
+export struct StreamData {
+    addon: string,
+    name: string,
+    detail: string,
+    badges: [string],
+}
+
+// Everything the detail page shows.
+export struct DetailView {
+    open: bool,
+    eyebrow: string,
+    title: string,
+    meta: string,
+    rating: string,
+    description: string,
+    backdrop: image,
+    play-label: string,
+    in-list: bool,
+    watched: bool,
+    is-series: bool,
+    seasons: [string],
+    season: int,
+    episodes: [CardData],
+    // Index in `episodes` of the selected episode, -1 if it is in another season.
+    selected-episode: int,
+    episode-heading: string,   // "S2 · E5 · Cold Light"
+    episode-overview: string,
+    episodes-loading: bool,
+    streams-heading: string,
+    streams: [StreamData],
+    streams-state: int,        // 0 ready, 1 loading, 2 empty or failed
+    streams-message: string,
+}
+
 // Focus scopes: one shared focus model, three scopes.
-export enum FocusScopeId { home, player, panel }
+export enum FocusScopeId { home, player, panel, detail, menu }
 
 // The single focus state, owned by Rust (src/focus.rs). Components read it to
 // draw focus and report hover / click back through the callbacks.
@@ -96,6 +146,11 @@ export global FocusState {
     in property <int> col: 0;
     // False when nothing is focused (player overlay in passive mode).
     in property <bool> active: true;
+    // The page's own focus, kept while a context menu is open over it, so
+    // the page doesn't scroll away or lose its highlight under the menu.
+    in property <FocusScopeId> base-scope: FocusScopeId.home;
+    in property <int> base-lane: 0;
+    in property <int> base-col: 0;
 
     public pure function is(scope: FocusScopeId, lane: int, col: int) -> bool {
         return self.active && self.scope == scope && self.lane == lane && self.col == col;
@@ -122,6 +177,11 @@ export global FocusState {
     callback hover(FocusScopeId, int, int);
     // The element was clicked: focus and activate it.
     callback activate(FocusScopeId, int, int);
+    // Right-click: focus the element and open its context menu at
+    // (menu-x, menu-y), which the element sets first.
+    callback context(FocusScopeId, int, int);
+    in-out property <length> menu-x;
+    in-out property <length> menu-y;
 }
 
 // Player commands that are not focus moves.
@@ -142,4 +202,6 @@ export global HomeBridge {
     callback field-key(NavKey) -> bool;
     // Install the add-on in the URL field (Enter in the field).
     callback install();
+    // Click outside the context menu.
+    callback dismiss-menu();
 }

@@ -103,6 +103,21 @@ impl FocusModel {
         }
     }
 
+    /// Set the column a lane restores when focus enters it, without moving
+    /// focus. Ignored for columns past the lane's end.
+    pub fn remember(&mut self, lane: usize, col: usize) {
+        if col < self.len(lane) {
+            self.memory[lane] = col;
+        }
+    }
+
+    /// Forget a lane's column: entering it starts at its first item.
+    pub fn reset_memory(&mut self, lane: usize) {
+        if let Some(m) = self.memory.get_mut(lane) {
+            *m = 0;
+        }
+    }
+
     /// Focus `(lane, col)` directly. Returns whether focus changed.
     /// Out-of-range targets are ignored.
     pub fn focus_at(&mut self, lane: usize, col: usize) -> bool {

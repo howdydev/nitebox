@@ -1,0 +1,45 @@
+import { Palette, Type, Space, Radius, Motion } from "../theme/tokens.slint";
+
+// Full-bleed backdrop with two layers that crossfade when `show-b` flips.
+export component Backdrop {
+    in property <image> a;
+    in property <image> b;
+    in property <bool> show-b;
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.a;
+        image-fit: cover;
+        opacity: root.show-b ? 0 : 1;
+        animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
+    }
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.b;
+        image-fit: cover;
+        opacity: root.show-b ? 1 : 0;
+        animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
+    }
+    // Scrims: left for the hero text, bottom for the rows, top for the bar.
+    Rectangle { background: @linear-gradient(90deg, #0e1015f5 0%, #0e1015c8 32%, #0e101540 62%, #0e101500 85%); }
+    Rectangle { background: @linear-gradient(180deg, #0e101500 0%, #0e101500 34%, #0e1015d9 60%, #0e1015 78%); }
+    Rectangle { background: @linear-gradient(180deg, #0a0b0ea6 0%, #0a0b0e00 16%); }
+}
+
+// Small outlined tag, e.g. an age rating.
+export component Tag inherits Rectangle {
+    in property <string> text;
+    width: t.preferred-width + Space.sm * 2;
+    height: t.preferred-height + Space.xxs;
+    border-radius: Radius.xs;
+    border-width: 1px;
+    border-color: Palette.outline-strong;
+    t := Text {
+        text: root.text;
+        font-size: Type.caption;
+        font-weight: Type.semibold;
+        color: Palette.text-dim;
+    }
+}
+

@@ -4,18 +4,42 @@
 //! no network I/O or image decoding ever happens on the UI thread.
 
 use crate::catalog::{self, Catalog};
+use crate::detail::StreamRow;
 use futures_util::StreamExt;
 use mp_core::addons::{
-    AddonManager, Aggregator, CachePolicy, CatalogPage, OnDuplicate, ResponseCache,
+    AddonManager, Aggregator, CachePolicy, CatalogPage, MetaItem, OnDuplicate, RankingConfig,
+    ResponseCache, StreamSource,
 };
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-/// Poster pixel size (2:3); cards are at most ~260 px wide at 1080p.
+/// Poster pixel size (2:3) at 1080p; cards are at most ~260 px wide there.
 pub const POSTER_SIZE: (u32, u32) = (300, 450);
 /// Backdrops are shown full-bleed under heavy scrims; 1280 px is plenty.
 pub const BACKDROP_SIZE: (u32, u32) = (1280, 720);
+/// Physical pixels per "TV pixel" of the layout (1.0 for a 1080p window at
+/// 100 % scaling, 2.0 for 4K at 200 %), as f32 bits. The UI keeps it current
+/// so artwork is decoded sharp on high-DPI screens instead of upscaled.
+static ART_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+pub fn set_art_scale(k: f32) {
+    ART_SCALE.store(
+        k.clamp(0.5, 4.0).to_bits(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// `base` scaled for the current screen, never below `base` (small windows
+/// still get full-quality art) and capped at 2x.
+pub fn scaled(base: (u32, u32)) -> (u32, u32) {
+    let k = f32::from_bits(ART_SCALE.load(std::sync::atomic::Ordering::Relaxed)).clamp(1.0, 2.0);
+    (
+        (base.0 as f32 * k).round() as u32,
+        (base.1 as f32 * k).round() as u32,
+    )
+}
+
 /// Posters downloaded at once.
 const POSTER_CONCURRENCY: usize = 8;
 
@@ -26,6 +50,25 @@ pub enum Request {
     Install(String),
     /// Fetch a backdrop for an item.
     Backdrop { item: u32, url: String },
+    /// Full meta (description, episodes) for the detail page.
+    Meta {
+        item: u32,
+        type_: String,
+        id: String,
+    },
+    /// Ranked streams for a movie (`key` None) or an episode (`key` = video id).
+    Streams {
+        item: u32,
+        key: Option<String>,
+        type_: String,
+        id: String,
+    },
+    /// An episode thumbnail for the detail page.
+    Thumb {
+        item: u32,
+        index: usize,
+        url: String,
+    },
 }
 
 pub enum Event {
@@ -47,7 +90,24 @@ pub enum Event {
         item: u32,
         image: SharedPixelBuffer<Rgba8Pixel>,
     },
+    Meta {
+        item: u32,
+        result: Result<Box<MetaItem>, String>,
+    },
+    Streams {
+        item: u32,
+        key: Option<String>,
+        result: Result<Vec<StreamRow>, String>,
+    },
+    Thumb {
+        item: u32,
+        index: usize,
+        image: SharedPixelBuffer<Rgba8Pixel>,
+    },
 }
+
+/// Episode thumbnails (16:9), drawn at most ~400 px wide at 1080p.
+pub const THUMB_SIZE: (u32, u32) = (480, 270);
 
 /// Where the add-on list and caches live. `MP_DATA_DIR` overrides it (used
 /// for testing so a developer's real profile is left alone).
@@ -146,15 +206,88 @@ impl Worker {
                     }
                 }
             }
+            Request::Meta { item, type_, id } => {
+                let w = self.clone();
+                rt.spawn(async move {
+                    let result = w.meta(&type_, &id).await.map(Box::new);
+                    send(Event::Meta { item, result });
+                });
+            }
+            Request::Streams {
+                item,
+                key,
+                type_,
+                id,
+            } => {
+                let w = self.clone();
+                rt.spawn(async move {
+                    let result = w.streams(&type_, &id).await;
+                    send(Event::Streams { item, key, result });
+                });
+            }
+            Request::Thumb { item, index, url } => {
+                let http = self.http.clone();
+                rt.spawn(async move {
+                    if let Some(image) = fetch_image(&http, &url, scaled(THUMB_SIZE)).await {
+                        send(Event::Thumb { item, index, image });
+                    }
+                });
+            }
             Request::Backdrop { item, url } => {
                 let http = self.http.clone();
                 rt.spawn(async move {
-                    if let Some(image) = fetch_image(&http, &url, BACKDROP_SIZE).await {
+                    if let Some(image) = fetch_image(&http, &url, scaled(BACKDROP_SIZE)).await {
                         send(Event::Backdrop { item, image });
                     }
                 });
             }
         }
+    }
+
+    fn enabled_addons(&self) -> Result<Vec<mp_core::addons::InstalledAddon>, String> {
+        let mgr = AddonManager::open(&self.dir, self.http.clone()).map_err(|e| e.to_string())?;
+        Ok(mgr.addons().iter().filter(|a| a.enabled).cloned().collect())
+    }
+
+    /// The richest meta any add-on has for this item (most episodes, then
+    /// add-on order).
+    async fn meta(&self, type_: &str, id: &str) -> Result<MetaItem, String> {
+        let addons = self.enabled_addons()?;
+        let agg = self.agg.meta(&addons, type_, id).await;
+        let best = agg
+            .results
+            .into_iter()
+            .map(|t| t.value)
+            .enumerate()
+            .max_by_key(|(i, m)| (m.videos.len(), usize::MAX - i));
+        match best {
+            Some((_, m)) => Ok(m),
+            None => Err(agg.errors.first().map_or_else(
+                || "no add-on describes this title".to_owned(),
+                ToString::to_string,
+            )),
+        }
+    }
+
+    async fn streams(&self, type_: &str, id: &str) -> Result<Vec<StreamRow>, String> {
+        let addons = self.enabled_addons()?;
+        let agg = self.agg.streams(&addons, type_, id).await;
+        let flat = agg.flatten_streams();
+        if flat.is_empty()
+            && let Some(e) = agg.errors.first()
+        {
+            return Err(e.to_string());
+        }
+        let ranked = mp_core::addons::rank_by(
+            flat,
+            |s| &s.stream,
+            &Default::default(),
+            &RankingConfig::default(),
+        );
+        Ok(ranked
+            .into_iter()
+            .map(|r| stream_row(r.item, r.attrs.badges()))
+            .collect())
     }
 
     async fn load_home(
@@ -255,7 +388,7 @@ impl Worker {
             futures_util::stream::iter(jobs)
                 .map(|(item, url)| {
                     let http = http.clone();
-                    async move { (item, fetch_image(&http, &url, POSTER_SIZE).await) }
+                    async move { (item, fetch_image(&http, &url, scaled(POSTER_SIZE)).await) }
                 })
                 .buffered(POSTER_CONCURRENCY)
                 .for_each(|(item, image)| {
@@ -304,4 +437,41 @@ async fn fetch_image(
     .await
     .ok()
     .flatten()
+}
+
+/// A ranked add-on stream as a detail-page row.
+fn stream_row(s: mp_core::addons::AddonStream, badges: Vec<String>) -> StreamRow {
+    let one_line = |t: &str| {
+        t.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    let name = s
+        .stream
+        .name
+        .as_deref()
+        .map(one_line)
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| s.addon_name.clone());
+    let detail = s
+        .stream
+        .title
+        .as_deref()
+        .or(s.stream.description.as_deref())
+        .or(s.stream.behavior_hints.filename.as_deref())
+        .map(one_line)
+        .unwrap_or_default();
+    let url = match &s.stream.source {
+        StreamSource::Url { url } => Some(url.clone()),
+        _ => None,
+    };
+    StreamRow {
+        addon: s.addon_name,
+        name,
+        detail,
+        badges,
+        url,
+    }
 }
