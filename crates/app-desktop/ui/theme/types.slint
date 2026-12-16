@@ -148,6 +148,15 @@ export global FocusState {
     in property <bool> active: true;
     // The page's own focus, kept while a context menu is open over it, so
     // the page doesn't scroll away or lose its highlight under the menu.
+    // Bumped by Rust whenever a key, gamepad or remote command is handled.
+    // Pages scroll the focused element into view only on this, never on
+    // pointer hover (hover highlights but leaves the page where it is).
+    in property <int> key-seq: 0;
+    // The last input was the mouse: hover styling instead of the TV focus
+    // treatment where the two differ (e.g. nav tabs).
+    in property <bool> pointer-mode: false;
+    // Focus lane the pointer is over (rows show their arrows), -1 for none.
+    in-out property <int> hover-lane: -1;
     in property <FocusScopeId> base-scope: FocusScopeId.home;
     in property <int> base-lane: 0;
     in property <int> base-col: 0;
@@ -196,7 +205,6 @@ export global PlayerBridge {
 
 // Home commands.
 export global HomeBridge {
-    callback wheel(float);               // pixels, positive = down
     // A navigation key pressed while the URL field has keyboard focus
     // (arrows other than Left/Right, Tab, Esc). Returns whether it was used.
     callback field-key(NavKey) -> bool;

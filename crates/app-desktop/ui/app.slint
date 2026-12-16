@@ -29,6 +29,7 @@ export component AppWindow inherits Window {
     in property <[string]> tabs;
     in property <int> active-tab;
     in property <int> home-state;
+    in property <string> page-message;
     in property <bool> install-busy;
     in property <string> install-message;
     in property <bool> install-error;
@@ -84,6 +85,7 @@ export component AppWindow inherits Window {
             tabs: root.tabs;
             active-tab: root.active-tab;
             state: root.home-state;
+            page-message: root.page-message;
             install-busy: root.install-busy;
             install-message: root.install-message;
             install-error: root.install-error;

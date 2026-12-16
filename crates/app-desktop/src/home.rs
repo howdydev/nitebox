@@ -1,7 +1,7 @@
 //! Home screen state: catalog, artwork, focus and hero / backdrop updates.
 
 use crate::art::{self, Framing};
-use crate::catalog::{Catalog, Entry, Item, Kind, RowStyle};
+use crate::catalog::{Catalog, Entry, Item, Kind, Row, RowStyle};
 use crate::focus::{Focus, FocusModel, Move};
 use crate::input::Command;
 use crate::sources::Request;
@@ -161,7 +161,11 @@ pub enum HomeAction {
 }
 
 pub struct Home {
+    /// What the page shows: every item, and the rows of the active tab.
     pub catalog: Catalog,
+    /// Rows from the add-ons (or the mock), for the Home tab and to derive
+    /// the other tabs from.
+    full_rows: Vec<Row>,
     pub art: ArtSet,
     pub focus: FocusModel,
     pub mode: Mode,
@@ -189,6 +193,7 @@ impl Home {
                 items: Vec::new(),
                 rows: Vec::new(),
             },
+            full_rows: Vec::new(),
             art,
             focus: FocusModel::new(vec![NAV_LEN]),
             mode: Mode::Ready,
@@ -205,7 +210,12 @@ impl Home {
             requests: None,
             requested_backdrops: HashSet::new(),
         };
+        h.full_rows = catalog.rows.clone();
         h.reset(catalog, Mode::Ready);
+        if !h.catalog.items.is_empty() {
+            // Mock catalog: a few titles start on the list.
+            h.in_list = HashSet::from([6, 22]);
+        }
         h
     }
 
@@ -269,17 +279,178 @@ impl Home {
         self.row_cards.clear();
         self.requested_backdrops.clear();
         self.backdrop_item = u32::MAX;
-        if self.requests.is_none() {
-            // Mock catalog: a few titles start on the list.
-            self.in_list = HashSet::from([6, 22]);
+    }
+
+    /// Rows for a nav tab: Home shows the add-on rows; Movies and Series
+    /// show that type's catalogs plus genre rows built from them; Library
+    /// shows continue watching, My List and watched titles.
+    fn tab_rows(&self, tab: usize) -> Vec<Row> {
+        let is_series = |id: u32| {
+            matches!(
+                self.catalog.item(id).map(|i| i.kind),
+                Some(Kind::Series { .. })
+            )
+        };
+        match tab {
+            1 | 2 => {
+                let want_series = tab == 2;
+                // This type's titles from each add-on row (mixed rows are
+                // filtered down to it).
+                let mut rows: Vec<Row> = self
+                    .full_rows
+                    .iter()
+                    .filter(|r| r.style == RowStyle::Poster)
+                    .map(|r| Row {
+                        title: r.title.clone(),
+                        style: r.style,
+                        entries: r
+                            .entries
+                            .iter()
+                            .filter(|e| is_series(e.item) == want_series)
+                            .cloned()
+                            .collect(),
+                    })
+                    .filter(|r| r.entries.len() >= 3)
+                    .collect();
+                // Genre rows from every title of this type on the page.
+                let mut seen = HashSet::new();
+                let mut by_genre: Vec<(String, Vec<u32>)> = Vec::new();
+                for row in &self.full_rows {
+                    for e in &row.entries {
+                        if is_series(e.item) != want_series || !seen.insert(e.item) {
+                            continue;
+                        }
+                        let Some(item) = self.catalog.item(e.item) else {
+                            continue;
+                        };
+                        for g in &item.genres {
+                            match by_genre.iter_mut().find(|(name, _)| name == g) {
+                                Some((_, ids)) => ids.push(e.item),
+                                None => by_genre.push((g.clone(), vec![e.item])),
+                            }
+                        }
+                    }
+                }
+                by_genre.retain(|(_, ids)| ids.len() >= 3);
+                by_genre.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+                rows.extend(by_genre.into_iter().take(8).map(|(genre, ids)| {
+                    Row {
+                        title: genre,
+                        style: RowStyle::Poster,
+                        entries: ids
+                            .into_iter()
+                            .map(|item| Entry {
+                                item,
+                                progress: None,
+                                episode: None,
+                            })
+                            .collect(),
+                    }
+                }));
+                rows
+            }
+            3 => {
+                let mut rows = Vec::new();
+                let resume: Vec<Entry> = self
+                    .full_rows
+                    .iter()
+                    .flat_map(|r| r.entries.iter())
+                    .filter(|e| e.progress.is_some())
+                    .cloned()
+                    .collect();
+                if !resume.is_empty() {
+                    rows.push(Row {
+                        title: "Continue watching".into(),
+                        style: RowStyle::Landscape,
+                        entries: resume,
+                    });
+                }
+                let ordered = |set: &HashSet<u32>| {
+                    let mut ids: Vec<u32> = set
+                        .iter()
+                        .copied()
+                        .filter(|id| self.catalog.item(*id).is_some())
+                        .collect();
+                    ids.sort_unstable();
+                    ids.into_iter()
+                        .map(|item| Entry {
+                            item,
+                            progress: None,
+                            episode: None,
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let list = ordered(&self.in_list);
+                if !list.is_empty() {
+                    rows.push(Row {
+                        title: "My List".into(),
+                        style: RowStyle::Poster,
+                        entries: list,
+                    });
+                }
+                let watched = ordered(&self.watched);
+                if !watched.is_empty() {
+                    rows.push(Row {
+                        title: "Watched".into(),
+                        style: RowStyle::Poster,
+                        entries: watched,
+                    });
+                }
+                rows
+            }
+            _ => self.full_rows.clone(),
         }
+    }
+
+    /// Switch nav tab (or refresh the current one). Focus stays on the tab
+    /// when `from_nav`, otherwise it is kept where it was, clamped.
+    pub fn show_tab(&mut self, ui: &AppWindow, tab: usize, from_nav: bool) {
+        if self.mode != Mode::Ready {
+            return;
+        }
+        let before = self.focus.focus();
+        self.active_tab = tab;
+        ui.set_active_tab(tab as i32);
+        let rows = self.tab_rows(tab);
+        let catalog = Catalog {
+            items: std::mem::take(&mut self.catalog.items),
+            rows,
+        };
+        let empty = catalog.rows.is_empty();
+        self.reset(catalog, Mode::Ready);
+        match (from_nav, before) {
+            (false, Some(f)) if self.focus.len(f.lane) > 0 => {
+                self.focus
+                    .focus_at(f.lane, f.col.min(self.focus.len(f.lane) - 1));
+            }
+            _ => {
+                self.focus.focus_at(NAV_LANE, tab);
+            }
+        }
+        ui.set_rows(self.row_models());
+        ui.set_home_state(if empty { 3 } else { 0 });
+        ui.set_page_message(
+            if empty && tab == 3 {
+                "Your library is empty. Add titles to My List from a poster's menu or a title's page, and what you start watching will show up here."
+            } else if empty {
+                "Nothing here yet. Your add-ons don't list any titles of this type."
+            } else {
+                ""
+            }
+            .into(),
+        );
+        self.sync(ui);
     }
 
     /// Show real rows from the add-ons. Artwork arrives later.
     pub fn set_catalog(&mut self, ui: &AppWindow, catalog: Catalog) {
         self.art = ArtSet::empty();
+        self.full_rows = catalog.rows.clone();
         self.reset(catalog, Mode::Ready);
         self.install(ui);
+        if self.active_tab != 0 {
+            self.show_tab(ui, self.active_tab, true);
+        }
     }
 
     pub fn set_mode(&mut self, ui: &AppWindow, mode: Mode) {
@@ -322,12 +493,36 @@ impl Home {
         if !self.in_list.remove(&id) {
             self.in_list.insert(id);
         }
+        if self.active_tab == 3 {
+            self.show_tab(ui, 3, false);
+        }
         self.sync_hero(ui);
     }
 
-    pub fn toggle_watched(&mut self, id: u32) {
+    /// Drop a title from Continue watching. `reset` also forgets its
+    /// progress. (In memory until the library store is wired in.)
+    pub fn remove_from_continue(&mut self, ui: &AppWindow, id: u32, reset: bool) {
+        for row in &mut self.full_rows {
+            if reset {
+                for e in row.entries.iter_mut().filter(|e| e.item == id) {
+                    e.progress = None;
+                }
+            }
+            if row.style == RowStyle::Landscape {
+                row.entries.retain(|e| e.item != id);
+            }
+        }
+        self.full_rows.retain(|r| !r.entries.is_empty());
+        let tab = self.active_tab;
+        self.show_tab(ui, tab, false);
+    }
+
+    pub fn toggle_watched(&mut self, ui: &AppWindow, id: u32) {
         if !self.watched.remove(&id) {
             self.watched.insert(id);
+        }
+        if self.active_tab == 3 {
+            self.show_tab(ui, 3, false);
         }
     }
 
@@ -513,9 +708,16 @@ impl Home {
         }
     }
 
+    /// Pointer over an element: it takes focus (so keys continue from it),
+    /// but the hero and the scroll position stay as they are.
     pub fn hover(&mut self, ui: &AppWindow, lane: usize, col: usize) {
         if self.focus.focus_at(lane, col) {
-            self.sync(ui);
+            crate::set_focus(
+                ui,
+                crate::FocusScopeId::Home,
+                self.focus.focus().unwrap_or_default(),
+                true,
+            );
         }
     }
 
@@ -531,8 +733,7 @@ impl Home {
         };
         match f.lane {
             NAV_LANE if f.col < TABS.len() => {
-                self.active_tab = f.col;
-                ui.set_active_tab(f.col as i32);
+                self.show_tab(ui, f.col, true);
                 HomeAction::None
             }
             NAV_LANE => {
@@ -759,94 +960,5 @@ mod tests {
         let order = h.backdrop_order();
         assert_eq!(order[0], h.hero_item);
         assert_eq!(order.len(), h.catalog.items.len());
-    }
-}
-
-/// Turns wheel and trackpad deltas into row steps.
-///
-/// A mouse wheel notch is about 60 px, a trackpad sends many small deltas.
-/// Deltas accumulate until they reach [`WHEEL_STEP`]; each event moves at
-/// most one row and steps are at least [`WHEEL_MIN_GAP`] apart, so a fast
-/// trackpad fling glides row by row instead of jumping to the bottom.
-#[derive(Debug, Default)]
-pub struct WheelSteps {
-    acc: f32,
-    last_event: Option<std::time::Instant>,
-    last_step: Option<std::time::Instant>,
-}
-
-pub const WHEEL_STEP: f32 = 48.0;
-pub const WHEEL_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(90);
-const WHEEL_IDLE_RESET: std::time::Duration = std::time::Duration::from_millis(350);
-
-impl WheelSteps {
-    /// Feed a vertical delta (pixels, positive = down). Returns -1, 0 or 1.
-    pub fn push(&mut self, delta: f32, now: std::time::Instant) -> i32 {
-        let idle = self
-            .last_event
-            .is_none_or(|t| now.duration_since(t) > WHEEL_IDLE_RESET);
-        if idle || (self.acc != 0.0 && self.acc.signum() != delta.signum()) {
-            self.acc = 0.0;
-        }
-        self.last_event = Some(now);
-        self.acc += delta;
-        if self.acc.abs() < WHEEL_STEP {
-            return 0;
-        }
-        if self
-            .last_step
-            .is_some_and(|t| now.duration_since(t) < WHEEL_MIN_GAP)
-        {
-            // Too soon: keep at most one pending step.
-            self.acc = self.acc.clamp(-WHEEL_STEP, WHEEL_STEP);
-            return 0;
-        }
-        self.last_step = Some(now);
-        let dir = self.acc.signum() as i32;
-        self.acc = 0.0;
-        dir
-    }
-}
-
-#[cfg(test)]
-mod wheel_tests {
-    use super::*;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn one_notch_is_one_row() {
-        let mut w = WheelSteps::default();
-        let t = Instant::now();
-        assert_eq!(w.push(60.0, t), 1);
-        assert_eq!(w.push(-60.0, t + Duration::from_millis(500)), -1);
-    }
-
-    #[test]
-    fn trackpad_deltas_accumulate_and_are_rate_limited() {
-        let mut w = WheelSteps::default();
-        let t = Instant::now();
-        let mut steps = 0;
-        // 40 events of 8 px over 400 ms = 320 px.
-        for i in 0..40 {
-            steps += w.push(8.0, t + Duration::from_millis(i * 10));
-        }
-        assert!((2..=5).contains(&steps), "{steps} steps");
-    }
-
-    #[test]
-    fn direction_change_and_idle_reset() {
-        let mut w = WheelSteps::default();
-        let t = Instant::now();
-        assert_eq!(w.push(30.0, t), 0);
-        assert_eq!(
-            w.push(-30.0, t + Duration::from_millis(10)),
-            0,
-            "reversal drops the partial step"
-        );
-        assert_eq!(
-            w.push(30.0, t + Duration::from_millis(1000)),
-            0,
-            "idle resets"
-        );
     }
 }

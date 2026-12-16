@@ -1,6 +1,7 @@
 import { Palette, Type, Space, Sizes, Motion, Theme } from "../theme/tokens.slint";
 import { RowData, FocusState, FocusScopeId } from "../theme/types.slint";
 import { PosterCard, LandscapeCard } from "cards.slint";
+import { Icon } from "icons.slint";
 
 // Geometry shared by the row and the home screen's vertical scrolling.
 export global RowMetrics {
@@ -40,8 +41,20 @@ export component ContentRow {
             : (left + root.card-w - scroll > view - root.page-margin ? left + root.card-w - view + root.page-margin : scroll);
         flick.content-x = -clamp(wanted, 0px, max(0px, root.content-w - view));
     }
-    changed focused-index => { root.keep-focus-visible(); }
+    // Only keyboard / gamepad focus moves scroll the row; hover never does.
+    property <int> seq: FocusState.key-seq;
+    changed seq => { root.keep-focus-visible(); }
     changed width => { root.keep-focus-visible(); }
+
+    // Mouse paging, the arrows at the row's edges: one screen of cards.
+    property <length> max-scroll: max(0px, root.content-w - flick.width);
+    property <bool> can-left: flick.content-x < -1px;
+    property <bool> can-right: flick.content-x > -root.max-scroll + 1px;
+    property <bool> pointer-in-row: FocusState.hover-lane == root.lane;
+    function page-by(dir: int) {
+        let cards = max(1, floor((flick.width - root.page-margin * 2 + Sizes.card-gap) / root.stride));
+        flick.content-x = clamp(flick.content-x - dir * cards * root.stride, -root.max-scroll, 0px);
+    }
 
     title := Text {
         visible: root.show-title;
@@ -66,11 +79,15 @@ export component ContentRow {
         y: flick.y;
         height: flick.height;
         scroll-event(e) => {
-            let dx = e.delta-x != 0 ? e.delta-x : (e.modifiers.shift ? e.delta-y : 0);
+            // Mostly-horizontal trackpad swipes and Shift+wheel only; plain
+            // vertical wheel scrolls the page.
+            let dx = abs(e.delta-x) > abs(e.delta-y) ? e.delta-x : (e.modifiers.shift ? e.delta-y : 0);
             if (dx == 0) { return reject; }
-            let max-scroll = max(0px, root.content-w - flick.width);
-            flick.content-x = clamp(flick.content-x + dx, -max-scroll, 0px);
+            flick.content-x = clamp(flick.content-x + dx, -root.max-scroll, 0px);
             accept
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.move) { FocusState.hover-lane = root.lane; }
         }
     }
 
@@ -90,6 +107,7 @@ export component ContentRow {
             width: root.card-w;
             height: root.card-h;
             if !root.data.landscape: PosterCard {
+                changed pointer-over => { if (self.pointer-over) { FocusState.hover-lane = root.lane; } }
                 data: item;
                 focused: i == root.focused-index;
                 hovered => { FocusState.hover(root.scope, root.lane, i); }
@@ -97,11 +115,44 @@ export component ContentRow {
                 context => { FocusState.context(root.scope, root.lane, i); }
             }
             if root.data.landscape: LandscapeCard {
+                changed pointer-over => { if (self.pointer-over) { FocusState.hover-lane = root.lane; } }
                 data: item;
                 focused: i == root.focused-index;
                 hovered => { FocusState.hover(root.scope, root.lane, i); }
                 clicked => { FocusState.activate(root.scope, root.lane, i); }
                 context => { FocusState.context(root.scope, root.lane, i); }
+            }
+        }
+    }
+
+    // Edge arrows (mouse): shown while the pointer is over the row and there
+    // is more to see that way.
+    for side[k] in 2: Rectangle {
+        property <bool> show: root.pointer-in-row && (k == 0 ? root.can-left : root.can-right);
+        x: k == 0 ? 0 : root.width - self.width;
+        y: flick.y + Sizes.card-bleed;
+        width: root.page-margin - Space.xs;
+        height: root.data.landscape ? Sizes.landscape-h : Sizes.poster-h;
+        background: k == 0
+            ? @linear-gradient(90deg, #0e1015e6 0%, #0e1015a0 100%)
+            : @linear-gradient(270deg, #0e1015e6 0%, #0e1015a0 100%);
+        opacity: self.show ? 1 : 0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: Motion.fast; }
+        Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            name: k == 0 ? "chevron-left" : "chevron-right";
+            size: max(24px, 44px * Theme.s) * (arrow.has-hover ? 1.2 : 1);
+            animate size { duration: Motion.fast; }
+            color: Palette.text;
+            stroke: max(2px, 3.5px * Theme.s);
+        }
+        arrow := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.page-by(k == 0 ? -1 : 1); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move) { FocusState.hover-lane = root.lane; }
             }
         }
     }

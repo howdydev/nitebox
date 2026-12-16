@@ -80,7 +80,19 @@ impl App {
         self.ui.upgrade()
     }
 
+    /// A key, gamepad or remote command. After it is handled, pages scroll
+    /// the focused element into view (see `FocusState.key-seq`).
     fn command(&mut self, cmd: Command) -> bool {
+        let handled = self.command_inner(cmd);
+        if let Some(ui) = self.ui() {
+            let g = ui.global::<FocusState>();
+            g.set_pointer_mode(false);
+            g.set_key_seq(g.get_key_seq().wrapping_add(1));
+        }
+        handled
+    }
+
+    fn command_inner(&mut self, cmd: Command) -> bool {
         let Some(ui) = self.ui() else { return false };
         if let Some(s) = self.session.as_mut() {
             let (handled, fx) = s.command(cmd);
@@ -106,6 +118,7 @@ impl App {
 
     fn hover(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
+        ui.global::<FocusState>().set_pointer_mode(true);
         if self.session.is_none() {
             match scope {
                 FocusScopeId::Menu => {
@@ -361,7 +374,7 @@ impl App {
                 self.play(ui, item, episode, url, episodes);
             }
             DetailAction::ToggleList => self.home.toggle_list(ui, item),
-            DetailAction::ToggleWatched => self.home.toggle_watched(item),
+            DetailAction::ToggleWatched => self.home.toggle_watched(ui, item),
             DetailAction::LoadStreams => self.request_streams(),
         }
     }
@@ -671,7 +684,11 @@ impl App {
                     MenuAction::Play => self.play(ui, m.item, m.episode, None, None),
                     MenuAction::Details => self.open_detail(ui, m.item, m.episode, progress),
                     MenuAction::ToggleList => self.home.toggle_list(ui, m.item),
-                    MenuAction::ToggleWatched => self.home.toggle_watched(m.item),
+                    MenuAction::ToggleWatched => self.home.toggle_watched(ui, m.item),
+                    MenuAction::RemoveFromContinue => {
+                        self.home.remove_from_continue(ui, m.item, false)
+                    }
+                    MenuAction::ResetProgress => self.home.remove_from_continue(ui, m.item, true),
                 }
             }
         }
@@ -1130,18 +1147,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 && let Some(ui) = a.ui()
             {
                 a.install(&ui);
-            }
-        });
-    }
-    {
-        let a = app.clone();
-        let steps = RefCell::new(home::WheelSteps::default());
-        ui.global::<HomeBridge>().on_wheel(move |delta| {
-            let dir = steps.borrow_mut().push(delta, Instant::now());
-            if dir != 0
-                && let Ok(mut a) = a.try_borrow_mut()
-            {
-                a.command(if dir > 0 { Command::Down } else { Command::Up });
             }
         });
     }
