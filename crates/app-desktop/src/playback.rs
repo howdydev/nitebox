@@ -13,9 +13,13 @@
 
 use crate::catalog::Episode;
 use crate::services::Services;
-use mp_core::addons::{AddonManager, Aggregator, CachePolicy, InstalledAddon, MetaItem, RankingConfig, ResponseCache};
+use mp_core::addons::{
+    AddonManager, Aggregator, CachePolicy, InstalledAddon, MetaItem, RankingConfig, ResponseCache,
+};
 use mp_core::library::{ItemMeta, MIN_RESUME_MS, REMOTE_PROGRESS_SCALE, VideoRef, now_ms};
-use mp_core::streams::{Candidate, Playable, ResolveError, Resolver, TorrentStreamer, mpv_header_fields};
+use mp_core::streams::{
+    Candidate, Playable, ResolveError, Resolver, TorrentStreamer, mpv_header_fields,
+};
 use mp_core::subtitles::Language;
 use mp_core::torrent::{EngineConfig, StreamInfo, TorrentEngine, TorrentError, TorrentRef};
 use std::sync::Arc;
@@ -48,13 +52,27 @@ pub struct OpenItem {
 }
 
 pub enum Request {
-    Open { seq: u64, item: OpenItem },
+    Open {
+        seq: u64,
+        item: OpenItem,
+    },
     /// Another episode of the open series.
-    Episode { seq: u64, season: u32, number: u32 },
+    Episode {
+        seq: u64,
+        season: u32,
+        number: u32,
+    },
     /// Switch to another source, continuing at `position` seconds.
-    Pick { seq: u64, index: usize, position: f64 },
+    Pick {
+        seq: u64,
+        index: usize,
+        position: f64,
+    },
     /// Current playback position, saved as the resume point.
-    Progress { position: f64, duration: f64 },
+    Progress {
+        position: f64,
+        duration: f64,
+    },
     /// The player closed.
     Stop,
     /// Settings or accounts changed: rebuild the debrid client and engine.
@@ -78,10 +96,20 @@ pub struct SubtitleFile {
 
 pub enum Event {
     /// The series' episodes and which one is playing.
-    Episodes { seq: u64, episodes: Vec<Episode>, index: Option<usize> },
+    Episodes {
+        seq: u64,
+        episodes: Vec<Episode>,
+        index: Option<usize>,
+    },
     /// What the worker is doing, for the loading screen.
-    Status { seq: u64, text: String },
-    Sources { seq: u64, list: Vec<SourceRow> },
+    Status {
+        seq: u64,
+        text: String,
+    },
+    Sources {
+        seq: u64,
+        list: Vec<SourceRow>,
+    },
     Ready {
         seq: u64,
         url: String,
@@ -91,10 +119,16 @@ pub enum Event {
         subtitles: Vec<SubtitleFile>,
         source: usize,
     },
-    Failed { seq: u64, message: String },
+    Failed {
+        seq: u64,
+        message: String,
+    },
     /// More subtitles for the video that is playing (they can arrive after
     /// `Ready`).
-    Subtitles { seq: u64, list: Vec<SubtitleFile> },
+    Subtitles {
+        seq: u64,
+        list: Vec<SubtitleFile>,
+    },
     /// Watch progress changed (refresh "continue watching").
     LibraryChanged,
 }
@@ -113,9 +147,19 @@ struct Current {
 }
 
 enum Internal {
-    Meta { seq: u64, full: Option<MetaItem>, video: VideoRef },
-    Candidates { seq: u64, list: Vec<Candidate> },
-    Subtitles { video_id: String, list: Vec<SubtitleFile> },
+    Meta {
+        seq: u64,
+        full: Option<MetaItem>,
+        video: VideoRef,
+    },
+    Candidates {
+        seq: u64,
+        list: Vec<Candidate>,
+    },
+    Subtitles {
+        video_id: String,
+        list: Vec<SubtitleFile>,
+    },
     Resolved {
         seq: u64,
         index: usize,
@@ -170,11 +214,17 @@ struct JobCtx {
 
 impl JobCtx {
     fn status(&self, seq: u64, text: impl Into<String>) {
-        let _ = self.events.send(Event::Status { seq, text: text.into() });
+        let _ = self.events.send(Event::Status {
+            seq,
+            text: text.into(),
+        });
     }
 
     fn fail(&self, seq: u64, message: impl Into<String>) {
-        let _ = self.events.send(Event::Failed { seq, message: message.into() });
+        let _ = self.events.send(Event::Failed {
+            seq,
+            message: message.into(),
+        });
     }
 
     fn addons(&self) -> Vec<InstalledAddon> {
@@ -191,7 +241,10 @@ impl JobCtx {
     async fn open(self, seq: u64, meta: ItemMeta, full: Option<MetaItem>, pick: EpisodePick) {
         let addons = self.addons();
         if addons.is_empty() {
-            return self.fail(seq, "Install an add-on first: sources come from your add-ons.");
+            return self.fail(
+                seq,
+                "Install an add-on first: sources come from your add-ons.",
+            );
         }
 
         // Series: find the episode.
@@ -201,7 +254,11 @@ impl JobCtx {
             if full.is_none() {
                 self.status(seq, "Loading episodes…");
                 let agg = self.agg.meta(&addons, &meta.kind, &meta.id).await;
-                full = agg.results.into_iter().map(|t| t.value).find(|m| m.videos.iter().any(|v| v.season.is_some()));
+                full = agg
+                    .results
+                    .into_iter()
+                    .map(|t| t.value)
+                    .find(|m| m.videos.iter().any(|v| v.season.is_some()));
             }
             if let Some(m) = &full {
                 match choose_episode(m, pick, &self.services) {
@@ -210,20 +267,31 @@ impl JobCtx {
                 }
             }
         }
-        let _ = self.tx.send(Internal::Meta { seq, full, video: video.clone() });
+        let _ = self.tx.send(Internal::Meta {
+            seq,
+            full,
+            video: video.clone(),
+        });
 
         self.status(seq, "Finding sources…");
         let agg = self.agg.streams(&addons, &meta.kind, &video.video_id).await;
         let streams = agg.flatten_streams();
         if streams.is_empty() {
-            let why = agg.errors.first().map(|e| format!(" ({e})")).unwrap_or_default();
+            let why = agg
+                .errors
+                .first()
+                .map(|e| format!(" ({e})"))
+                .unwrap_or_default();
             return self.fail(seq, format!("No add-on has a source for this{why}."));
         }
         if let Some(d) = &self.resolver.debrid {
             self.status(seq, format!("Checking {}…", d.display_name()));
         }
         let total = streams.len();
-        let list = self.resolver.candidates(streams, &RankingConfig::default()).await;
+        let list = self
+            .resolver
+            .candidates(streams, &RankingConfig::default())
+            .await;
         if list.is_empty() {
             return self.fail(
                 seq,
@@ -232,13 +300,17 @@ impl JobCtx {
                 ),
             );
         }
-        let _ = self.tx.send(Internal::Candidates { seq, list: list.clone() });
+        let _ = self.tx.send(Internal::Candidates {
+            seq,
+            list: list.clone(),
+        });
 
         // Subtitles in their own task, so picking another source (which
         // aborts this job) doesn't lose them.
         {
             let ctx = self.clone();
-            let (addons, kind, video_id) = (addons.clone(), meta.kind.clone(), video.video_id.clone());
+            let (addons, kind, video_id) =
+                (addons.clone(), meta.kind.clone(), video.video_id.clone());
             tokio::spawn(async move {
                 let list = ctx.subtitles(&addons, &kind, &video_id).await;
                 let _ = ctx.tx.send(Internal::Subtitles { video_id, list });
@@ -247,20 +319,32 @@ impl JobCtx {
         self.status(seq, format!("Opening {}…", list[0].quality_line()));
         match self.resolver.resolve_first(&list, 0, AUTO_TRIES).await {
             Ok((index, playable)) => {
-                let _ = self.tx.send(Internal::Resolved { seq, index, playable, start: None });
+                let _ = self.tx.send(Internal::Resolved {
+                    seq,
+                    index,
+                    playable,
+                    start: None,
+                });
             }
             Err(e) => self.fail(seq, open_error(&e)),
         }
     }
 
     /// Subtitles from subtitle add-ons for a video.
-    async fn subtitles(&self, addons: &[InstalledAddon], type_: &str, video_id: &str) -> Vec<SubtitleFile> {
+    async fn subtitles(
+        &self,
+        addons: &[InstalledAddon],
+        type_: &str,
+        video_id: &str,
+    ) -> Vec<SubtitleFile> {
         let agg = self.agg.subtitles(addons, type_, video_id, &[]).await;
         agg.results
             .into_iter()
             .flat_map(|t| {
                 let addon = t.addon_name;
-                t.value.into_iter().map(move |s| subtitle_file(&s.url, &s.lang, &addon))
+                t.value
+                    .into_iter()
+                    .map(move |s| subtitle_file(&s.url, &s.lang, &addon))
             })
             .collect()
     }
@@ -268,25 +352,43 @@ impl JobCtx {
 
 fn subtitle_file(url: &str, lang: &str, from: &str) -> SubtitleFile {
     let language = Language::parse(lang);
-    SubtitleFile { url: url.to_owned(), title: from.to_owned(), lang: language.code.clone() }
+    SubtitleFile {
+        url: url.to_owned(),
+        title: from.to_owned(),
+        lang: language.code.clone(),
+    }
 }
 
 fn open_error(e: &ResolveError) -> String {
     match e {
-        ResolveError::AllFailed(n) => format!("None of the best {n} sources would open. Try another one from Sources."),
+        ResolveError::AllFailed(n) => {
+            format!("None of the best {n} sources would open. Try another one from Sources.")
+        }
         e => format!("Couldn't open the source: {e}"),
     }
 }
 
 /// The video of a series to play for `pick`.
 fn choose_episode(m: &MetaItem, pick: EpisodePick, services: &Services) -> Option<VideoRef> {
-    let mut eps: Vec<(u32, u32, &str)> =
-        m.videos.iter().filter_map(|v| Some((v.season?, v.episode?, v.id.as_str()))).filter(|e| e.0 > 0).collect();
+    let mut eps: Vec<(u32, u32, &str)> = m
+        .videos
+        .iter()
+        .filter_map(|v| Some((v.season?, v.episode?, v.id.as_str())))
+        .filter(|e| e.0 > 0)
+        .collect();
     eps.sort();
-    let video = |(s, e, id): (u32, u32, &str)| VideoRef { video_id: id.to_owned(), season: Some(s), episode: Some(e) };
+    let video = |(s, e, id): (u32, u32, &str)| VideoRef {
+        video_id: id.to_owned(),
+        season: Some(s),
+        episode: Some(e),
+    };
     let after = |s: u32, e: u32| eps.iter().copied().find(|x| (x.0, x.1) > (s, e));
     let found = match pick {
-        EpisodePick::Exact(s, e) => eps.iter().copied().find(|x| (x.0, x.1) == (s, e)).or_else(|| after(s, e)),
+        EpisodePick::Exact(s, e) => eps
+            .iter()
+            .copied()
+            .find(|x| (x.0, x.1) == (s, e))
+            .or_else(|| after(s, e)),
         EpisodePick::Resume => {
             let lib = services.library.as_ref();
             let latest_progress = lib
@@ -298,9 +400,10 @@ fn choose_episode(m: &MetaItem, pick: EpisodePick, services: &Services) -> Optio
                 .and_then(|w| w.into_iter().max_by_key(|w| w.watched_at))
                 .map(|w| (w.watched_at, w.video));
             match (latest_progress, latest_watched) {
-                (Some((pt, pv)), w) if w.as_ref().is_none_or(|(wt, _)| pt >= *wt) => {
-                    pv.season.zip(pv.episode).and_then(|(s, e)| eps.iter().copied().find(|x| (x.0, x.1) == (s, e)))
-                }
+                (Some((pt, pv)), w) if w.as_ref().is_none_or(|(wt, _)| pt >= *wt) => pv
+                    .season
+                    .zip(pv.episode)
+                    .and_then(|(s, e)| eps.iter().copied().find(|x| (x.0, x.1) == (s, e))),
                 (_, Some((_, wv))) => wv.season.zip(wv.episode).and_then(|(s, e)| after(s, e)),
                 _ => None,
             }
@@ -320,7 +423,11 @@ pub fn episode_list(m: &MetaItem) -> Vec<Episode> {
             (season > 0).then(|| Episode {
                 season,
                 number,
-                title: v.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| format!("Episode {number}")),
+                title: v
+                    .title
+                    .clone()
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| format!("Episode {number}")),
             })
         })
         .collect();
@@ -369,7 +476,11 @@ impl TorrentStreamer for LazyEngine {
     }
 
     async fn stream(&self, torrent: &TorrentRef) -> Result<StreamInfo, TorrentError> {
-        self.get().await.ok_or(TorrentError::Disabled)?.stream(torrent).await
+        self.get()
+            .await
+            .ok_or(TorrentError::Disabled)?
+            .stream(torrent)
+            .await
     }
 
     async fn stop(&self, token: &str) -> Result<(), TorrentError> {
@@ -394,11 +505,20 @@ impl Worker {
             .user_agent(concat!("media-player/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
-        let agg = Aggregator::new(http.clone())
-            .with_cache(ResponseCache::new(crate::sources::data_dir().join("cache"), CachePolicy::default()));
+        let agg = Aggregator::new(http.clone()).with_cache(ResponseCache::new(
+            crate::sources::data_dir().join("cache"),
+            CachePolicy::default(),
+        ));
         let (tx, internal_rx) = mpsc::unbounded_channel();
         let mut w = Self {
-            ctx: JobCtx { services, events, http, agg, resolver: Resolver::default(), tx },
+            ctx: JobCtx {
+                services,
+                events,
+                http,
+                agg,
+                resolver: Resolver::default(),
+                tx,
+            },
             engine: None,
             current: None,
             job: None,
@@ -434,12 +554,20 @@ impl Worker {
         let settings = self.ctx.services.settings();
         let want_engine = settings.torrent.enabled && TorrentEngine::is_compiled_in();
         let paths = &self.ctx.services.paths;
-        let mut cfg = EngineConfig::new(settings.torrent.cache_dir.clone().unwrap_or_else(|| paths.cache_dir.join("torrents")));
+        let mut cfg = EngineConfig::new(
+            settings
+                .torrent
+                .cache_dir
+                .clone()
+                .unwrap_or_else(|| paths.cache_dir.join("torrents")),
+        );
         cfg.max_cache_bytes = settings.torrent.max_cache_bytes;
         cfg.state_dir = Some(paths.data_dir.join("torrent-state"));
         // Fall back to the next source sooner when a torrent has no peers.
         cfg.metadata_timeout = std::time::Duration::from_secs(25);
-        let same = self.engine.as_ref().is_some_and(|e| e.config.cache_dir == cfg.cache_dir && e.config.max_cache_bytes == cfg.max_cache_bytes);
+        let same = self.engine.as_ref().is_some_and(|e| {
+            e.config.cache_dir == cfg.cache_dir && e.config.max_cache_bytes == cfg.max_cache_bytes
+        });
         if !want_engine || !same {
             // Drop the resolver's handle so the engine can shut down.
             self.ctx.resolver.torrent = None;
@@ -448,7 +576,10 @@ impl Worker {
             }
         }
         if want_engine && self.engine.is_none() {
-            self.engine = Some(Arc::new(LazyEngine { config: cfg, engine: tokio::sync::OnceCell::new() }));
+            self.engine = Some(Arc::new(LazyEngine {
+                config: cfg,
+                engine: tokio::sync::OnceCell::new(),
+            }));
         }
         self.ctx.resolver = Resolver {
             debrid: self.ctx.services.debrid_provider(),
@@ -486,24 +617,51 @@ impl Worker {
                     playing: None,
                     last: None,
                 });
-                self.job = Some(tokio::spawn(self.ctx.clone().open(seq, meta, None, item.episode)));
+                self.job = Some(tokio::spawn(self.ctx.clone().open(
+                    seq,
+                    meta,
+                    None,
+                    item.episode,
+                )));
             }
-            Request::Episode { seq, season, number } => {
+            Request::Episode {
+                seq,
+                season,
+                number,
+            } => {
                 if self.current.is_none() {
                     return;
                 }
                 self.abort_job();
                 self.save_progress(true);
                 self.release().await;
-                let Some(cur) = self.current.as_mut() else { return };
+                let Some(cur) = self.current.as_mut() else {
+                    return;
+                };
                 cur.seq = seq;
                 cur.candidates.clear();
                 cur.last = None;
                 let (meta, full) = (cur.meta.clone(), cur.full.clone());
-                self.job = Some(tokio::spawn(self.ctx.clone().open(seq, meta, full, EpisodePick::Exact(season, number))));
+                self.job = Some(tokio::spawn(self.ctx.clone().open(
+                    seq,
+                    meta,
+                    full,
+                    EpisodePick::Exact(season, number),
+                )));
             }
-            Request::Pick { seq, index, position } => {
-                let Some(c) = self.current.as_ref().and_then(|c| c.candidates.get(index)).cloned() else { return };
+            Request::Pick {
+                seq,
+                index,
+                position,
+            } => {
+                let Some(c) = self
+                    .current
+                    .as_ref()
+                    .and_then(|c| c.candidates.get(index))
+                    .cloned()
+                else {
+                    return;
+                };
                 self.abort_job();
                 self.release().await;
                 if let Some(cur) = self.current.as_mut() {
@@ -515,7 +673,12 @@ impl Worker {
                     match ctx.resolver.resolve(&c).await {
                         Ok(playable) => {
                             let start = (position > 1.0).then_some(position);
-                            let _ = ctx.tx.send(Internal::Resolved { seq, index, playable, start });
+                            let _ = ctx.tx.send(Internal::Resolved {
+                                seq,
+                                index,
+                                playable,
+                                start,
+                            });
                         }
                         Err(e) => ctx.fail(seq, format!("Couldn't open that source: {e}")),
                     }
@@ -533,38 +696,66 @@ impl Worker {
     }
 
     fn internal(&mut self, i: Internal) {
-        let Some(cur) = self.current.as_mut() else { return };
+        let Some(cur) = self.current.as_mut() else {
+            return;
+        };
         match i {
             Internal::Meta { seq, full, video } if seq == cur.seq => {
                 let (episodes, index) = match &full {
                     Some(m) => {
                         let eps = episode_list(m);
-                        let index = eps.iter().position(|e| Some(e.season) == video.season && Some(e.number) == video.episode);
+                        let index = eps.iter().position(|e| {
+                            Some(e.season) == video.season && Some(e.number) == video.episode
+                        });
                         (eps, index)
                     }
                     None => (Vec::new(), None),
                 };
                 cur.full = full;
                 cur.video = video;
-                self.send(Event::Episodes { seq, episodes, index });
+                self.send(Event::Episodes {
+                    seq,
+                    episodes,
+                    index,
+                });
             }
             Internal::Candidates { seq, list } if seq == cur.seq => {
-                let rows = list.iter().map(|c| SourceRow { label: c.quality_line(), detail: source_detail(c) }).collect();
+                let rows = list
+                    .iter()
+                    .map(|c| SourceRow {
+                        label: c.quality_line(),
+                        detail: source_detail(c),
+                    })
+                    .collect();
                 cur.candidates = list;
                 self.send(Event::Sources { seq, list: rows });
             }
             Internal::Subtitles { video_id, list } if video_id == cur.video.video_id => {
                 cur.subtitles = list.clone();
                 if cur.playing.is_some() && !list.is_empty() {
-                    let _ = self.ctx.events.send(Event::Subtitles { seq: cur.seq, list });
+                    let _ = self
+                        .ctx
+                        .events
+                        .send(Event::Subtitles { seq: cur.seq, list });
                 }
             }
-            Internal::Resolved { seq, index, playable, start } if seq == cur.seq => {
+            Internal::Resolved {
+                seq,
+                index,
+                playable,
+                start,
+            } if seq == cur.seq => {
                 // The stream's own subtitles first, then the add-ons'.
                 let mut subs: Vec<SubtitleFile> = cur
                     .candidates
                     .get(index)
-                    .map(|c| c.stream.subtitles.iter().map(|s| subtitle_file(&s.url, &s.lang, &c.addon_name)).collect())
+                    .map(|c| {
+                        c.stream
+                            .subtitles
+                            .iter()
+                            .map(|s| subtitle_file(&s.url, &s.lang, &c.addon_name))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 subs.extend(cur.subtitles.iter().cloned());
                 let start = match start {
@@ -574,7 +765,8 @@ impl Worker {
                         if p.duration_ms == REMOTE_PROGRESS_SCALE {
                             Some(format!("{:.2}%", p.fraction() * 100.0))
                         } else {
-                            (p.position_ms >= MIN_RESUME_MS).then(|| format!("{:.1}", p.position_ms as f64 / 1000.0))
+                            (p.position_ms >= MIN_RESUME_MS)
+                                .then(|| format!("{:.1}", p.position_ms as f64 / 1000.0))
                         }
                     }),
                 };
@@ -597,12 +789,22 @@ impl Worker {
     /// Save the resume point; `notify` tells the UI to refresh "continue
     /// watching" (on stop and episode changes, not every periodic save).
     fn save_progress(&mut self, notify: bool) {
-        let Some(cur) = self.current.as_ref() else { return };
-        let (Some((pos, dur)), Some(lib)) = (cur.last, self.ctx.services.library.as_ref()) else { return };
+        let Some(cur) = self.current.as_ref() else {
+            return;
+        };
+        let (Some((pos, dur)), Some(lib)) = (cur.last, self.ctx.services.library.as_ref()) else {
+            return;
+        };
         if dur <= 0.0 || cur.playing.is_none() {
             return;
         }
-        match lib.report_progress(&cur.meta, &cur.video, (pos * 1000.0) as i64, (dur * 1000.0) as i64, now_ms()) {
+        match lib.report_progress(
+            &cur.meta,
+            &cur.video,
+            (pos * 1000.0) as i64,
+            (dur * 1000.0) as i64,
+            now_ms(),
+        ) {
             Ok(_) if notify => self.send(Event::LibraryChanged),
             Ok(_) => {}
             Err(e) => tracing::warn!("save progress: {e}"),
@@ -611,7 +813,9 @@ impl Worker {
 
     /// Stop the torrent (if any) behind what is playing.
     async fn release(&mut self) {
-        let Some(p) = self.current.as_mut().and_then(|c| c.playing.take()) else { return };
+        let Some(p) = self.current.as_mut().and_then(|c| c.playing.take()) else {
+            return;
+        };
         self.ctx.resolver.release(&p).await;
     }
 

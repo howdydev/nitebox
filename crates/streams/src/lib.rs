@@ -27,7 +27,10 @@ use mp_torrent::{StreamInfo, TorrentEngine, TorrentError};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     /// An HTTP(S) or other URL mpv opens itself.
-    Direct { url: String, headers: Vec<(String, String)> },
+    Direct {
+        url: String,
+        headers: Vec<(String, String)>,
+    },
     /// A torrent resolved by the user's debrid service.
     Debrid(TorrentRef),
     /// A torrent streamed by the built-in engine.
@@ -51,14 +54,25 @@ pub fn route(stream: &Stream, caps: Capabilities) -> Option<Route> {
                 .proxy_headers
                 .as_ref()
                 .map(|h| {
-                    let mut v: Vec<(String, String)> = h.request.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                    let mut v: Vec<(String, String)> = h
+                        .request
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
                     v.sort();
                     v
                 })
                 .unwrap_or_default();
-            Some(Route::Direct { url: url.clone(), headers })
+            Some(Route::Direct {
+                url: url.clone(),
+                headers,
+            })
         }
-        StreamSource::Torrent { info_hash, file_idx, sources } => {
+        StreamSource::Torrent {
+            info_hash,
+            file_idx,
+            sources,
+        } => {
             let hash: InfoHash = info_hash.parse().ok()?;
             let mut t = TorrentRef::new(hash);
             t.file_idx = *file_idx;
@@ -101,9 +115,18 @@ impl Candidate {
     /// One line for a source list, e.g. "1080p · HEVC · HDR10 · 2.1 GB".
     pub fn quality_line(&self) -> String {
         // "Cached" is part of the source line instead.
-        let mut parts: Vec<String> = self.attrs.badges().into_iter().filter(|b| b != "Cached").collect();
+        let mut parts: Vec<String> = self
+            .attrs
+            .badges()
+            .into_iter()
+            .filter(|b| b != "Cached")
+            .collect();
         if parts.is_empty() {
-            parts.push(first_line(self.stream.name.as_deref()).unwrap_or("Stream").to_owned());
+            parts.push(
+                first_line(self.stream.name.as_deref())
+                    .unwrap_or("Stream")
+                    .to_owned(),
+            );
         }
         parts.join(" · ")
     }
@@ -122,7 +145,12 @@ impl Candidate {
 
     /// The add-on's own title text, first line (often the release name).
     pub fn title_line(&self) -> Option<&str> {
-        first_line(self.stream.title.as_deref().or(self.stream.description.as_deref()))
+        first_line(
+            self.stream
+                .title
+                .as_deref()
+                .or(self.stream.description.as_deref()),
+        )
     }
 }
 
@@ -168,9 +196,13 @@ pub fn candidates(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Via {
     Direct,
-    Debrid { provider: &'static str },
+    Debrid {
+        provider: &'static str,
+    },
     /// Built-in engine; the token stops the torrent when playback ends.
-    Torrent { token: String },
+    Torrent {
+        token: String,
+    },
 }
 
 /// A URL ready for the player.
@@ -251,7 +283,9 @@ impl Resolver {
     /// (lower-case hashes). Empty without a service, when it can't tell, or
     /// when the check fails.
     pub async fn cached_hashes(&self, streams: &[AddonStream]) -> HashSet<String> {
-        let Some(d) = &self.debrid else { return HashSet::new() };
+        let Some(d) = &self.debrid else {
+            return HashSet::new();
+        };
         let hashes = torrent_hashes(streams);
         if hashes.is_empty() {
             return HashSet::new();
@@ -271,7 +305,11 @@ impl Resolver {
     }
 
     /// Rank and filter streams for this resolver, checking the debrid cache.
-    pub async fn candidates(&self, streams: Vec<AddonStream>, config: &RankingConfig) -> Vec<Candidate> {
+    pub async fn candidates(
+        &self,
+        streams: Vec<AddonStream>,
+        config: &RankingConfig,
+    ) -> Vec<Candidate> {
         let cached = self.cached_hashes(&streams).await;
         candidates(streams, &cached, config, self.capabilities())
     }
@@ -294,11 +332,17 @@ impl Resolver {
                     headers: Vec::new(),
                     filename: link.filename,
                     size: link.size,
-                    via: Via::Debrid { provider: d.display_name() },
+                    via: Via::Debrid {
+                        provider: d.display_name(),
+                    },
                 })
             }
             Route::Torrent(t) => {
-                let e = self.torrent.as_ref().filter(|e| e.is_enabled()).ok_or(ResolveError::TorrentOff)?;
+                let e = self
+                    .torrent
+                    .as_ref()
+                    .filter(|e| e.is_enabled())
+                    .ok_or(ResolveError::TorrentOff)?;
                 let info = e.stream(t).await?;
                 Ok(Playable {
                     url: info.url,

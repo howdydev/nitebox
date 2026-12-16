@@ -46,7 +46,12 @@ pub const ROWS: &[(RowId, &str)] = &[
 ];
 
 const SUB_SIZES: &[(u32, &str)] = &[(36, "Small"), (46, "Medium"), (56, "Large"), (68, "Huge")];
-const SUB_COLORS: &[(&str, &str)] = &[("#FFFFFF", "White"), ("#FFE14D", "Yellow"), ("#D6F45C", "Lime"), ("#9AD8FF", "Sky")];
+const SUB_COLORS: &[(&str, &str)] = &[
+    ("#FFFFFF", "White"),
+    ("#FFE14D", "Yellow"),
+    ("#D6F45C", "Lime"),
+    ("#9AD8FF", "Sky"),
+];
 const LANGUAGES: &[(&str, &str)] = &[
     ("en", "English"),
     ("es", "Spanish"),
@@ -62,7 +67,11 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("ko", "Korean"),
     ("zh", "Chinese"),
 ];
-const SKIP_MODES: &[(SkipMode, &str)] = &[(SkipMode::Ask, "Show a button"), (SkipMode::Auto, "Skip automatically"), (SkipMode::Off, "Off")];
+const SKIP_MODES: &[(SkipMode, &str)] = &[
+    (SkipMode::Ask, "Show a button"),
+    (SkipMode::Auto, "Skip automatically"),
+    (SkipMode::Off, "Off"),
+];
 
 /// What a row looks like.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,7 +104,9 @@ pub struct Dialog {
 pub enum Action {
     /// Settings changed: save and apply. `engine` when the torrent switch
     /// moved (the playback worker must rebuild).
-    Save { engine: bool },
+    Save {
+        engine: bool,
+    },
     Account(AccountAction),
     Close,
 }
@@ -123,7 +134,15 @@ pub struct SettingsPage {
 
 impl SettingsPage {
     pub fn new(settings: Settings, signed_in: HashMap<Target, Option<String>>) -> Self {
-        Self { settings, signed_in, focus: 0, dialog: None, trakt_available: true, persistent: true, torrent_compiled_in: true }
+        Self {
+            settings,
+            signed_in,
+            focus: 0,
+            dialog: None,
+            trakt_available: true,
+            persistent: true,
+            torrent_compiled_in: true,
+        }
     }
 
     pub fn row(&self) -> RowId {
@@ -131,7 +150,9 @@ impl SettingsPage {
     }
 
     pub fn views(&self) -> Vec<RowView> {
-        ROWS.iter().map(|&(id, section)| self.view(id, section)).collect()
+        ROWS.iter()
+            .map(|&(id, section)| self.view(id, section))
+            .collect()
     }
 
     fn account(&self, t: Target) -> (String, String, bool) {
@@ -170,9 +191,20 @@ impl SettingsPage {
                 let t = Target::Debrid(d);
                 let (value, mut detail, on) = self.account(t);
                 if !on {
-                    detail = if t.uses_api_key() { "Paste an API key".into() } else { "Enter a code on the website".into() };
+                    detail = if t.uses_api_key() {
+                        "Paste an API key".into()
+                    } else {
+                        "Enter a code on the website".into()
+                    };
                 }
-                RowView { section, label: t.name().into(), value, detail, kind: 2, on }
+                RowView {
+                    section,
+                    label: t.name().into(),
+                    value,
+                    detail,
+                    kind: 2,
+                    on,
+                }
             }
             RowId::Trakt => {
                 let (value, mut detail, on) = self.account(Target::Trakt);
@@ -183,7 +215,14 @@ impl SettingsPage {
                         "Needs a Trakt app key in app-config.toml".into()
                     };
                 }
-                RowView { section, label: "Trakt".into(), value, detail, kind: 2, on }
+                RowView {
+                    section,
+                    label: "Trakt".into(),
+                    value,
+                    detail,
+                    kind: 2,
+                    on,
+                }
             }
             RowId::Torrent => {
                 let detail = if !self.torrent_compiled_in {
@@ -193,18 +232,47 @@ impl SettingsPage {
                 } else {
                     "Torrent sources play only through a debrid service"
                 };
-                switch("Built-in torrent streaming", s.torrent.enabled && self.torrent_compiled_in, detail)
+                switch(
+                    "Built-in torrent streaming",
+                    s.torrent.enabled && self.torrent_compiled_in,
+                    detail,
+                )
             }
-            RowId::SkipIntro => choice("Skip intros", label_of(SKIP_MODES, &s.playback.skip_intro), "Uses chapter markers"),
-            RowId::SkipRecap => choice("Skip recaps", label_of(SKIP_MODES, &s.playback.skip_recap), ""),
-            RowId::NextEpisode => switch("Next episode card", s.playback.next_episode_prompt, "Shown when the credits start"),
+            RowId::SkipIntro => choice(
+                "Skip intros",
+                label_of(SKIP_MODES, &s.playback.skip_intro),
+                "Uses chapter markers",
+            ),
+            RowId::SkipRecap => choice(
+                "Skip recaps",
+                label_of(SKIP_MODES, &s.playback.skip_recap),
+                "",
+            ),
+            RowId::NextEpisode => switch(
+                "Next episode card",
+                s.playback.next_episode_prompt,
+                "Shown when the credits start",
+            ),
             RowId::Autoplay => {
                 let detail = format!("After a {} s countdown", s.playback.autoplay_countdown_secs);
-                switch("Play the next episode automatically", s.playback.autoplay_next, &detail)
+                switch(
+                    "Play the next episode automatically",
+                    s.playback.autoplay_next,
+                    &detail,
+                )
             }
-            RowId::SubAuto => switch("Turn subtitles on", s.subtitles.auto_enable, "When there are subtitles in your language"),
+            RowId::SubAuto => switch(
+                "Turn subtitles on",
+                s.subtitles.auto_enable,
+                "When there are subtitles in your language",
+            ),
             RowId::SubLanguage => {
-                let code = s.languages.subtitles.first().map(String::as_str).unwrap_or("en");
+                let code = s
+                    .languages
+                    .subtitles
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("en");
                 let name = LANGUAGES.iter().find(|l| l.0 == code).map_or(code, |l| l.1);
                 choice("Subtitle language", name, "")
             }
@@ -222,7 +290,10 @@ impl SettingsPage {
             ),
             RowId::SubColor => {
                 let c = s.subtitles.style.color.to_ascii_uppercase();
-                let name = SUB_COLORS.iter().find(|x| x.0 == c).map_or("Custom", |x| x.1);
+                let name = SUB_COLORS
+                    .iter()
+                    .find(|x| x.0 == c)
+                    .map_or("Custom", |x| x.1);
                 choice("Colour", name, "")
             }
         }
@@ -276,14 +347,25 @@ impl SettingsPage {
     }
 
     pub fn cancel_dialog(&mut self) -> Vec<Action> {
-        let busy = self.dialog.take().is_some_and(|d| d.busy || !d.code.is_empty());
-        if busy { vec![Action::Account(AccountAction::Cancel)] } else { Vec::new() }
+        let busy = self
+            .dialog
+            .take()
+            .is_some_and(|d| d.busy || !d.code.is_empty());
+        if busy {
+            vec![Action::Account(AccountAction::Cancel)]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The API key typed in the dialog.
     pub fn submit_key(&mut self, key: &str) -> Vec<Action> {
-        let Some(d) = self.dialog.as_mut() else { return Vec::new() };
-        let Some(t) = d.target.filter(|_| d.key_entry && !d.busy) else { return Vec::new() };
+        let Some(d) = self.dialog.as_mut() else {
+            return Vec::new();
+        };
+        let Some(t) = d.target.filter(|_| d.key_entry && !d.busy) else {
+            return Vec::new();
+        };
         d.busy = true;
         d.error = false;
         d.body = "Checking the key…".into();
@@ -332,13 +414,22 @@ impl SettingsPage {
                 s.torrent.enabled = !s.torrent.enabled;
                 engine = true;
             }
-            RowId::SkipIntro => s.playback.skip_intro = step(SKIP_MODES, &s.playback.skip_intro, dir),
-            RowId::SkipRecap => s.playback.skip_recap = step(SKIP_MODES, &s.playback.skip_recap, dir),
+            RowId::SkipIntro => {
+                s.playback.skip_intro = step(SKIP_MODES, &s.playback.skip_intro, dir)
+            }
+            RowId::SkipRecap => {
+                s.playback.skip_recap = step(SKIP_MODES, &s.playback.skip_recap, dir)
+            }
             RowId::NextEpisode => s.playback.next_episode_prompt = !s.playback.next_episode_prompt,
             RowId::Autoplay => s.playback.autoplay_next = !s.playback.autoplay_next,
             RowId::SubAuto => s.subtitles.auto_enable = !s.subtitles.auto_enable,
             RowId::SubLanguage => {
-                let cur = s.languages.subtitles.first().cloned().unwrap_or_else(|| "en".into());
+                let cur = s
+                    .languages
+                    .subtitles
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "en".into());
                 let i = LANGUAGES.iter().position(|l| l.0 == cur).unwrap_or(0);
                 let next = LANGUAGES[wrap(i, dir, LANGUAGES.len())].0.to_owned();
                 s.languages.subtitles.retain(|l| *l != next);
@@ -395,7 +486,12 @@ impl SettingsPage {
             Some(w) => format!("Signed in to {} as {w}.", t.name()),
             None => format!("Signed in to {}.", t.name()),
         };
-        self.dialog = Some(Dialog { target: Some(t), title: "All set".into(), body, ..Default::default() });
+        self.dialog = Some(Dialog {
+            target: Some(t),
+            title: "All set".into(),
+            body,
+            ..Default::default()
+        });
     }
 
     pub fn failed(&mut self, t: Target, message: String) {
@@ -425,7 +521,10 @@ fn wrap(i: usize, dir: i32, n: usize) -> usize {
 }
 
 fn nearest(values: impl Iterator<Item = u32>, v: u32) -> usize {
-    values.enumerate().min_by_key(|(_, x)| x.abs_diff(v)).map_or(0, |(i, _)| i)
+    values
+        .enumerate()
+        .min_by_key(|(_, x)| x.abs_diff(v))
+        .map_or(0, |(i, _)| i)
 }
 
 #[cfg(test)]
@@ -444,13 +543,23 @@ mod tests {
     fn choices_cycle_and_save() {
         let mut p = page();
         row(&mut p, RowId::SkipIntro);
-        assert_eq!(p.command(Command::Right).1, vec![Action::Save { engine: false }]);
+        assert_eq!(
+            p.command(Command::Right).1,
+            vec![Action::Save { engine: false }]
+        );
         assert_eq!(p.settings.playback.skip_intro, SkipMode::Auto);
         p.command(Command::Left);
         p.command(Command::Left);
-        assert_eq!(p.settings.playback.skip_intro, SkipMode::Off, "wraps around");
+        assert_eq!(
+            p.settings.playback.skip_intro,
+            SkipMode::Off,
+            "wraps around"
+        );
         row(&mut p, RowId::Torrent);
-        assert_eq!(p.command(Command::Activate).1, vec![Action::Save { engine: true }]);
+        assert_eq!(
+            p.command(Command::Activate).1,
+            vec![Action::Save { engine: true }]
+        );
         assert!(!p.settings.torrent.enabled);
         row(&mut p, RowId::SubSize);
         p.command(Command::Right);
@@ -477,18 +586,27 @@ mod tests {
     fn code_sign_in_flow() {
         let mut p = page();
         let rd = Target::Debrid(DebridService::RealDebrid);
-        assert_eq!(p.command(Command::Activate).1, vec![Action::Account(AccountAction::Start(rd))]);
+        assert_eq!(
+            p.command(Command::Activate).1,
+            vec![Action::Account(AccountAction::Start(rd))]
+        );
         assert!(p.dialog.as_ref().unwrap().busy);
         p.show_code(rd, "https://real-debrid.com/device".into(), "ABCD".into());
         assert_eq!(p.dialog.as_ref().unwrap().code, "ABCD");
         // Esc cancels the waiting sign-in.
-        assert_eq!(p.command(Command::Back).1, vec![Action::Account(AccountAction::Cancel)]);
+        assert_eq!(
+            p.command(Command::Back).1,
+            vec![Action::Account(AccountAction::Cancel)]
+        );
         assert!(p.dialog.is_none());
         p.signed_in(rd, Some("liam".into()));
         assert_eq!(p.views()[0].detail, "Signed in as liam");
         p.command(Command::Activate); // closes the "All set" dialog
         assert!(p.dialog.is_none());
-        assert_eq!(p.command(Command::Activate).1, vec![Action::Account(AccountAction::SignOut(rd))]);
+        assert_eq!(
+            p.command(Command::Activate).1,
+            vec![Action::Account(AccountAction::SignOut(rd))]
+        );
         assert_eq!(p.views()[0].value, "Sign in");
     }
 
@@ -500,7 +618,10 @@ mod tests {
         p.command(Command::Activate);
         p.ask_key(tb, "https://torbox.app/settings".into());
         assert!(p.dialog.as_ref().unwrap().key_entry);
-        assert_eq!(p.submit_key(" k "), vec![Action::Account(AccountAction::ApiKey(tb, " k ".into()))]);
+        assert_eq!(
+            p.submit_key(" k "),
+            vec![Action::Account(AccountAction::ApiKey(tb, " k ".into()))]
+        );
         assert!(p.submit_key("again").is_empty(), "one check at a time");
         p.failed(tb, "bad key".into());
         let d = p.dialog.as_ref().unwrap();

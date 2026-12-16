@@ -17,6 +17,7 @@ player. Windows first; an Android TV app is planned on the same core.
 | `crates/debrid` | `DebridProvider` trait |
 | `crates/player` | libmpv player: control handle + OpenGL renderer |
 | `crates/streams`, `library`, `net`, `sync`, `torrent` | stubs |
+| `crates/pairing` | pair PC and TV on the local network (code or QR), then sync add-ons, settings and, if allowed, debrid sign-ins |
 | `crates/devtool` | developer CLI |
 | `crates/app-desktop` | Slint desktop app |
 

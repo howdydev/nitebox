@@ -116,11 +116,15 @@ impl Player {
     }
 
     pub fn seek_relative(&self, seconds: f64) -> Result<()> {
-        Ok(self.mpv.command("seek", &[&seconds.to_string(), "relative"])?)
+        Ok(self
+            .mpv
+            .command("seek", &[&seconds.to_string(), "relative"])?)
     }
 
     pub fn seek_absolute(&self, seconds: f64) -> Result<()> {
-        Ok(self.mpv.command("seek", &[&seconds.to_string(), "absolute"])?)
+        Ok(self
+            .mpv
+            .command("seek", &[&seconds.to_string(), "absolute"])?)
     }
 
     /// Stop playback and unload the current file.
@@ -187,7 +191,10 @@ impl Player {
     }
 
     fn list_len(&self, list: &str) -> usize {
-        self.mpv.get_property::<i64>(&format!("{list}/count")).unwrap_or(0).clamp(0, 512) as usize
+        self.mpv
+            .get_property::<i64>(&format!("{list}/count"))
+            .unwrap_or(0)
+            .clamp(0, 512) as usize
     }
 
     /// The loaded file's tracks (`track-list`).
@@ -207,7 +214,10 @@ impl Player {
                     title: s("title").filter(|t| !t.is_empty()),
                     lang: s("lang").filter(|t| !t.is_empty()),
                     codec: s("codec").filter(|t| !t.is_empty()),
-                    channels: self.mpv.get_property::<i64>(&format!("track-list/{i}/demux-channel-count")).ok(),
+                    channels: self
+                        .mpv
+                        .get_property::<i64>(&format!("track-list/{i}/demux-channel-count"))
+                        .ok(),
                     selected: s("selected").is_some_and(|v| v == "yes"),
                     external: s("external").is_some_and(|v| v == "yes"),
                     default: s("default").is_some_and(|v| v == "yes"),
@@ -222,7 +232,9 @@ impl Player {
         (0..self.list_len("chapter-list"))
             .filter_map(|i| {
                 let time = self.property_f64(&format!("chapter-list/{i}/time"))?;
-                let title = self.property_string(&format!("chapter-list/{i}/title")).filter(|t| !t.is_empty());
+                let title = self
+                    .property_string(&format!("chapter-list/{i}/title"))
+                    .filter(|t| !t.is_empty());
                 Some((time, title))
             })
             .collect()
@@ -256,7 +268,8 @@ impl Player {
 
         let get_integerv = {
             let p = get_proc_address(c"glGetIntegerv");
-            (!p.is_null()).then(|| unsafe { std::mem::transmute::<*const c_void, GlGetIntegerv>(p) })
+            (!p.is_null())
+                .then(|| unsafe { std::mem::transmute::<*const c_void, GlGetIntegerv>(p) })
         };
 
         let mut init = sys::mpv_opengl_init_params {
@@ -272,12 +285,17 @@ impl Player {
                 type_: sys::mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
                 data: &mut init as *mut _ as *mut c_void,
             },
-            sys::mpv_render_param { type_: 0, data: ptr::null_mut() },
+            sys::mpv_render_param {
+                type_: 0,
+                data: ptr::null_mut(),
+            },
         ];
         let mut ctx: *mut sys::mpv_render_context = ptr::null_mut();
         // SAFETY: valid mpv handle (kept alive by the Arc stored below),
         // params terminated by type 0.
-        let err = unsafe { sys::mpv_render_context_create(&mut ctx, self.mpv.ctx.as_ptr(), params.as_mut_ptr()) };
+        let err = unsafe {
+            sys::mpv_render_context_create(&mut ctx, self.mpv.ctx.as_ptr(), params.as_mut_ptr())
+        };
         if err < 0 || ctx.is_null() {
             return Err(PlayerError::Render(err));
         }
@@ -289,9 +307,20 @@ impl Player {
             let f = unsafe { &*(data as *const Box<dyn Fn() + Send>) };
             f();
         }
-        unsafe { sys::mpv_render_context_set_update_callback(ctx, Some(trampoline), callback as *mut c_void) };
+        unsafe {
+            sys::mpv_render_context_set_update_callback(
+                ctx,
+                Some(trampoline),
+                callback as *mut c_void,
+            )
+        };
 
-        Ok(GlRenderer { ctx, callback, get_integerv, _mpv: self.mpv.clone() })
+        Ok(GlRenderer {
+            ctx,
+            callback,
+            get_integerv,
+            _mpv: self.mpv.clone(),
+        })
     }
 }
 
@@ -318,7 +347,12 @@ impl GlRenderer {
         }
         // Clear pending update flags so mpv keeps calling the update callback.
         unsafe { sys::mpv_render_context_update(self.ctx) };
-        let mut fbo = sys::mpv_opengl_fbo { fbo, w: width as c_int, h: height as c_int, internal_format: 0 };
+        let mut fbo = sys::mpv_opengl_fbo {
+            fbo,
+            w: width as c_int,
+            h: height as c_int,
+            internal_format: 0,
+        };
         let mut flip: c_int = 1;
         let mut block: c_int = 0;
         let mut params = [
@@ -334,7 +368,10 @@ impl GlRenderer {
                 type_: sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
                 data: &mut block as *mut _ as *mut c_void,
             },
-            sys::mpv_render_param { type_: 0, data: ptr::null_mut() },
+            sys::mpv_render_param {
+                type_: 0,
+                data: ptr::null_mut(),
+            },
         ];
         let err = unsafe { sys::mpv_render_context_render(self.ctx, params.as_mut_ptr()) };
         if err < 0 {

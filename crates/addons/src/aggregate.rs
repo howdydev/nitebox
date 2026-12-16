@@ -66,7 +66,10 @@ pub struct Aggregated<T> {
 
 impl<T> Default for Aggregated<T> {
     fn default() -> Self {
-        Self { results: Vec::new(), errors: Vec::new() }
+        Self {
+            results: Vec::new(),
+            errors: Vec::new(),
+        }
     }
 }
 
@@ -120,7 +123,11 @@ struct Job {
 
 impl Aggregator {
     pub fn new(http: reqwest::Client) -> Self {
-        Self { http, timeout: DEFAULT_TIMEOUT, cache: None }
+        Self {
+            http,
+            timeout: DEFAULT_TIMEOUT,
+            cache: None,
+        }
     }
 
     /// Per-add-on timeout (default 5 s).
@@ -134,7 +141,14 @@ impl Aggregator {
         self
     }
 
-    fn job(&self, addon: &InstalledAddon, resource: &'static str, type_: &str, id: &str, extra: &[(&str, &str)]) -> Job {
+    fn job(
+        &self,
+        addon: &InstalledAddon,
+        resource: &'static str,
+        type_: &str,
+        id: &str,
+        extra: &[(&str, &str)],
+    ) -> Job {
         let path = resource_path(resource, type_, id, Some(extra));
         Job {
             addon_id: addon.manifest.id.clone(),
@@ -160,7 +174,8 @@ impl Aggregator {
             async move {
                 let outcome = match &job.client {
                     Ok(client) => {
-                        let fetch = fetch_cached::<T>(client, cache.as_deref(), job.resource, &job.path);
+                        let fetch =
+                            fetch_cached::<T>(client, cache.as_deref(), job.resource, &job.path);
                         match tokio::time::timeout(timeout, fetch).await {
                             Ok(Ok(v)) => Ok(map(v).await),
                             Ok(Err(e)) => Err(FailureKind::Request(e.to_string())),
@@ -175,7 +190,11 @@ impl Aggregator {
         let mut out = Aggregated::default();
         for (job, outcome) in join_all(futs).await {
             match outcome {
-                Ok(value) => out.results.push(Tagged { addon_id: job.addon_id, addon_name: job.addon_name, value }),
+                Ok(value) => out.results.push(Tagged {
+                    addon_id: job.addon_id,
+                    addon_name: job.addon_name,
+                    value,
+                }),
                 Err(kind) => {
                     tracing::debug!(addon = %job.addon_id, request = %job.request, error = %kind, "add-on failed");
                     out.errors.push(AddonFailure {
@@ -203,7 +222,10 @@ impl Aggregator {
         extra: &[(&str, &str)],
     ) -> Aggregated<CatalogPage> {
         let mut jobs = Vec::new();
-        for addon in addons.iter().filter(|a| a.enabled && a.manifest.supports("catalog", type_, None)) {
+        for addon in addons
+            .iter()
+            .filter(|a| a.enabled && a.manifest.supports("catalog", type_, None))
+        {
             for cat in addon.manifest.catalogs.iter().filter(|c| c.type_ == type_) {
                 if catalog_id.is_some_and(|id| id != cat.id) || !extras_match(cat, extra) {
                     continue;
@@ -212,7 +234,11 @@ impl Aggregator {
                 job.request = format!("catalog/{type_}/{}", cat.id);
                 let (cid, cname) = (cat.id.clone(), cat.name.clone());
                 jobs.push((job, move |r: CatalogResponse| async move {
-                    CatalogPage { catalog_id: cid, catalog_name: cname, metas: r.metas }
+                    CatalogPage {
+                        catalog_id: cid,
+                        catalog_name: cname,
+                        metas: r.metas,
+                    }
                 }));
             }
         }
@@ -220,19 +246,39 @@ impl Aggregator {
     }
 
     /// Meta for one item from every add-on that can describe it.
-    pub async fn meta(&self, addons: &[InstalledAddon], type_: &str, id: &str) -> Aggregated<MetaItem> {
+    pub async fn meta(
+        &self,
+        addons: &[InstalledAddon],
+        type_: &str,
+        id: &str,
+    ) -> Aggregated<MetaItem> {
         let jobs = self
             .supporting(addons, "meta", type_, id)
-            .map(|a| (self.job(a, "meta", type_, id, &[]), |r: MetaResponse| async move { r.meta }))
+            .map(|a| {
+                (
+                    self.job(a, "meta", type_, id, &[]),
+                    |r: MetaResponse| async move { r.meta },
+                )
+            })
             .collect();
         self.run(jobs).await
     }
 
     /// Streams for one item from every add-on that offers them.
-    pub async fn streams(&self, addons: &[InstalledAddon], type_: &str, id: &str) -> Aggregated<Vec<Stream>> {
+    pub async fn streams(
+        &self,
+        addons: &[InstalledAddon],
+        type_: &str,
+        id: &str,
+    ) -> Aggregated<Vec<Stream>> {
         let jobs = self
             .supporting(addons, "stream", type_, id)
-            .map(|a| (self.job(a, "stream", type_, id, &[]), |r: StreamResponse| async move { r.streams }))
+            .map(|a| {
+                (
+                    self.job(a, "stream", type_, id, &[]),
+                    |r: StreamResponse| async move { r.streams },
+                )
+            })
             .collect();
         self.run(jobs).await
     }
@@ -247,7 +293,12 @@ impl Aggregator {
     ) -> Aggregated<Vec<Subtitle>> {
         let jobs = self
             .supporting(addons, "subtitles", type_, id)
-            .map(|a| (self.job(a, "subtitles", type_, id, extra), |r: SubtitlesResponse| async move { r.subtitles }))
+            .map(|a| {
+                (
+                    self.job(a, "subtitles", type_, id, extra),
+                    |r: SubtitlesResponse| async move { r.subtitles },
+                )
+            })
             .collect();
         self.run(jobs).await
     }
@@ -259,13 +310,21 @@ impl Aggregator {
         type_: &'a str,
         id: &'a str,
     ) -> impl Iterator<Item = &'a InstalledAddon> + 'a {
-        addons.iter().filter(move |a| a.enabled && a.manifest.supports(resource, type_, Some(id)))
+        addons
+            .iter()
+            .filter(move |a| a.enabled && a.manifest.supports(resource, type_, Some(id)))
     }
 }
 
 fn extras_match(cat: &ManifestCatalog, extra: &[(&str, &str)]) -> bool {
-    let all_known = extra.iter().all(|(k, _)| cat.extra.iter().any(|e| e.name == *k));
-    let required_given = cat.extra.iter().filter(|e| e.is_required).all(|e| extra.iter().any(|(k, _)| *k == e.name));
+    let all_known = extra
+        .iter()
+        .all(|(k, _)| cat.extra.iter().any(|e| e.name == *k));
+    let required_given = cat
+        .extra
+        .iter()
+        .filter(|e| e.is_required)
+        .all(|e| extra.iter().any(|(k, _)| *k == e.name));
     all_known && required_given
 }
 
@@ -283,12 +342,19 @@ async fn fetch_cached<T: DeserializeOwned>(
     let cached = cache.load(&url);
     let freshness = cached.as_ref().map(|e| e.freshness(unix_now()));
     if let (Some(entry), Some(Freshness::Fresh | Freshness::StaleRevalidate)) = (&cached, freshness)
-        && let Ok(v) = serde_json::from_value::<T>(entry.body.clone()) {
-            if freshness == Some(Freshness::StaleRevalidate) {
-                spawn_revalidate(client.clone(), cache.clone(), resource.to_owned(), path.to_owned(), url);
-            }
-            return Ok(v);
+        && let Ok(v) = serde_json::from_value::<T>(entry.body.clone())
+    {
+        if freshness == Some(Freshness::StaleRevalidate) {
+            spawn_revalidate(
+                client.clone(),
+                cache.clone(),
+                resource.to_owned(),
+                path.to_owned(),
+                url,
+            );
         }
+        return Ok(v);
+    }
     match client.get_bytes(path).await {
         Ok(body) => {
             let value = serde_json::from_slice(&body)?;
@@ -305,7 +371,13 @@ async fn fetch_cached<T: DeserializeOwned>(
     }
 }
 
-fn spawn_revalidate(client: AddonClient, cache: ResponseCache, resource: String, path: String, url: String) {
+fn spawn_revalidate(
+    client: AddonClient,
+    cache: ResponseCache,
+    resource: String,
+    path: String,
+    url: String,
+) {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(async move {
             if let Ok(body) = client.get_bytes(&path).await {
@@ -326,7 +398,12 @@ mod tests {
             name: None,
             extra: extra
                 .iter()
-                .map(|(n, r)| CatalogExtra { name: (*n).into(), is_required: *r, options: None, options_limit: None })
+                .map(|(n, r)| CatalogExtra {
+                    name: (*n).into(),
+                    is_required: *r,
+                    options: None,
+                    options_limit: None,
+                })
                 .collect(),
         }
     }
@@ -338,6 +415,9 @@ mod tests {
         assert!(extras_match(&cat(&[("search", false)]), &[]));
         assert!(extras_match(&cat(&[("search", false)]), &[("search", "x")]));
         assert!(!extras_match(&cat(&[("search", true)]), &[]));
-        assert!(extras_match(&cat(&[("search", true), ("skip", false)]), &[("search", "x"), ("skip", "20")]));
+        assert!(extras_match(
+            &cat(&[("search", true), ("skip", false)]),
+            &[("search", "x"), ("skip", "20")]
+        ));
     }
 }

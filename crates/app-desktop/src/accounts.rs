@@ -37,7 +37,10 @@ impl Target {
 
     /// Whether sign-in is by API key rather than a code.
     pub fn uses_api_key(self) -> bool {
-        matches!(self, Target::Debrid(DebridService::Premiumize | DebridService::TorBox))
+        matches!(
+            self,
+            Target::Debrid(DebridService::Premiumize | DebridService::TorBox)
+        )
     }
 }
 
@@ -53,12 +56,27 @@ pub enum Request {
 
 pub enum Event {
     /// Show this code and where to enter it.
-    Code { target: Target, url: String, code: String },
+    Code {
+        target: Target,
+        url: String,
+        code: String,
+    },
     /// Ask for an API key; `url` is where to find it.
-    NeedsKey { target: Target, url: String },
-    SignedIn { target: Target, who: Option<String> },
-    SignedOut { target: Target },
-    Failed { target: Target, message: String },
+    NeedsKey {
+        target: Target,
+        url: String,
+    },
+    SignedIn {
+        target: Target,
+        who: Option<String>,
+    },
+    SignedOut {
+        target: Target,
+    },
+    Failed {
+        target: Target,
+        message: String,
+    },
 }
 
 pub fn spawn(services: Services) -> (std_mpsc::Sender<Request>, std_mpsc::Receiver<Event>) {
@@ -67,7 +85,10 @@ pub fn spawn(services: Services) -> (std_mpsc::Sender<Request>, std_mpsc::Receiv
     std::thread::Builder::new()
         .name("accounts".into())
         .spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
             let (tx, mut rx) = mpsc::unbounded_channel();
             std::thread::spawn(move || {
                 while let Ok(r) = req_rx.recv() {
@@ -102,7 +123,10 @@ pub fn spawn(services: Services) -> (std_mpsc::Sender<Request>, std_mpsc::Receiv
 }
 
 fn fail(ev: &std_mpsc::Sender<Event>, target: Target, message: impl Into<String>) {
-    let _ = ev.send(Event::Failed { target, message: message.into() });
+    let _ = ev.send(Event::Failed {
+        target,
+        message: message.into(),
+    });
 }
 
 async fn start(services: Services, ev: std_mpsc::Sender<Event>, target: Target) {
@@ -113,8 +137,15 @@ async fn start(services: Services, ev: std_mpsc::Sender<Event>, target: Target) 
                 Ok(c) => c,
                 Err(e) => return fail(&ev, target, format!("Couldn't reach Real-Debrid: {e}")),
             };
-            let url = code.direct_verification_url.clone().unwrap_or_else(|| code.verification_url.clone());
-            let _ = ev.send(Event::Code { target, url, code: code.user_code.clone() });
+            let url = code
+                .direct_verification_url
+                .clone()
+                .unwrap_or_else(|| code.verification_url.clone());
+            let _ = ev.send(Event::Code {
+                target,
+                url,
+                code: code.user_code.clone(),
+            });
             match auth.wait(&code).await {
                 Ok(token) => {
                     let creds = realdebrid::Credentials::OAuth(token);
@@ -133,7 +164,11 @@ async fn start(services: Services, ev: std_mpsc::Sender<Event>, target: Target) 
                 Ok(p) => p,
                 Err(e) => return fail(&ev, target, format!("Couldn't reach AllDebrid: {e}")),
             };
-            let _ = ev.send(Event::Code { target, url: pin.user_url.clone(), code: pin.pin.clone() });
+            let _ = ev.send(Event::Code {
+                target,
+                url: pin.user_url.clone(),
+                code: pin.pin.clone(),
+            });
             match auth.wait(&pin).await {
                 Ok(key) => {
                     if let Err(e) = services.accounts.set_token(target.account(), &key) {
@@ -145,7 +180,10 @@ async fn start(services: Services, ev: std_mpsc::Sender<Event>, target: Target) 
             }
         }
         Target::Debrid(s) => {
-            let _ = ev.send(Event::NeedsKey { target, url: kind_of(s).api_key_url().to_owned() });
+            let _ = ev.send(Event::NeedsKey {
+                target,
+                url: kind_of(s).api_key_url().to_owned(),
+            });
         }
         Target::Trakt => {
             let Some((id, secret)) = services.config.trakt() else {
@@ -160,7 +198,11 @@ async fn start(services: Services, ev: std_mpsc::Sender<Event>, target: Target) 
                 Ok(c) => c,
                 Err(e) => return fail(&ev, target, format!("Couldn't reach Trakt: {e}")),
             };
-            let _ = ev.send(Event::Code { target, url: code.verification_url.clone(), code: code.user_code.clone() });
+            let _ = ev.send(Event::Code {
+                target,
+                url: code.verification_url.clone(),
+                code: code.user_code.clone(),
+            });
             match auth.wait(&code).await {
                 Ok(token) => match services.accounts.set_json(Account::Trakt, &token) {
                     Ok(()) => {
@@ -186,18 +228,29 @@ async fn api_key(services: Services, ev: std_mpsc::Sender<Event>, target: Target
         Ok(info) if !info.premium => fail(&ev, target, "That account has no premium subscription."),
         Ok(info) => match services.accounts.set_token(target.account(), &key) {
             Ok(()) => {
-                let _ = ev.send(Event::SignedIn { target, who: info.username });
+                let _ = ev.send(Event::SignedIn {
+                    target,
+                    who: info.username,
+                });
             }
             Err(e) => fail(&ev, target, format!("Couldn't save the key: {e}")),
         },
-        Err(e) => fail(&ev, target, format!("{} didn't accept that key: {e}", target.name())),
+        Err(e) => fail(
+            &ev,
+            target,
+            format!("{} didn't accept that key: {e}", target.name()),
+        ),
     }
 }
 
 /// After a code sign-in: read the account name for the confirmation.
 async fn finish(services: &Services, ev: &std_mpsc::Sender<Event>, target: Target, token: &str) {
     let Target::Debrid(s) = target else { return };
-    let who = provider_from_token(kind_of(s), token).account().await.ok().and_then(|i| i.username);
+    let who = provider_from_token(kind_of(s), token)
+        .account()
+        .await
+        .ok()
+        .and_then(|i| i.username);
     let _ = services;
     let _ = ev.send(Event::SignedIn { target, who });
 }

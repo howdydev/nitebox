@@ -21,8 +21,8 @@
 use anyhow::{Context, bail};
 use mp_addons::ranking::VideoCodec;
 use mp_addons::{
-    AddonClient, AddonManager, Aggregated, Aggregator, CachePolicy, InstallOutcome, MetaPreview, OnDuplicate,
-    RankingConfig, ResponseCache, StreamSource, rank_by,
+    AddonClient, AddonManager, Aggregated, Aggregator, CachePolicy, InstallOutcome, MetaPreview,
+    OnDuplicate, RankingConfig, ResponseCache, StreamSource, rank_by,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -72,11 +72,18 @@ fn parse_args(args: Vec<String>) -> anyhow::Result<(Opts, Vec<String>)> {
             "--no-cache" => opts.no_cache = true,
             "--reject-duplicate" => opts.reject_duplicate = true,
             "--timeout" => {
-                let secs: f64 = value("--timeout")?.parse().context("--timeout takes seconds")?;
-                opts.timeout = Some(Duration::try_from_secs_f64(secs).context("--timeout takes seconds")?);
+                let secs: f64 = value("--timeout")?
+                    .parse()
+                    .context("--timeout takes seconds")?;
+                opts.timeout =
+                    Some(Duration::try_from_secs_f64(secs).context("--timeout takes seconds")?);
             }
             "--search" => opts.search = Some(value("--search")?),
-            "--cached" => opts.cached.extend(value("--cached")?.split(',').map(|h| h.trim().to_ascii_lowercase())),
+            "--cached" => opts.cached.extend(
+                value("--cached")?
+                    .split(',')
+                    .map(|h| h.trim().to_ascii_lowercase()),
+            ),
             "--codecs" => {
                 let list = value("--codecs")?;
                 let codecs = list
@@ -95,7 +102,9 @@ fn parse_args(args: Vec<String>) -> anyhow::Result<(Opts, Vec<String>)> {
 
 /// `%LOCALAPPDATA%\media-player` on Windows, the XDG data dir elsewhere.
 fn default_data_dir() -> anyhow::Result<PathBuf> {
-    Ok(dirs::data_local_dir().context("no local data directory; pass --data-dir")?.join("media-player"))
+    Ok(dirs::data_local_dir()
+        .context("no local data directory; pass --data-dir")?
+        .join("media-player"))
 }
 
 fn is_url(s: &str) -> bool {
@@ -115,12 +124,18 @@ async fn main() -> anyhow::Result<()> {
     // Commands that talk to one add-on directly and need no data dir.
     match args.as_slice() {
         ["manifest", url] => {
-            let manifest = AddonClient::new(url)?.manifest().await.context("fetching manifest")?;
+            let manifest = AddonClient::new(url)?
+                .manifest()
+                .await
+                .context("fetching manifest")?;
             println!("{}", serde_json::to_string_pretty(&manifest)?);
             return Ok(());
         }
         ["catalog", url, type_, id] if is_url(url) => {
-            let catalog = AddonClient::new(url)?.catalog(type_, id).await.context("fetching catalog")?;
+            let catalog = AddonClient::new(url)?
+                .catalog(type_, id)
+                .await
+                .context("fetching catalog")?;
             for m in &catalog.metas {
                 print_meta_preview(m);
             }
@@ -143,18 +158,27 @@ async fn main() -> anyhow::Result<()> {
         agg = agg.with_timeout(t);
     }
     if !opts.no_cache {
-        agg = agg.with_cache(ResponseCache::new(data_dir.join("cache"), CachePolicy::default()));
+        agg = agg.with_cache(ResponseCache::new(
+            data_dir.join("cache"),
+            CachePolicy::default(),
+        ));
     }
 
     match args.as_slice() {
         ["addon", "install", url] => {
-            let policy = if opts.reject_duplicate { OnDuplicate::Reject } else { OnDuplicate::Update };
+            let policy = if opts.reject_duplicate {
+                OnDuplicate::Reject
+            } else {
+                OnDuplicate::Update
+            };
             let (id, outcome) = mgr.install(url, policy).await?;
             let m = &mgr.get(&id).expect("just installed").manifest;
             let label = format!("{} {} ({})", m.name, m.version, m.id);
             match outcome {
                 InstallOutcome::Installed => println!("installed {label}"),
-                InstallOutcome::Updated { previous_version } => println!("updated {label} (was {previous_version})"),
+                InstallOutcome::Updated { previous_version } => {
+                    println!("updated {label} (was {previous_version})")
+                }
             }
         }
         ["addon", "list"] => {
@@ -196,12 +220,25 @@ async fn main() -> anyhow::Result<()> {
             println!("moved {id} to position {}", pos.max(1));
         }
         ["catalog", type_, rest @ ..] if rest.len() <= 1 => {
-            let extra: Vec<(&str, &str)> = opts.search.as_deref().map(|s| ("search", s)).into_iter().collect();
-            let r = agg.catalogs(mgr.addons(), type_, rest.first().copied(), &extra).await;
+            let extra: Vec<(&str, &str)> = opts
+                .search
+                .as_deref()
+                .map(|s| ("search", s))
+                .into_iter()
+                .collect();
+            let r = agg
+                .catalogs(mgr.addons(), type_, rest.first().copied(), &extra)
+                .await;
             for t in &r.results {
                 let page = &t.value;
                 let name = page.catalog_name.as_deref().unwrap_or(&page.catalog_id);
-                println!("== {} / {} [{}] ({} items)", t.addon_name, name, page.catalog_id, page.metas.len());
+                println!(
+                    "== {} / {} [{}] ({} items)",
+                    t.addon_name,
+                    name,
+                    page.catalog_id,
+                    page.metas.len()
+                );
                 for m in &page.metas {
                     print!("   ");
                     print_meta_preview(m);
@@ -215,7 +252,11 @@ async fn main() -> anyhow::Result<()> {
                 let m = &t.value;
                 println!("== {} ({})", t.addon_name, t.addon_id);
                 println!("{} [{}]", m.name, m.id);
-                for (k, v) in [("released", &m.release_info), ("runtime", &m.runtime), ("description", &m.description)] {
+                for (k, v) in [
+                    ("released", &m.release_info),
+                    ("runtime", &m.runtime),
+                    ("description", &m.description),
+                ] {
                     if let Some(v) = v {
                         println!("  {k}: {v}");
                     }
@@ -239,7 +280,9 @@ async fn main() -> anyhow::Result<()> {
         ["streams", type_, id] => {
             let r = agg.streams(mgr.addons(), type_, id).await;
             let config = match &opts.codecs {
-                Some(c) => RankingConfig { codec_preference: c.clone() },
+                Some(c) => RankingConfig {
+                    codec_preference: c.clone(),
+                },
                 None => RankingConfig::default(),
             };
             let ranked = rank_by(r.flatten_streams(), |s| &s.stream, &opts.cached, &config);
@@ -258,7 +301,11 @@ async fn main() -> anyhow::Result<()> {
                     StreamSource::External { .. } => "external",
                 };
                 let badges = rs.attrs.badges();
-                let badges = if badges.is_empty() { String::new() } else { format!("[{}] ", badges.join("] [")) };
+                let badges = if badges.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{}] ", badges.join("] ["))
+                };
                 println!("{:>3}. {badges}{kind} via {}", i + 1, rs.item.addon_id);
                 println!("       {label}");
             }
@@ -293,7 +340,11 @@ fn report<T>(r: &Aggregated<T>) {
     for e in &r.errors {
         eprintln!("error: {e}");
     }
-    eprintln!("{} add-on response(s), {} error(s)", r.results.len(), r.errors.len());
+    eprintln!(
+        "{} add-on response(s), {} error(s)",
+        r.results.len(),
+        r.errors.len()
+    );
     if r.results.is_empty() && r.errors.is_empty() {
         eprintln!("no enabled add-on supports this request (see `devtool addon list`)");
     }

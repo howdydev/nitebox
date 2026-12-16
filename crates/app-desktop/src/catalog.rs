@@ -37,8 +37,19 @@ impl Item {
             Kind::Series { seasons } => format!("{seasons} seasons"),
         };
         let year = (self.year > 0).then(|| self.year.to_string());
-        let genres = (!self.genres.is_empty()).then(|| self.genres.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
-        [year, (!length.is_empty()).then_some(length), genres].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+        let genres = (!self.genres.is_empty()).then(|| {
+            self.genres
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        });
+        [year, (!length.is_empty()).then_some(length), genres]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 }
 
@@ -107,88 +118,386 @@ const fn s(n: u8) -> Kind {
 
 fn items() -> Vec<Item> {
     vec![
-        item!(1, "The Glass Meridian", 2025, s(2), "16+", 52, ["Sci-fi", "Mystery"],
-            "A survey crew mapping a frozen moon finds a perfectly straight line of glass running pole to pole, and a signal that answers back in their own voices."),
-        item!(2, "Northbound Static", 2024, M, "16+", 112, ["Thriller"],
-            "A night-shift radio host starts receiving calls from a listener who describes tomorrow's headlines in uncomfortable detail."),
-        item!(3, "Lanterns Over Marrow Bay", 2023, M, "12+", 104, ["Drama"],
-            "Three sisters return to the fishing town they swore they'd never see again to finish the festival their mother started."),
-        item!(4, "Tidewater Protocol", 2025, s(3), "16+", 48, ["Thriller", "Drama"],
-            "When a coastal city's flood barrier is sabotaged, a junior engineer becomes the only person who knows how the system really works."),
-        item!(5, "The Quiet Cartographer", 2022, M, "PG", 121, ["Drama"],
-            "An aging mapmaker sets out to chart the last unmapped valley in the country before a highway erases it for good."),
-        item!(6, "Halcyon Drift", 2026, s(1), "12+", 55, ["Sci-fi", "Adventure"],
-            "The crew of a salvage hauler drifting between colonies discovers that the derelict they just towed aboard is still under warranty, and still occupied."),
-        item!(7, "Saltlight", 2024, M, "12+", 96, ["Romance", "Drama"],
-            "Two strangers keep missing each other at the same seaside lighthouse, one summer at a time, for ten years."),
-        item!(8, "A Field Guide to Small Moons", 2025, M, "All", 88, ["Documentary", "Science"],
-            "Astronomers, amateurs and one very patient telescope make the case for the forgotten rocks that circle our neighbouring planets."),
-        item!(9, "Copperline", 2023, s(4), "18+", 58, ["Crime", "Drama"],
-            "In a mining town run on favours, a bookkeeper realises the ledgers she keeps are the only thing holding the peace together."),
-        item!(10, "The Ninth Orchard", 2024, M, "12+", 117, ["Fantasy", "Adventure"],
-            "A young grafter inherits an orchard where every tree bears fruit from a different century, and a neighbour who wants the ninth one burned."),
-        item!(11, "Paper Satellites", 2026, M, "PG", 99, ["Comedy", "Drama"],
-            "A retired engineer and her teenage grandson try to launch a homemade satellite from a backyard in the suburbs. The neighbours have notes."),
-        item!(12, "Undertow Radio", 2025, s(2), "16+", 45, ["Mystery"],
-            "A true-crime podcaster reopens a case from her hometown and finds the town would much rather she didn't."),
-        item!(13, "Velvet Engine", 2024, M, "16+", 126, ["Action", "Thriller"],
-            "A getaway driver with a perfect record is hired for one last job: drive a stolen prototype across three borders without ever stopping."),
-        item!(14, "Embers: A Kitchen Story", 2025, s(1), "All", 32, ["Documentary", "Food"],
-            "Six cooks, one wood-fired oven and a year in a mountain restaurant that has no menu and never closes."),
-        item!(15, "The Long Hum", 2023, M, "All", 84, ["Documentary", "Music"],
-            "Sound recordists travel to the quietest places on Earth and find that none of them are actually quiet."),
-        item!(16, "Polar Hours", 2024, M, "All", 92, ["Documentary", "Nature"],
-            "A winter-long portrait of a research station where the sun sets in October and the crew must keep each other sane until spring."),
-        item!(17, "Signal From Wren Island", 2025, M, "12+", 109, ["Sci-fi", "Mystery"],
-            "A lighthouse keeper's daughter decodes a pattern in the island's foghorn that no one has ever programmed."),
-        item!(18, "Monsoon Ledger", 2026, s(1), "16+", 50, ["Drama"],
-            "A family trading house weathers one catastrophic rainy season, three inheritance disputes and a very persistent auditor."),
-        item!(19, "Kitefall", 2023, M, "PG", 101, ["Adventure", "Family"],
-            "Two siblings follow a runaway kite across an entire province, collecting a ragtag crew of fellow chasers along the way."),
-        item!(20, "The Borrowed Coast", 2022, M, "12+", 115, ["Romance"],
-            "An architect restoring a seaside hotel falls for the one guest who refuses to leave before the work begins."),
-        item!(21, "Ironwood Season", 2025, s(2), "16+", 54, ["Western", "Drama"],
-            "On a frontier logging claim, a widow and her two hired hands hold their ground against a railway that wants the valley."),
-        item!(22, "Second Sun Over Vela", 2026, M, "12+", 132, ["Sci-fi"],
-            "When a colony world gains a second sun overnight, a botanist has forty days to convince everyone the crops will not survive the summer."),
-        item!(23, "The Last Night Ferry", 2024, M, "16+", 98, ["Thriller"],
-            "Twelve passengers, one crossing, and a captain who insists the ferry left port with thirteen."),
-        item!(24, "Fathom Kids", 2025, s(3), "All", 22, ["Animation", "Family"],
-            "A crew of young divers runs an undersea rescue service from a bathtub-shaped submarine."),
-        item!(25, "Glasshouse Weather", 2023, M, "12+", 108, ["Drama"],
-            "A botanist caring for a failing greenhouse and a stubborn father learns that some climates cannot be controlled."),
-        item!(26, "Low Orbit Lullaby", 2026, M, "All", 87, ["Animation", "Sci-fi"],
-            "A maintenance robot on a space station adopts the station's last houseplant and sets out to find it some proper sunlight."),
-        item!(27, "Ten Thousand Starlings", 2024, M, "All", 79, ["Documentary", "Nature"],
-            "One winter, one city and the vast flocks that paint its evening sky, filmed over four years."),
-        item!(28, "The Cinder Archive", 2025, s(2), "16+", 47, ["Mystery", "Drama"],
-            "An archivist restoring fire-damaged records finds a file that describes a fire that has not happened yet."),
-        item!(29, "Brightwater Relay", 2024, M, "PG", 106, ["Sports", "Drama"],
-            "A small-town swimming club with four members and no pool enters the national relay championship."),
-        item!(30, "Hollow Tide", 2023, M, "18+", 94, ["Horror"],
-            "Every spring tide, a coastal village loses one hour that nobody can remember. This year, someone kept a camera running."),
-        item!(31, "Mapmakers of the Deep", 2026, M, "All", 90, ["Documentary", "Science"],
-            "Oceanographers race to chart the seabed before it is claimed, using drones, old sonar and a great deal of coffee."),
-        item!(32, "The Patient Garden", 2025, M, "All", 76, ["Documentary"],
-            "A gardener plants a woodland she will never see grown and films every season of the first decade."),
-        item!(33, "Quarry Lights", 2026, M, "12+", 103, ["Drama"],
-            "When the town quarry floods, the teenagers who swim there at night are the only ones who notice the lights beneath the water."),
-        item!(34, "Starboard Hearts", 2024, s(2), "12+", 28, ["Comedy"],
-            "The staff of a luxury cruise ship that never seems to reach port keep the guests happy and the bilge pumps running."),
-        item!(35, "The Ninefold Gate", 2026, s(1), "16+", 60, ["Fantasy", "Drama"],
-            "Nine kingdoms share one gate and one rule: it opens once a generation. This generation, it opens twice."),
-        item!(36, "Cobalt Summer", 2023, M, "12+", 97, ["Drama", "Coming of age"],
-            "The summer before university, four friends restore a wrecked sailboat and plan a trip none of their parents know about."),
+        item!(
+            1,
+            "The Glass Meridian",
+            2025,
+            s(2),
+            "16+",
+            52,
+            ["Sci-fi", "Mystery"],
+            "A survey crew mapping a frozen moon finds a perfectly straight line of glass running pole to pole, and a signal that answers back in their own voices."
+        ),
+        item!(
+            2,
+            "Northbound Static",
+            2024,
+            M,
+            "16+",
+            112,
+            ["Thriller"],
+            "A night-shift radio host starts receiving calls from a listener who describes tomorrow's headlines in uncomfortable detail."
+        ),
+        item!(
+            3,
+            "Lanterns Over Marrow Bay",
+            2023,
+            M,
+            "12+",
+            104,
+            ["Drama"],
+            "Three sisters return to the fishing town they swore they'd never see again to finish the festival their mother started."
+        ),
+        item!(
+            4,
+            "Tidewater Protocol",
+            2025,
+            s(3),
+            "16+",
+            48,
+            ["Thriller", "Drama"],
+            "When a coastal city's flood barrier is sabotaged, a junior engineer becomes the only person who knows how the system really works."
+        ),
+        item!(
+            5,
+            "The Quiet Cartographer",
+            2022,
+            M,
+            "PG",
+            121,
+            ["Drama"],
+            "An aging mapmaker sets out to chart the last unmapped valley in the country before a highway erases it for good."
+        ),
+        item!(
+            6,
+            "Halcyon Drift",
+            2026,
+            s(1),
+            "12+",
+            55,
+            ["Sci-fi", "Adventure"],
+            "The crew of a salvage hauler drifting between colonies discovers that the derelict they just towed aboard is still under warranty, and still occupied."
+        ),
+        item!(
+            7,
+            "Saltlight",
+            2024,
+            M,
+            "12+",
+            96,
+            ["Romance", "Drama"],
+            "Two strangers keep missing each other at the same seaside lighthouse, one summer at a time, for ten years."
+        ),
+        item!(
+            8,
+            "A Field Guide to Small Moons",
+            2025,
+            M,
+            "All",
+            88,
+            ["Documentary", "Science"],
+            "Astronomers, amateurs and one very patient telescope make the case for the forgotten rocks that circle our neighbouring planets."
+        ),
+        item!(
+            9,
+            "Copperline",
+            2023,
+            s(4),
+            "18+",
+            58,
+            ["Crime", "Drama"],
+            "In a mining town run on favours, a bookkeeper realises the ledgers she keeps are the only thing holding the peace together."
+        ),
+        item!(
+            10,
+            "The Ninth Orchard",
+            2024,
+            M,
+            "12+",
+            117,
+            ["Fantasy", "Adventure"],
+            "A young grafter inherits an orchard where every tree bears fruit from a different century, and a neighbour who wants the ninth one burned."
+        ),
+        item!(
+            11,
+            "Paper Satellites",
+            2026,
+            M,
+            "PG",
+            99,
+            ["Comedy", "Drama"],
+            "A retired engineer and her teenage grandson try to launch a homemade satellite from a backyard in the suburbs. The neighbours have notes."
+        ),
+        item!(
+            12,
+            "Undertow Radio",
+            2025,
+            s(2),
+            "16+",
+            45,
+            ["Mystery"],
+            "A true-crime podcaster reopens a case from her hometown and finds the town would much rather she didn't."
+        ),
+        item!(
+            13,
+            "Velvet Engine",
+            2024,
+            M,
+            "16+",
+            126,
+            ["Action", "Thriller"],
+            "A getaway driver with a perfect record is hired for one last job: drive a stolen prototype across three borders without ever stopping."
+        ),
+        item!(
+            14,
+            "Embers: A Kitchen Story",
+            2025,
+            s(1),
+            "All",
+            32,
+            ["Documentary", "Food"],
+            "Six cooks, one wood-fired oven and a year in a mountain restaurant that has no menu and never closes."
+        ),
+        item!(
+            15,
+            "The Long Hum",
+            2023,
+            M,
+            "All",
+            84,
+            ["Documentary", "Music"],
+            "Sound recordists travel to the quietest places on Earth and find that none of them are actually quiet."
+        ),
+        item!(
+            16,
+            "Polar Hours",
+            2024,
+            M,
+            "All",
+            92,
+            ["Documentary", "Nature"],
+            "A winter-long portrait of a research station where the sun sets in October and the crew must keep each other sane until spring."
+        ),
+        item!(
+            17,
+            "Signal From Wren Island",
+            2025,
+            M,
+            "12+",
+            109,
+            ["Sci-fi", "Mystery"],
+            "A lighthouse keeper's daughter decodes a pattern in the island's foghorn that no one has ever programmed."
+        ),
+        item!(
+            18,
+            "Monsoon Ledger",
+            2026,
+            s(1),
+            "16+",
+            50,
+            ["Drama"],
+            "A family trading house weathers one catastrophic rainy season, three inheritance disputes and a very persistent auditor."
+        ),
+        item!(
+            19,
+            "Kitefall",
+            2023,
+            M,
+            "PG",
+            101,
+            ["Adventure", "Family"],
+            "Two siblings follow a runaway kite across an entire province, collecting a ragtag crew of fellow chasers along the way."
+        ),
+        item!(
+            20,
+            "The Borrowed Coast",
+            2022,
+            M,
+            "12+",
+            115,
+            ["Romance"],
+            "An architect restoring a seaside hotel falls for the one guest who refuses to leave before the work begins."
+        ),
+        item!(
+            21,
+            "Ironwood Season",
+            2025,
+            s(2),
+            "16+",
+            54,
+            ["Western", "Drama"],
+            "On a frontier logging claim, a widow and her two hired hands hold their ground against a railway that wants the valley."
+        ),
+        item!(
+            22,
+            "Second Sun Over Vela",
+            2026,
+            M,
+            "12+",
+            132,
+            ["Sci-fi"],
+            "When a colony world gains a second sun overnight, a botanist has forty days to convince everyone the crops will not survive the summer."
+        ),
+        item!(
+            23,
+            "The Last Night Ferry",
+            2024,
+            M,
+            "16+",
+            98,
+            ["Thriller"],
+            "Twelve passengers, one crossing, and a captain who insists the ferry left port with thirteen."
+        ),
+        item!(
+            24,
+            "Fathom Kids",
+            2025,
+            s(3),
+            "All",
+            22,
+            ["Animation", "Family"],
+            "A crew of young divers runs an undersea rescue service from a bathtub-shaped submarine."
+        ),
+        item!(
+            25,
+            "Glasshouse Weather",
+            2023,
+            M,
+            "12+",
+            108,
+            ["Drama"],
+            "A botanist caring for a failing greenhouse and a stubborn father learns that some climates cannot be controlled."
+        ),
+        item!(
+            26,
+            "Low Orbit Lullaby",
+            2026,
+            M,
+            "All",
+            87,
+            ["Animation", "Sci-fi"],
+            "A maintenance robot on a space station adopts the station's last houseplant and sets out to find it some proper sunlight."
+        ),
+        item!(
+            27,
+            "Ten Thousand Starlings",
+            2024,
+            M,
+            "All",
+            79,
+            ["Documentary", "Nature"],
+            "One winter, one city and the vast flocks that paint its evening sky, filmed over four years."
+        ),
+        item!(
+            28,
+            "The Cinder Archive",
+            2025,
+            s(2),
+            "16+",
+            47,
+            ["Mystery", "Drama"],
+            "An archivist restoring fire-damaged records finds a file that describes a fire that has not happened yet."
+        ),
+        item!(
+            29,
+            "Brightwater Relay",
+            2024,
+            M,
+            "PG",
+            106,
+            ["Sports", "Drama"],
+            "A small-town swimming club with four members and no pool enters the national relay championship."
+        ),
+        item!(
+            30,
+            "Hollow Tide",
+            2023,
+            M,
+            "18+",
+            94,
+            ["Horror"],
+            "Every spring tide, a coastal village loses one hour that nobody can remember. This year, someone kept a camera running."
+        ),
+        item!(
+            31,
+            "Mapmakers of the Deep",
+            2026,
+            M,
+            "All",
+            90,
+            ["Documentary", "Science"],
+            "Oceanographers race to chart the seabed before it is claimed, using drones, old sonar and a great deal of coffee."
+        ),
+        item!(
+            32,
+            "The Patient Garden",
+            2025,
+            M,
+            "All",
+            76,
+            ["Documentary"],
+            "A gardener plants a woodland she will never see grown and films every season of the first decade."
+        ),
+        item!(
+            33,
+            "Quarry Lights",
+            2026,
+            M,
+            "12+",
+            103,
+            ["Drama"],
+            "When the town quarry floods, the teenagers who swim there at night are the only ones who notice the lights beneath the water."
+        ),
+        item!(
+            34,
+            "Starboard Hearts",
+            2024,
+            s(2),
+            "12+",
+            28,
+            ["Comedy"],
+            "The staff of a luxury cruise ship that never seems to reach port keep the guests happy and the bilge pumps running."
+        ),
+        item!(
+            35,
+            "The Ninefold Gate",
+            2026,
+            s(1),
+            "16+",
+            60,
+            ["Fantasy", "Drama"],
+            "Nine kingdoms share one gate and one rule: it opens once a generation. This generation, it opens twice."
+        ),
+        item!(
+            36,
+            "Cobalt Summer",
+            2023,
+            M,
+            "12+",
+            97,
+            ["Drama", "Coming of age"],
+            "The summer before university, four friends restore a wrecked sailboat and plan a trip none of their parents know about."
+        ),
     ]
 }
 
 fn entries(ids: &[u32]) -> Vec<Entry> {
-    ids.iter().map(|&item| Entry { item, progress: None, episode: None }).collect()
+    ids.iter()
+        .map(|&item| Entry {
+            item,
+            progress: None,
+            episode: None,
+        })
+        .collect()
 }
 
 /// The mock home catalog.
 pub fn mock() -> Catalog {
-    let resume = |item, progress, episode| Entry { item, progress: Some(progress), episode };
+    let resume = |item, progress, episode| Entry {
+        item,
+        progress: Some(progress),
+        episode,
+    };
     let rows = vec![
         Row {
             title: "Continue watching".into(),
@@ -229,22 +538,42 @@ pub fn mock() -> Catalog {
             entries: entries(&[5, 25, 33, 20, 3, 36, 18, 11, 12, 9]),
         },
     ];
-    Catalog { items: items(), rows }
+    Catalog {
+        items: items(),
+        rows,
+    }
 }
 
 const EPISODE_TITLES: &[&str] = &[
-    "Arrival", "The Second Line", "Cold Light", "Old Maps", "Undertow", "The Quiet Hour",
-    "Static", "Northern Glass", "What the Tide Left", "Return Signal", "Lantern Season", "The Last Survey",
+    "Arrival",
+    "The Second Line",
+    "Cold Light",
+    "Old Maps",
+    "Undertow",
+    "The Quiet Hour",
+    "Static",
+    "Northern Glass",
+    "What the Tide Left",
+    "Return Signal",
+    "Lantern Season",
+    "The Last Survey",
 ];
 
 /// Mock episode list for a series (8 episodes per season).
 pub fn episodes(item: &Item) -> Vec<Episode> {
-    let Kind::Series { seasons } = item.kind else { return Vec::new() };
+    let Kind::Series { seasons } = item.kind else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for season in 1..=u32::from(seasons) {
         for number in 1..=8u32 {
-            let k = (item.id as usize * 7 + season as usize * 3 + number as usize) % EPISODE_TITLES.len();
-            out.push(Episode { season, number, title: EPISODE_TITLES[k].to_owned() });
+            let k = (item.id as usize * 7 + season as usize * 3 + number as usize)
+                % EPISODE_TITLES.len();
+            out.push(Episode {
+                season,
+                number,
+                title: EPISODE_TITLES[k].to_owned(),
+            });
         }
     }
     out
@@ -274,8 +603,14 @@ mod tests {
         assert_eq!(fmt_runtime(120), "2 h");
         assert_eq!(fmt_runtime(112), "1 h 52 min");
         let c = mock();
-        assert_eq!(c.item(2).unwrap().meta_line(), "2024 · 1 h 52 min · Thriller");
-        assert_eq!(c.item(1).unwrap().meta_line(), "2025 · 2 seasons · Sci-fi, Mystery");
+        assert_eq!(
+            c.item(2).unwrap().meta_line(),
+            "2024 · 1 h 52 min · Thriller"
+        );
+        assert_eq!(
+            c.item(1).unwrap().meta_line(),
+            "2025 · 2 seasons · Sci-fi, Mystery"
+        );
     }
 
     #[test]
@@ -312,7 +647,11 @@ impl ContinueEntry {
                 meta: cw.item.clone(),
                 progress: Some(p.fraction() as f32),
                 episode: p.video.season.zip(p.video.episode),
-                runtime_min: if p.duration_ms == REMOTE_PROGRESS_SCALE { 0 } else { (p.duration_ms / 60_000).clamp(0, 6000) as u16 },
+                runtime_min: if p.duration_ms == REMOTE_PROGRESS_SCALE {
+                    0
+                } else {
+                    (p.duration_ms / 60_000).clamp(0, 6000) as u16
+                },
             },
             ContinueKind::NextUp { after } => Self {
                 meta: cw.item.clone(),
@@ -333,7 +672,10 @@ impl Catalog {
     }
 
     /// Like [`Catalog::from_pages`], with a "Continue watching" row first.
-    pub fn from_parts(resume: Vec<ContinueEntry>, pages: Vec<(String, mp_core::addons::CatalogPage)>) -> Catalog {
+    pub fn from_parts(
+        resume: Vec<ContinueEntry>,
+        pages: Vec<(String, mp_core::addons::CatalogPage)>,
+    ) -> Catalog {
         use std::collections::HashMap;
         let mut items: Vec<Item> = Vec::new();
         let mut index: HashMap<(String, String), u32> = HashMap::new();
@@ -343,10 +685,18 @@ impl Catalog {
             let id = items.len() as u32 + 1;
             index.insert((c.meta.kind.clone(), c.meta.id.clone()), id);
             items.push(item_from_library(id, &c));
-            entries.push(Entry { item: id, progress: c.progress, episode: c.episode });
+            entries.push(Entry {
+                item: id,
+                progress: c.progress,
+                episode: c.episode,
+            });
         }
         if !entries.is_empty() {
-            rows.push(Row { title: "Continue watching".into(), style: RowStyle::Landscape, entries });
+            rows.push(Row {
+                title: "Continue watching".into(),
+                style: RowStyle::Landscape,
+                entries,
+            });
         }
         for (title, page) in pages {
             if rows.len() >= MAX_ROWS {
@@ -364,10 +714,18 @@ impl Catalog {
                         id
                     }
                 };
-                entries.push(Entry { item: id, progress: None, episode: None });
+                entries.push(Entry {
+                    item: id,
+                    progress: None,
+                    episode: None,
+                });
             }
             if !entries.is_empty() {
-                rows.push(Row { title, style: RowStyle::Poster, entries });
+                rows.push(Row {
+                    title,
+                    style: RowStyle::Poster,
+                    entries,
+                });
             }
         }
         Catalog { items, rows }
@@ -394,8 +752,17 @@ fn item_from_library(id: u32, c: &ContinueEntry) -> Item {
     Item {
         id,
         title: m.name.clone(),
-        year: m.year.as_deref().and_then(|y| y.get(..4)).and_then(|y| y.parse().ok()).unwrap_or(0),
-        kind: if m.kind == "series" { Kind::Series { seasons: 0 } } else { Kind::Movie },
+        year: m
+            .year
+            .as_deref()
+            .and_then(|y| y.get(..4))
+            .and_then(|y| y.parse().ok())
+            .unwrap_or(0),
+        kind: if m.kind == "series" {
+            Kind::Series { seasons: 0 }
+        } else {
+            Kind::Movie
+        },
         rating: String::new(),
         runtime_min: c.runtime_min,
         genres: Vec::new(),
@@ -419,13 +786,21 @@ fn item_from_preview(id: u32, m: mp_core::addons::MetaPreview) -> Item {
         .and_then(|r| r.split_whitespace().next())
         .and_then(|n| n.parse().ok())
         .unwrap_or(0);
-    let kind = if m.type_ == "series" { Kind::Series { seasons: 0 } } else { Kind::Movie };
+    let kind = if m.type_ == "series" {
+        Kind::Series { seasons: 0 }
+    } else {
+        Kind::Movie
+    };
     Item {
         id,
         title: m.name,
         year,
         kind,
-        rating: m.imdb_rating.filter(|r| !r.is_empty()).map(|r| format!("★ {r}")).unwrap_or_default(),
+        rating: m
+            .imdb_rating
+            .filter(|r| !r.is_empty())
+            .map(|r| format!("★ {r}"))
+            .unwrap_or_default(),
         runtime_min,
         genres: m.genres,
         description: m.description.unwrap_or_default(),
@@ -451,17 +826,30 @@ mod addon_tests {
 
     #[test]
     fn pages_become_rows_with_shared_items() {
-        let page = |id: &str, metas| CatalogPage { catalog_id: id.into(), catalog_name: Some("Top".into()), metas };
+        let page = |id: &str, metas| CatalogPage {
+            catalog_id: id.into(),
+            catalog_name: Some("Top".into()),
+            metas,
+        };
         let c = Catalog::from_pages(vec![
-            ("A".into(), page("a", vec![preview("x:1", "One"), preview("x:2", "Two")])),
-            ("B".into(), page("b", vec![preview("x:2", "Two"), preview("x:3", "Three")])),
+            (
+                "A".into(),
+                page("a", vec![preview("x:1", "One"), preview("x:2", "Two")]),
+            ),
+            (
+                "B".into(),
+                page("b", vec![preview("x:2", "Two"), preview("x:3", "Three")]),
+            ),
             ("Empty".into(), page("c", vec![])),
         ]);
         assert_eq!(c.rows.len(), 2, "empty pages are dropped");
         assert_eq!(c.items.len(), 3, "x:2 is shared");
         assert_eq!(c.rows[0].entries[1].item, c.rows[1].entries[0].item);
         let one = c.item(1).unwrap();
-        assert_eq!((one.year, one.runtime_min, one.rating.as_str()), (2008, 96, "★ 7.1"));
+        assert_eq!(
+            (one.year, one.runtime_min, one.rating.as_str()),
+            (2008, 96, "★ 7.1")
+        );
         assert_eq!(one.backdrop_url, None, "only http(s) artwork");
         assert_eq!(one.meta_line(), "2008 · 1 h 36 min · Drama");
     }

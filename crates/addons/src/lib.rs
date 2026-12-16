@@ -13,9 +13,14 @@ pub mod manager;
 pub mod models;
 pub mod ranking;
 
-pub use aggregate::{AddonFailure, AddonStream, Aggregated, Aggregator, CatalogPage, FailureKind, Tagged};
+pub use aggregate::{
+    AddonFailure, AddonStream, Aggregated, Aggregator, CatalogPage, FailureKind, Tagged,
+};
 pub use cache::{CachePolicy, ResponseCache};
 pub use client::{AddonClient, AddonError};
-pub use manager::{AddonManager, InstallOutcome, InstalledAddon, ManagerError, OnDuplicate, ValidationError, validate_manifest};
+pub use manager::{
+    AddonManager, InstallOutcome, InstalledAddon, ManagerError, OnDuplicate, ValidationError,
+    validate_manifest,
+};
 pub use models::*;
 pub use ranking::{Ranked, RankingConfig, StreamAttributes, rank_by, rank_streams};

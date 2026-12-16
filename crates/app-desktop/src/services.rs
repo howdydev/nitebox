@@ -31,7 +31,8 @@ impl Services {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!("settings: {e}; using defaults in a temporary file");
-                SettingsStore::open(std::env::temp_dir().join("media-player-settings.json")).expect("temporary settings file")
+                SettingsStore::open(std::env::temp_dir().join("media-player-settings.json"))
+                    .expect("temporary settings file")
             }
         };
         let (store, accounts_persistent) = default_store();
@@ -57,7 +58,10 @@ impl Services {
     }
 
     pub fn settings(&self) -> Settings {
-        self.settings.lock().map(|s| s.get().clone()).unwrap_or_default()
+        self.settings
+            .lock()
+            .map(|s| s.get().clone())
+            .unwrap_or_default()
     }
 
     pub fn update_settings(&self, f: impl FnOnce(&mut Settings)) {
@@ -70,15 +74,21 @@ impl Services {
 
     /// The signed-in debrid service, if any (first in the usual order).
     pub fn debrid_service(&self) -> Option<DebridService> {
-        DebridService::ALL
-            .into_iter()
-            .find(|s| self.accounts.is_signed_in(Account::Debrid(*s)).unwrap_or(false))
+        DebridService::ALL.into_iter().find(|s| {
+            self.accounts
+                .is_signed_in(Account::Debrid(*s))
+                .unwrap_or(false)
+        })
     }
 
     /// A client for the signed-in debrid service.
     pub fn debrid_provider(&self) -> Option<Arc<dyn DebridProvider>> {
         let service = self.debrid_service()?;
-        let token = self.accounts.token(Account::Debrid(service)).ok().flatten()?;
+        let token = self
+            .accounts
+            .token(Account::Debrid(service))
+            .ok()
+            .flatten()?;
         Some(provider_from_token(kind_of(service), &token))
     }
 }
