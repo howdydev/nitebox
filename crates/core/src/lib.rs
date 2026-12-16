@@ -5,6 +5,7 @@ pub use mp_debrid as debrid;
 pub use mp_library as library;
 pub use mp_net as net;
 pub use mp_player as player;
+pub use mp_skip as skip;
 pub use mp_streams as streams;
 pub use mp_subtitles as subtitles;
 pub use mp_sync as sync;

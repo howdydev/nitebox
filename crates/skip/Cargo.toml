@@ -1,0 +1,20 @@
+[package]
+name = "mp-skip"
+description = "Intro and credits detection: chapters, AniSkip and audio fingerprints"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+reqwest = { workspace = true, features = ["query"] }
+rustfft = "6.4.1"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+wiremock = "0.6"
+tempfile = "3"
