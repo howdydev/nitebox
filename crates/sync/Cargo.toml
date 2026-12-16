@@ -1,9 +1,21 @@
 [package]
 name = "mp-sync"
-description = "PC and TV sync (stub)"
+description = "Sync of watch state: Trakt, later PC and TV"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+mp-library.workspace = true
+reqwest = { workspace = true, features = ["query"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["time", "sync"] }
+time = { version = "0.3", features = ["parsing", "formatting"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+wiremock = "0.6"
