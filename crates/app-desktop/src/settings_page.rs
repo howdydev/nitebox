@@ -1145,14 +1145,14 @@ mod tests {
         );
         assert!(p.dialog.is_none());
         p.signed_in(rd, Some("liam".into()));
-        assert_eq!(p.views()[0].detail, "Signed in as liam");
+        assert_eq!(p.views()[p.focus].detail, "Signed in as liam");
         p.command(Command::Activate); // closes the "All set" dialog
         assert!(p.dialog.is_none());
         assert_eq!(
             p.command(Command::Activate).1,
             vec![Action::Account(AccountAction::SignOut(rd))]
         );
-        assert_eq!(p.views()[0].value, "Sign in");
+        assert_eq!(p.views()[p.focus].value, "Sign in");
     }
 
     #[test]
