@@ -1,0 +1,48 @@
+[package]
+name = "app-android"
+description = "Android TV front-end: the desktop app's UI and logic packaged as a NativeActivity"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Its own workspace: see the `exclude` note in the root Cargo.toml.
+[workspace]
+
+[lib]
+# Loaded by Android's NativeActivity as libmediaplayer.so. The crate root is
+# the desktop app's main.rs, so every module is shared; Android-only code
+# is src/android.rs, which main.rs includes on Android.
+name = "mediaplayer"
+crate-type = ["cdylib"]
+path = "../app-desktop/src/main.rs"
+
+# Keep these in step with crates/app-desktop/Cargo.toml and the root
+# [workspace.dependencies].
+[dependencies]
+mp-core = { path = "../core" }
+slint = { version = "1.19", features = ["backend-android-activity-06", "renderer-skia-opengl"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+dirs = "6"
+gilrs = "0.11"
+ndk-context = "0.1"
+
+# libmpv2-sys ships bindings generated for 64-bit targets only; regenerate
+# them for 32-bit ARM (armeabi-v7a). Needs libclang (cargo-ndk passes the
+# NDK sysroot to bindgen).
+[target.'cfg(target_pointer_width = "32")'.dependencies]
+libmpv2-sys = { version = "4.0.1", features = ["use-bindgen"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[dev-dependencies]
+serde_json = "1.0"
+
+[profile.dev.package."*"]
+opt-level = 2
