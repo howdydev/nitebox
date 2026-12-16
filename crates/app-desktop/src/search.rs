@@ -91,6 +91,9 @@ pub struct Search {
     pub sources: usize,
     pub pending: usize,
     pub errors: Vec<String>,
+    /// Grid line scrolled to. Follows keyboard, remote and wheel moves
+    /// only: the pointer never scrolls the page.
+    pub scroll: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +129,7 @@ impl Search {
             sources: 0,
             pending: 0,
             errors: Vec::new(),
+            scroll: 0,
         };
         s.rebuild_list();
         s
@@ -292,6 +296,7 @@ impl Search {
             self.lines = lines(&self.hits);
             self.list = FocusModel::new(self.lines.iter().map(|l| l.len).collect());
         }
+        self.scroll = self.scroll.min(self.list_lanes().saturating_sub(1));
         if let Some(f) = prev {
             let lane = f.lane.min(self.list_lanes().saturating_sub(1));
             if !self.list.focus_at(lane, f.col) {
@@ -315,6 +320,16 @@ impl Search {
     // ---- input -------------------------------------------------------------
 
     pub fn command(&mut self, cmd: Command) -> (bool, SearchAction) {
+        let out = self.command_inner(cmd);
+        if self.zone == Zone::List
+            && let Some(f) = self.list.focus()
+        {
+            self.scroll = f.lane;
+        }
+        out
+    }
+
+    fn command_inner(&mut self, cmd: Command) -> (bool, SearchAction) {
         match cmd {
             Command::Up | Command::Down | Command::Left | Command::Right => {
                 (true, self.navigate(cmd))
@@ -568,12 +583,11 @@ impl Search {
             return false;
         }
         self.zone = Zone::List;
-        self.list.go(if down { Move::Down } else { Move::Up })
-    }
-
-    /// Line index of the focus in the list (for scrolling), if any.
-    pub fn focused_line(&self) -> Option<usize> {
-        self.list.focus().map(|f| f.lane)
+        let moved = self.list.go(if down { Move::Down } else { Move::Up });
+        if let Some(f) = self.list.focus() {
+            self.scroll = f.lane;
+        }
+        moved
     }
 }
 

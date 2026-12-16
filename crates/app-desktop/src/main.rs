@@ -1292,7 +1292,7 @@ impl App {
             keys: ModelRc::new(VecModel::from(keys)),
             recents: ModelRc::new(VecModel::from(recents)),
             lines: ModelRc::new(VecModel::from(lines)),
-            scroll_line: s.focused_line().unwrap_or(0) as i32,
+            scroll_line: s.scroll as i32,
             footnote: footnote.into(),
         });
         if self.menu.is_none() && self.detail.is_none() {
