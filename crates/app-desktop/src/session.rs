@@ -103,6 +103,8 @@ pub struct Reported {
     pub duration: f64,
     pub paused: bool,
     pub buffered: Option<f64>,
+    /// mpv reached the end (with keep-open it pauses on the last frame).
+    pub eof: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -466,6 +468,8 @@ impl Session {
     /// otherwise a mock clock runs.
     pub fn tick(&mut self, dt: f64, reported: Option<Reported>) -> Vec<Effect> {
         let mut fx = Vec::new();
+        // Ignore a stale end-of-file right after switching episodes.
+        let eof = reported.is_some_and(|r| r.eof) && self.seek_hold <= 0.0;
         match reported.filter(|r| r.duration > 0.0) {
             Some(r) => {
                 self.real = true;
@@ -502,7 +506,7 @@ impl Session {
         }
 
         // Auto-advance when the countdown runs out.
-        if self.next_card_visible() && self.remaining() <= 0.3 {
+        if self.next_card_visible() && (self.remaining() <= 0.3 || eof) {
             self.skip_episode(1, &mut fx);
         }
         self.refresh_lanes();
@@ -579,6 +583,7 @@ impl Session {
         self.buffered = 0.0;
         self.next_dismissed = false;
         self.paused = false;
+        self.seek_hold = SEEK_HOLD;
         self.refresh_lanes();
         fx.push(Effect::Restart);
     }
@@ -779,6 +784,17 @@ mod tests {
     }
 
     #[test]
+    fn end_of_file_advances_even_if_short_of_the_duration() {
+        let mut s = series();
+        let r = Reported { position: 32.4, duration: 33.0, paused: true, buffered: None, eof: true };
+        assert_eq!(s.tick(0.1, Some(r)), vec![Effect::Restart]);
+        assert_eq!(s.episode, Some(1));
+        // The old file still reports EOF for a moment: no second skip.
+        assert!(s.tick(0.1, Some(r)).is_empty());
+        assert_eq!(s.episode, Some(1));
+    }
+
+    #[test]
     fn last_episode_and_movies_have_no_next() {
         let mut s = series();
         s.episode = Some(3);
@@ -794,7 +810,7 @@ mod tests {
     #[test]
     fn reported_state_overrides_the_mock_clock() {
         let mut s = series();
-        s.tick(1.0, Some(Reported { position: 12.0, duration: 33.0, paused: true, buffered: Some(20.0) }));
+        s.tick(1.0, Some(Reported { position: 12.0, duration: 33.0, paused: true, buffered: Some(20.0), eof: false }));
         assert!(s.real);
         assert_eq!((s.position, s.duration, s.paused, s.buffered), (12.0, 33.0, true, 20.0));
         s.tick(1.0, None);
@@ -805,7 +821,7 @@ mod tests {
     #[test]
     fn repeated_seeks_accumulate_while_mpv_reports_stale_time() {
         let mut s = series();
-        let at = |p| Some(Reported { position: p, duration: 600.0, paused: false, buffered: None });
+        let at = |p| Some(Reported { position: p, duration: 600.0, paused: false, buffered: None, eof: false });
         s.tick(0.1, at(100.0));
         assert_eq!(cmd(&mut s, Command::Right), vec![Effect::SeekTo(110.0)]);
         s.tick(0.1, at(100.1)); // mpv has not caught up yet

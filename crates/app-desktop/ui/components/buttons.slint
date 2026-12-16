@@ -107,9 +107,9 @@ export component IconButton {
         }
         if root.label != "": Text {
             x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2 + root.icon-size * 0.06;
+            y: (parent.height - self.height) / 2 + root.icon-size * 0.02;
             text: root.label;
-            font-size: root.icon-size * 0.34;
+            font-size: root.icon-size * 0.3;
             font-weight: Type.bold;
             color: root.focused ? Palette.on-light : Palette.text;
         }

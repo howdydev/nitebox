@@ -37,11 +37,12 @@ export component PlayerScreen inherits Rectangle {
         double-clicked => { PlayerBridge.surface-double-clicked(); }
     }
 
-    overlay := Rectangle {
+    // Scrims fade with the overlay but sit below the prompts, so the seek
+    // tooltip (in the overlay) can draw over the prompts.
+    Rectangle {
         opacity: root.shown ? 1 : 0;
         animate opacity { duration: Motion.overlay; easing: root.shown ? Motion.emphasized : Motion.exit; }
         visible: self.opacity > 0.01;
-
         // Scrims.
         Rectangle {
             height: parent.height * 0.3;
@@ -53,6 +54,39 @@ export component PlayerScreen inherits Rectangle {
             y: parent.height - self.height;
             background: @linear-gradient(180deg, #00000000 0%, #0000008c 45%, #000000e0 100%);
         }
+    }
+
+    // Prompts live outside the overlay so they show even when it is hidden.
+    // They sit above the title block, aligned right.
+    property <length> prompt-bottom: root.shown ? bottom.preferred-height + Space.md : Space.xxl;
+    animate prompt-bottom { duration: Motion.overlay; easing: Motion.emphasized; }
+
+    if root.view.show-skip-intro && !root.view.show-next-card: Button {
+        x: root.width - Space.page - self.width;
+        y: root.height - root.prompt-bottom - self.height;
+        text: "Skip intro";
+        icon: "chevron-right";
+        kind: "glass";
+        focused: root.f(root.lane-prompt, 0);
+        hovered => { FocusState.hover(FocusScopeId.player, root.lane-prompt, 0); }
+        clicked => { FocusState.activate(FocusScopeId.player, root.lane-prompt, 0); }
+    }
+
+    if root.view.show-next-card: NextEpisodeCard {
+        x: root.width - Space.page - self.width;
+        y: root.height - root.prompt-bottom - self.height;
+        lane: root.lane-prompt;
+        next-title: root.view.next-title;
+        next-line: root.view.next-line;
+        art: root.view.next-art;
+        remaining: root.view.next-remaining;
+        seconds: root.view.next-seconds;
+    }
+
+    overlay := Rectangle {
+        opacity: root.shown ? 1 : 0;
+        animate opacity { duration: Motion.overlay; easing: root.shown ? Motion.emphasized : Motion.exit; }
+        visible: self.opacity > 0.01;
 
         // Top bar.
         HorizontalLayout {
@@ -266,33 +300,6 @@ export component PlayerScreen inherits Rectangle {
                 }
             }
         }
-    }
-
-    // Prompts live outside the overlay so they show even when it is hidden.
-    // They sit above the title block, aligned right.
-    property <length> prompt-bottom: root.shown ? bottom.preferred-height + Space.md : Space.xxl;
-    animate prompt-bottom { duration: Motion.overlay; easing: Motion.emphasized; }
-
-    if root.view.show-skip-intro && !root.view.show-next-card: Button {
-        x: root.width - Space.page - self.width;
-        y: root.height - root.prompt-bottom - self.height;
-        text: "Skip intro";
-        icon: "chevron-right";
-        kind: "glass";
-        focused: root.f(root.lane-prompt, 0);
-        hovered => { FocusState.hover(FocusScopeId.player, root.lane-prompt, 0); }
-        clicked => { FocusState.activate(FocusScopeId.player, root.lane-prompt, 0); }
-    }
-
-    if root.view.show-next-card: NextEpisodeCard {
-        x: root.width - Space.page - self.width;
-        y: root.height - root.prompt-bottom - self.height;
-        lane: root.lane-prompt;
-        next-title: root.view.next-title;
-        next-line: root.view.next-line;
-        art: root.view.next-art;
-        remaining: root.view.next-remaining;
-        seconds: root.view.next-seconds;
     }
 
     if root.view.stats-visible: StatsCard {

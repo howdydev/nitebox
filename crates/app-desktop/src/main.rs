@@ -191,6 +191,7 @@ impl App {
             duration,
             paused: p.is_paused(),
             buffered: p.property_f64("demuxer-cache-time"),
+            eof: p.property_string("eof-reached").is_some_and(|v| v == "yes"),
         });
         if let Some(s) = self.session.as_mut() {
             let fx = s.tick(dt, reported);
