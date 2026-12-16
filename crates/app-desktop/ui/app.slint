@@ -1,78 +1,80 @@
-// The window background is drawn first, then the video (rendered by libmpv
-// in the BeforeRendering notifier), then everything below on top of it.
+// Root window. Draw order: window background, then the libmpv video
+// (rendered in the BeforeRendering notifier), then this scene on top.
+// The home screen is opaque and covers the video; the player screen is
+// transparent apart from its overlay.
+
+import { Theme, Palette } from "theme/tokens.slint";
+import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge } from "theme/types.slint";
+import { HomeScreen } from "screens/home.slint";
+import { PlayerScreen } from "screens/player.slint";
+
+export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, Theme }
+
 export component AppWindow inherits Window {
-    title: "media-player";
+    title: "media player";
     preferred-width: 1280px;
     preferred-height: 720px;
+    min-width: 960px;
+    min-height: 540px;
     background: #000000;
 
-    in property <bool> paused: false;
-    in property <string> status: "";
-    callback toggle-pause();
+    // Home.
+    in property <image> backdrop-a;
+    in property <image> backdrop-b;
+    in property <bool> backdrop-show-b;
+    in property <HeroData> hero;
+    in property <[RowData]> rows;
+    in property <[string]> tabs;
+    in property <int> active-tab;
 
-    fs := FocusScope {
+    // Player.
+    in property <bool> player-open;
+    in property <PlayerView> player;
+
+    // Every key press goes to Rust as a NavKey (see src/input.rs).
+    callback key(NavKey) -> bool;
+
+    changed width => { Theme.window-width = self.width; }
+    changed height => { Theme.window-height = self.height; }
+    init => {
+        Theme.window-width = self.width;
+        Theme.window-height = self.height;
+        keys.focus();
+    }
+
+    keys := FocusScope {
         key-pressed(event) => {
-            if (event.text == " " || event.text == "k") {
-                root.toggle-pause();
-                return accept;
-            }
+            if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) { return reject; }
+            if (event.text == Key.UpArrow) { return root.key(NavKey.up) ? accept : reject; }
+            if (event.text == Key.DownArrow) { return root.key(NavKey.down) ? accept : reject; }
+            if (event.text == Key.LeftArrow) { return root.key(NavKey.left) ? accept : reject; }
+            if (event.text == Key.RightArrow) { return root.key(NavKey.right) ? accept : reject; }
+            if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) { return root.key(NavKey.prev) ? accept : reject; }
+            if (event.text == Key.Tab) { return root.key(NavKey.next) ? accept : reject; }
+            if (event.text == Key.Return || event.text == "\n") { return root.key(NavKey.activate) ? accept : reject; }
+            if (event.text == Key.Escape || event.text == Key.Backspace) { return root.key(NavKey.back) ? accept : reject; }
+            if (event.text == " ") { return root.key(NavKey.play-pause) ? accept : reject; }
+            if (event.text == "f" || event.text == "F") { return root.key(NavKey.fullscreen) ? accept : reject; }
+            if (event.text == "m" || event.text == "M") { return root.key(NavKey.mute) ? accept : reject; }
+            if (event.text == "c" || event.text == "C") { return root.key(NavKey.subtitles) ? accept : reject; }
+            if (event.text == "a" || event.text == "A") { return root.key(NavKey.audio) ? accept : reject; }
+            if (event.text == "n" || event.text == "N") { return root.key(NavKey.next-episode) ? accept : reject; }
+            if (event.text == "i" || event.text == "I") { return root.key(NavKey.stats) ? accept : reject; }
             reject
         }
 
-        // Bottom overlay bar
-        Rectangle {
-            y: parent.height - self.height - 32px;
-            x: (parent.width - self.width) / 2;
-            width: 420px;
-            height: 88px;
-            border-radius: 44px;
-            background: #0e1116c0;
+        if !root.player-open: HomeScreen {
+            backdrop-a: root.backdrop-a;
+            backdrop-b: root.backdrop-b;
+            show-b: root.backdrop-show-b;
+            hero: root.hero;
+            rows: root.rows;
+            tabs: root.tabs;
+            active-tab: root.active-tab;
+        }
 
-            HorizontalLayout {
-                padding: 12px;
-                spacing: 18px;
-                alignment: start;
-
-                play := TouchArea {
-                    width: 64px;
-                    height: 64px;
-                    clicked => { root.toggle-pause(); }
-                    Rectangle {
-                        border-radius: 32px;
-                        background: play.pressed ? #c8ccd4 : (play.has-hover || fs.has-focus ? #ffffff : #e6e9ef);
-                        animate background { duration: 120ms; }
-                        // Icons are drawn as shapes so they don't depend on fonts.
-                        if root.paused: Path {
-                            width: 24px;
-                            height: 26px;
-                            x: (parent.width - self.width) / 2 + 3px;
-                            y: (parent.height - self.height) / 2;
-                            fill: #0e1116;
-                            viewbox-width: 24;
-                            viewbox-height: 26;
-                            commands: "M 0 0 L 24 13 L 0 26 Z";
-                        }
-                        if !root.paused: Rectangle {
-                            width: 22px;
-                            height: 24px;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            Rectangle { x: 0; width: 7px; background: #0e1116; border-radius: 2px; }
-                            Rectangle { x: parent.width - self.width; width: 7px; background: #0e1116; border-radius: 2px; }
-                        }
-                    }
-                }
-
-                Text {
-                    text: root.status;
-                    color: #e6e9ef;
-                    font-size: 16px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-            }
+        if root.player-open: PlayerScreen {
+            view: root.player;
         }
     }
-
-    init => { fs.focus(); }
 }

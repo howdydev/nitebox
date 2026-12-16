@@ -1,0 +1,125 @@
+import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion, Elevation } from "../theme/tokens.slint";
+import { Icon } from "icons.slint";
+import { FocusRingFrame } from "focus-ring.slint";
+
+// Pill button. `kind`: "primary" (accent fill), "secondary" (translucent
+// light fill) or "glass" (dark translucent fill, for use over video).
+// Focus is owned by the shared focus model: the parent passes `focused` and
+// routes `hovered` / `clicked` to FocusState.
+export component Button {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> kind: "primary";
+    in property <bool> focused;
+    in property <length> button-height: Sizes.control;
+    callback clicked();
+    callback hovered();
+
+    property <bool> primary: self.kind == "primary";
+    height: self.button-height;
+    min-width: self.button-height * 2;
+
+    body := Rectangle {
+        border-radius: self.height / 2;
+        transform-scale: root.focused ? FocusRing.control-scale : (touch.pressed ? 0.97 : 1.0);
+        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+        background: root.primary
+            ? (touch.pressed ? Palette.accent-pressed : Palette.accent)
+            : (root.focused ? Palette.text
+                : root.kind == "glass" ? (touch.has-hover ? #1d2129e6 : Palette.glass)
+                : (touch.has-hover ? #ffffff33 : #ffffff1f));
+        animate background { duration: Motion.fast; easing: Motion.standard; }
+        drop-shadow-blur: root.focused ? Elevation.e2-blur : 0;
+        drop-shadow-offset-y: root.focused ? Elevation.e2-y : 0;
+        drop-shadow-color: root.primary ? FocusRing.glow : Elevation.e1-color;
+
+        HorizontalLayout {
+            padding-left: root.icon != "" && root.text != "" ? Space.lg : Space.xl;
+            padding-right: Space.xl;
+            spacing: Space.sm;
+            alignment: center;
+            if root.icon != "": VerticalLayout {
+                alignment: center;
+                Icon {
+                    name: root.icon;
+                    size: Sizes.icon;
+                    color: root.primary || root.focused ? Palette.on-accent : Palette.text;
+                }
+            }
+            Text {
+                text: root.text;
+                font-family: Type.family-text;
+                font-size: Type.label;
+                font-weight: Type.semibold;
+                color: root.primary || root.focused ? Palette.on-accent : Palette.text;
+                vertical-alignment: center;
+            }
+        }
+
+        FocusRingFrame {
+            shown: root.focused && root.primary;
+            target-width: parent.width;
+            target-height: parent.height;
+            radius: parent.height / 2;
+        }
+
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move && !root.focused) { root.hovered(); }
+            }
+        }
+    }
+}
+
+// Circular icon-only button. `active` tints the icon with the accent (for
+// toggles such as mute or stats).
+export component IconButton {
+    in property <string> icon;
+    in property <bool> focused;
+    in property <bool> active;
+    in property <length> diameter: Sizes.control;
+    in property <length> icon-size: Sizes.icon;
+    in property <string> label;   // optional small text under the icon (e.g. "10")
+    in property <bool> glass: true;
+    callback clicked();
+    callback hovered();
+
+    width: self.diameter;
+    height: self.diameter;
+
+    Rectangle {
+        border-radius: self.height / 2;
+        transform-scale: root.focused ? FocusRing.control-scale : (touch.pressed ? 0.94 : 1.0);
+        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+        background: root.focused ? Palette.text : (touch.has-hover ? #ffffff33 : (root.glass ? #ffffff1a : transparent));
+        animate background { duration: Motion.fast; easing: Motion.standard; }
+        drop-shadow-blur: root.focused ? Elevation.e1-blur : 0;
+        drop-shadow-color: Elevation.e1-color;
+
+        Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            name: root.icon;
+            size: root.icon-size;
+            color: root.focused ? Palette.on-light : (root.active ? Palette.accent : Palette.text);
+        }
+        if root.label != "": Text {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 + root.icon-size * 0.02;
+            text: root.label;
+            font-size: root.icon-size * 0.3;
+            font-weight: Type.bold;
+            color: root.focused ? Palette.on-light : Palette.text;
+        }
+
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move && !root.focused) { root.hovered(); }
+            }
+        }
+    }
+}

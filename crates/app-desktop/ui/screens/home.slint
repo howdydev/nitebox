@@ -1,0 +1,200 @@
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme } from "../theme/tokens.slint";
+import { RowData, HeroData, FocusState, FocusScopeId, HomeBridge } from "../theme/types.slint";
+import { NavBar } from "../components/nav-bar.slint";
+import { Button, IconButton } from "../components/buttons.slint";
+import { ContentRow, RowMetrics } from "../components/content-row.slint";
+
+// Full-bleed backdrop with two layers that crossfade when `show-b` flips.
+component Backdrop {
+    in property <image> a;
+    in property <image> b;
+    in property <bool> show-b;
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.a;
+        image-fit: cover;
+        opacity: root.show-b ? 0 : 1;
+        animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
+    }
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.b;
+        image-fit: cover;
+        opacity: root.show-b ? 1 : 0;
+        animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
+    }
+    // Scrims: left for the hero text, bottom for the rows, top for the bar.
+    Rectangle { background: @linear-gradient(90deg, #0e1015f5 0%, #0e1015c8 32%, #0e101540 62%, #0e101500 85%); }
+    Rectangle { background: @linear-gradient(180deg, #0e101500 0%, #0e101500 34%, #0e1015d9 60%, #0e1015 78%); }
+    Rectangle { background: @linear-gradient(180deg, #0a0b0ea6 0%, #0a0b0e00 16%); }
+}
+
+// Small outlined tag, e.g. an age rating.
+component Tag inherits Rectangle {
+    in property <string> text;
+    width: t.preferred-width + Space.sm * 2;
+    height: t.preferred-height + Space.xxs;
+    border-radius: Radius.xs;
+    border-width: 1px;
+    border-color: Palette.outline-strong;
+    t := Text {
+        text: root.text;
+        font-size: Type.caption;
+        font-weight: Type.semibold;
+        color: Palette.text-dim;
+    }
+}
+
+export component HomeScreen inherits Rectangle {
+    in property <image> backdrop-a;
+    in property <image> backdrop-b;
+    in property <bool> show-b;
+    in property <HeroData> hero;
+    in property <[RowData]> rows;
+    in property <[string]> tabs;
+    in property <int> active-tab;
+
+    // Focus lanes in the home scope.
+    out property <int> nav-lane: 0;
+    out property <int> hero-lane: 1;
+    out property <int> first-row-lane: 2;
+
+    background: Palette.base;
+
+    Backdrop {
+        width: parent.width;
+        height: parent.height;
+        a: root.backdrop-a;
+        b: root.backdrop-b;
+        show-b: root.show-b;
+    }
+
+    property <int> focused-row: FocusState.scope == FocusScopeId.home && FocusState.lane >= root.first-row-lane ? FocusState.lane - root.first-row-lane : -1;
+    // Vertical scroll: the focused row is brought to the top of the rows area.
+    property <length> rows-scroll: root.focused-row < 0 || root.focused-row >= root.rows.length ? 0
+        : root.rows[root.focused-row].posters-before * RowMetrics.poster-row-height
+            + root.rows[root.focused-row].landscapes-before * RowMetrics.landscape-row-height;
+
+    VerticalLayout {
+        NavBar {
+            tabs: root.tabs;
+            active-tab: root.active-tab;
+            lane: root.nav-lane;
+        }
+
+        // Hero: details of the focused item.
+        VerticalLayout {
+            padding-left: Space.page;
+            padding-right: Space.page;
+            padding-top: Space.xl;
+            padding-bottom: Space.lg;
+            spacing: Space.sm;
+            alignment: start;
+
+            Text {
+                text: root.hero.eyebrow;
+                font-size: Type.caption;
+                font-weight: Type.bold;
+                letter-spacing: Type.tracking-wide;
+                color: Palette.accent;
+                overflow: elide;
+            }
+            Text {
+                text: root.hero.title;
+                font-family: Type.family-display;
+                font-size: Type.display;
+                font-weight: Type.heavy;
+                letter-spacing: Type.tracking-tight;
+                color: Palette.text;
+                wrap: word-wrap;
+                max-lines: 2;
+                overflow: elide;
+                max-width: max(Theme.window-width * 0.55, 560px * Theme.s);
+            }
+            HorizontalLayout {
+                spacing: Space.md;
+                alignment: start;
+                Text {
+                    text: root.hero.meta;
+                    font-size: Type.body;
+                    font-weight: Type.medium;
+                    color: Palette.text-dim;
+                    vertical-alignment: center;
+                }
+                if root.hero.rating != "": VerticalLayout {
+                    alignment: center;
+                    Tag { text: root.hero.rating; }
+                }
+            }
+            Text {
+                text: root.hero.description;
+                font-family: Type.family-text;
+                font-size: Type.body;
+                color: Palette.text-dim;
+                wrap: word-wrap;
+                max-lines: 3;
+                overflow: elide;
+                max-width: max(Theme.window-width * 0.45, 520px * Theme.s);
+            }
+            HorizontalLayout {
+                padding-top: Space.md;
+                spacing: Space.md;
+                alignment: start;
+                Button {
+                    text: "Play";
+                    icon: "play";
+                    kind: "primary";
+                    focused: FocusState.is(FocusScopeId.home, root.hero-lane, 0);
+                    hovered => { FocusState.hover(FocusScopeId.home, root.hero-lane, 0); }
+                    clicked => { FocusState.activate(FocusScopeId.home, root.hero-lane, 0); }
+                }
+                Button {
+                    text: "Details";
+                    icon: "info";
+                    kind: "secondary";
+                    focused: FocusState.is(FocusScopeId.home, root.hero-lane, 1);
+                    hovered => { FocusState.hover(FocusScopeId.home, root.hero-lane, 1); }
+                    clicked => { FocusState.activate(FocusScopeId.home, root.hero-lane, 1); }
+                }
+                IconButton {
+                    icon: root.hero.in-list ? "check" : "plus";
+                    active: root.hero.in-list;
+                    focused: FocusState.is(FocusScopeId.home, root.hero-lane, 2);
+                    hovered => { FocusState.hover(FocusScopeId.home, root.hero-lane, 2); }
+                    clicked => { FocusState.activate(FocusScopeId.home, root.hero-lane, 2); }
+                }
+            }
+        }
+
+        // Rows: vertically offset so the focused row sits at the top.
+        rows-area := Rectangle {
+            vertical-stretch: 1;
+            min-height: 0;
+            clip: true;
+
+            wheel := TouchArea {
+                scroll-event(e) => {
+                    if (e.delta-y < 0) { HomeBridge.wheel(1); return accept; }
+                    if (e.delta-y > 0) { HomeBridge.wheel(-1); return accept; }
+                    reject
+                }
+
+            Rectangle {
+                y: -root.rows-scroll;
+                // Tall enough to contain every row so they all receive pointer events.
+                height: root.rows.length * RowMetrics.landscape-row-height;
+                animate y { duration: Motion.slow; easing: Motion.emphasized; }
+                for row[i] in root.rows: ContentRow {
+                    y: row.posters-before * RowMetrics.poster-row-height + row.landscapes-before * RowMetrics.landscape-row-height;
+                    width: rows-area.width;
+                    data: row;
+                    lane: root.first-row-lane + i;
+                    row-active: i == root.focused-row;
+                }
+            }
+            }
+        }
+    }
+}

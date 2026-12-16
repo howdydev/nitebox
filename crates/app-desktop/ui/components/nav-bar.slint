@@ -1,0 +1,127 @@
+import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion } from "../theme/tokens.slint";
+import { FocusState, FocusScopeId } from "../theme/types.slint";
+import { Icon, BrandMark } from "icons.slint";
+import { IconButton } from "buttons.slint";
+
+// Text tab in the top bar. Focused: light pill. Active page: accent dot.
+component NavTab {
+    in property <string> text;
+    in property <bool> focused;
+    in property <bool> active;
+    callback clicked();
+    callback hovered();
+    height: Sizes.control-sm;
+    min-width: label.preferred-width + Space.lg * 2;
+    preferred-width: self.min-width;
+
+    pill := Rectangle {
+        border-radius: self.height / 2;
+        background: root.focused ? Palette.text : (touch.has-hover ? #ffffff1a : transparent);
+        transform-scale: root.focused ? FocusRing.control-scale : 1.0;
+        animate background { duration: Motion.fast; }
+        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+        label := Text {
+            text: root.text;
+            font-family: Type.family-text;
+            font-size: Type.label;
+            font-weight: root.active || root.focused ? Type.semibold : Type.medium;
+            color: root.focused ? Palette.on-light : (root.active ? Palette.text : Palette.text-dim);
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move && !root.focused) { root.hovered(); }
+            }
+        }
+    }
+    // Active-page marker.
+    Rectangle {
+        y: parent.height + Space.xxs;
+        x: (parent.width - self.width) / 2;
+        width: root.active ? Space.lg : 0;
+        height: max(2px, 4px * (Sizes.control-sm / 52px));
+        border-radius: self.height / 2;
+        background: Palette.accent;
+        opacity: root.active && !root.focused ? 1 : 0;
+        animate width, opacity { duration: Motion.base; easing: Motion.emphasized; }
+    }
+}
+
+// Top bar: brand on the left, page tabs, and search / settings on the right.
+// Focus lane 0 of the home scope: tabs first, then the two icon buttons.
+export component NavBar {
+    in property <[string]> tabs;
+    in property <int> active-tab;
+    in property <int> lane: 0;
+    height: Sizes.nav-height;
+
+    HorizontalLayout {
+        padding-left: Space.page;
+        padding-right: Space.page;
+        spacing: Space.xs;
+        alignment: stretch;
+
+        HorizontalLayout {
+            spacing: Space.sm;
+            padding-right: Space.xl;
+            horizontal-stretch: 0;
+            VerticalLayout {
+                alignment: center;
+                BrandMark { size: Sizes.control-sm * 0.78; }
+            }
+            Text {
+                text: "media player";
+                font-family: Type.family-display;
+                font-size: Type.title * 0.8;
+                font-weight: Type.bold;
+                letter-spacing: Type.tracking-tight;
+                color: Palette.text;
+                vertical-alignment: center;
+            }
+        }
+
+        for tab[i] in root.tabs: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            NavTab {
+                text: tab;
+                active: i == root.active-tab;
+                focused: FocusState.is(FocusScopeId.home, root.lane, i);
+                hovered => { FocusState.hover(FocusScopeId.home, root.lane, i); }
+                clicked => { FocusState.activate(FocusScopeId.home, root.lane, i); }
+            }
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            IconButton {
+                icon: "search";
+                diameter: Sizes.control-sm;
+                icon-size: Sizes.icon-sm;
+                glass: false;
+                focused: FocusState.is(FocusScopeId.home, root.lane, root.tabs.length);
+                hovered => { FocusState.hover(FocusScopeId.home, root.lane, root.tabs.length); }
+                clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.tabs.length); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            IconButton {
+                icon: "settings";
+                diameter: Sizes.control-sm;
+                icon-size: Sizes.icon-sm;
+                glass: false;
+                focused: FocusState.is(FocusScopeId.home, root.lane, root.tabs.length + 1);
+                hovered => { FocusState.hover(FocusScopeId.home, root.lane, root.tabs.length + 1); }
+                clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.tabs.length + 1); }
+            }
+        }
+    }
+}
