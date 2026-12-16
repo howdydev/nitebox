@@ -1,7 +1,7 @@
 //! Two-way sync between Trakt and the local library.
 //!
 //! One [`TraktSync::run`]:
-//! 1. **push**: plays recorded locally since the last sync go to Trakt's
+//! 1. **push**: plays recorded on this device since the last sync go to Trakt's
 //!    history (resume points go live through scrobbling instead);
 //! 2. **pull**: if `/sync/last_activities` changed since last time, watched
 //!    movies and episodes and paused items are merged into the library.
@@ -63,7 +63,9 @@ impl TraktSync {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         let mut plays = Vec::new();
-        for w in lib.watched_since(cursor)? {
+        // Only plays recorded on this device: plays that came from another
+        // device are pushed by that device, so none reaches Trakt twice.
+        for w in lib.watched_here_since(cursor)? {
             if w.watched_at > now_ms {
                 continue; // recorded during this sync; next time
             }

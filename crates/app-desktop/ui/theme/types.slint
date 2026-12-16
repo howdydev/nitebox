@@ -32,6 +32,8 @@ export struct RowData {
     // Number of poster / landscape rows above this one (for vertical offset).
     posters-before: int,
     landscapes-before: int,
+    // The row's add-on catalog can be browsed: "See all" button and tile.
+    see-all: bool,
 }
 
 export struct HeroData {
@@ -166,7 +168,7 @@ export struct DetailView {
 }
 
 // Focus scopes: one shared focus model, three scopes.
-export enum FocusScopeId { home, player, panel, detail, menu }
+export enum FocusScopeId { home, player, panel, detail, menu, discover, search }
 
 // The single focus state, owned by Rust (src/focus.rs). Components read it to
 // draw focus and report hover / click back through the callbacks.
@@ -178,6 +180,15 @@ export global FocusState {
     in property <bool> active: true;
     // The page's own focus, kept while a context menu is open over it, so
     // the page doesn't scroll away or lose its highlight under the menu.
+    // Bumped by Rust whenever a key, gamepad or remote command is handled.
+    // Pages scroll the focused element into view only on this, never on
+    // pointer hover (hover highlights but leaves the page where it is).
+    in property <int> key-seq: 0;
+    // The last input was the mouse: hover styling instead of the TV focus
+    // treatment where the two differ (e.g. nav tabs).
+    in property <bool> pointer-mode: false;
+    // Focus lane the pointer is over (rows show their arrows), -1 for none.
+    in-out property <int> hover-lane: -1;
     in property <FocusScopeId> base-scope: FocusScopeId.home;
     in property <int> base-lane: 0;
     in property <int> base-col: 0;
@@ -225,8 +236,38 @@ export global PlayerBridge {
 }
 
 // Home commands.
+// Discover / See all: a filterable, endless poster grid with a side panel.
+export struct DiscoverView {
+    open: bool,
+    title: string,
+    filters: [string],         // type, catalog, genre labels
+    dropdown: int,             // open filter, -1 none
+    options: [string],
+    option-selected: int,
+    state: int,                // 0 grid, 1 loading, 2 empty, 3 error
+    message: string,
+    loading-more: bool,
+    selected: int,             // selected card, -1 none
+    panel: bool,
+    p-title: string,
+    p-meta: string,
+    p-rating: string,
+    p-description: string,
+    p-genres: string,
+    p-cast: string,
+    p-directors: string,
+    p-backdrop: image,
+    p-buttons: [MenuItemData], // first is the main action
+}
+
+export global DiscoverBridge {
+    callback near-end();
+    callback double-clicked(int);
+}
+
 export global HomeBridge {
-    callback wheel(float);               // pixels, positive = down
+    // "See all" on the row in this focus lane.
+    callback see-all(int);
     // A navigation key pressed while the URL field has keyboard focus
     // (arrows other than Left/Right, Tab, Esc). Returns whether it was used.
     callback field-key(NavKey) -> bool;
@@ -234,4 +275,53 @@ export global HomeBridge {
     callback install();
     // Click outside the context menu.
     callback dismiss-menu();
+}
+
+// ---- Search screen ----------------------------------------------------------
+
+// One on-screen keyboard key. `x` and `span` are in key columns.
+export struct SearchKeyData {
+    label: string,
+    icon: string,
+    row: int,
+    col: int,
+    x: int,
+    span: int,
+}
+
+// One line of the results grid. `heading` is set on a group's first line.
+export struct SearchLineData {
+    heading: string,
+    count: string,
+    items: [CardData],
+    headings-before: int,
+}
+
+// Everything the search screen shows. Lanes in the search focus scope:
+// keyboard rows from 0, recent searches from 20, result lines from 40.
+export struct SearchView {
+    open: bool,
+    query: string,
+    // 0 idle (recent searches), 1 too short, 2 searching, 3 results,
+    // 4 no results, 5 nothing can search.
+    state: int,
+    // Small text at the right end of the field, e.g. "24 results".
+    status: string,
+    // Some sources still answering (results so far are shown).
+    busy: bool,
+    message: string,
+    detail: string,
+    keys: [SearchKeyData],
+    recents: [string],
+    lines: [SearchLineData],
+    // Line index the grid scrolls to.
+    scroll-line: int,
+    footnote: string,
+}
+
+export global SearchBridge {
+    callback wheel(float);               // pixels, positive = down
+    callback close();                    // back button (mouse)
+    callback clear-recents();
+    callback remove-recent(int);
 }

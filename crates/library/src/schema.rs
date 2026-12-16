@@ -51,6 +51,31 @@ const MIGRATIONS: &[&str] = &[
         value TEXT NOT NULL
     );
     "#,
+    // 1 -> 2: device sync (see `sync.rs`).
+    r#"
+    -- When library membership last changed (add or remove), so devices can
+    -- tell which change is newer.
+    ALTER TABLE items ADD COLUMN library_at INTEGER;
+    UPDATE items SET library_at = COALESCE(added_at, updated_at) WHERE in_library = 1;
+
+    -- Which device recorded the latest play: NULL is this device, else a
+    -- device id or 'external' (e.g. pulled from Trakt). Only this device's
+    -- own plays are pushed to Trakt, so a play never gets there twice.
+    ALTER TABLE watched ADD COLUMN origin TEXT;
+
+    -- Deletions that must spread to other devices: a cleared resume point
+    -- ('progress') or an unwatched mark ('watched'). Anything of that kind
+    -- for the video dated at or before `at` is gone.
+    CREATE TABLE tombstones (
+        kind     TEXT NOT NULL,
+        item_id  TEXT NOT NULL,
+        video_id TEXT NOT NULL,
+        at       INTEGER NOT NULL,
+        -- For an unwatch, the play count it removed.
+        plays    INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (kind, item_id, video_id)
+    );
+    "#,
 ];
 
 pub fn migrate(conn: &mut Connection) -> Result<(), LibraryError> {

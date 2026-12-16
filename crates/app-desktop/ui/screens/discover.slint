@@ -1,0 +1,484 @@
+// Discover / See all: filters on top, an endless poster grid, and a panel
+// for the selected title on the right. One focus scope (discover); lanes are
+// documented in src/discover.rs.
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing, Elevation } from "../theme/tokens.slint";
+import { DiscoverView, DiscoverBridge, CardData, FocusState, FocusScopeId } from "../theme/types.slint";
+import { Button, IconButton } from "../components/buttons.slint";
+import { PosterCard } from "../components/cards.slint";
+import { Tag } from "../components/backdrop.slint";
+import { Icon } from "../components/icons.slint";
+import { LoadingDots } from "detail.slint";
+
+// A filter button that opens a list of options.
+component Dropdown {
+    in property <string> text;
+    in property <bool> focused;
+    in property <bool> open;
+    callback clicked();
+    callback hovered();
+    property <bool> pill: root.focused && !FocusState.pointer-mode && !root.open;
+    height: Sizes.control-sm;
+    min-width: max(label.min-width + Space.lg * 2 + Sizes.icon-sm + Space.sm, 200px * Theme.s);
+    preferred-width: max(label.preferred-width + Space.lg * 2 + Sizes.icon-sm + Space.sm, 200px * Theme.s);
+    max-width: 360px * Theme.s;
+
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.pill ? Palette.text : (touch.has-hover || root.open || root.focused ? #ffffff26 : #ffffff12);
+        border-width: 1px;
+        border-color: root.open ? Palette.outline-strong : Palette.outline;
+        transform-scale: root.pill ? FocusRing.control-scale : 1;
+        animate background { duration: Motion.fast; }
+        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+        HorizontalLayout {
+            padding-left: Space.lg;
+            padding-right: Space.md;
+            spacing: Space.sm;
+            label := Text {
+                text: root.text;
+                font-family: Type.family-text;
+                font-size: Type.caption;
+                font-weight: Type.semibold;
+                color: root.pill ? Palette.on-light : Palette.text;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    name: "chevron-down";
+                    size: Sizes.icon-sm;
+                    color: root.pill ? Palette.on-light : Palette.text-dim;
+                }
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
+            }
+        }
+    }
+}
+
+// Small caps heading in the panel.
+component SectionLabel inherits Text {
+    font-size: Type.micro;
+    font-weight: Type.bold;
+    letter-spacing: Type.tracking-wide;
+    color: Palette.text-mute;
+}
+
+export component DiscoverScreen inherits Rectangle {
+    in property <DiscoverView> view;
+    in property <[CardData]> items;
+    out property <int> cols: max(2, floor((root.grid-w + root.gap) / (Sizes.poster-w * 0.82 + root.gap)));
+
+    property <bool> is-open: root.view.open;
+    visible: root.is-open;
+    background: Palette.base;
+
+    property <length> margin: Space.xxl;
+    property <length> panel-w: max(320px, min(root.width * 0.3, 560px * Theme.s));
+    property <length> panel-x: root.width - root.panel-w - Space.lg;
+    property <length> gap: Sizes.card-gap * 0.8;
+    property <length> bleed: Sizes.card-bleed * 0.6;
+    property <length> grid-x: root.margin;
+    property <length> grid-w: root.panel-x - root.margin * 1.5;
+    property <length> cell-w: (root.grid-w - (root.cols - 1) * root.gap) / root.cols;
+    property <length> cell-h: root.cell-w * 1.5;
+    property <length> row-h: root.cell-h + root.gap;
+    property <int> row-count: ceil(root.items.length / root.cols);
+    property <length> top-h: Sizes.nav-height;
+    property <length> view-h: root.height - root.top-h;
+    property <length> content-h: root.row-count * root.row-h + root.bleed * 2 + Space.huge;
+    property <length> max-scroll: max(0px, root.content-h - root.view-h);
+    in-out property <length> scroll;
+
+    property <bool> grid-focus: FocusState.active && FocusState.scope == FocusScopeId.discover && FocusState.lane == 1;
+
+    // Keep the focused card in view (keys and gamepad only).
+    function keep-focus-visible() {
+        if (!root.grid-focus) { return; }
+        let top = floor(FocusState.col / root.cols) * root.row-h;
+        if (top < root.scroll) {
+            root.scroll = top;
+        } else if (top + root.cell-h + root.bleed * 2 > root.scroll + root.view-h) {
+            root.scroll = top + root.cell-h + root.bleed * 2 - root.view-h;
+        }
+        root.scroll = clamp(root.scroll, 0px, root.max-scroll);
+    }
+    function check-end() {
+        if (root.is-open && root.view.state == 0 && root.scroll + root.view-h > root.content-h - root.row-h * 2) {
+            DiscoverBridge.near-end();
+        }
+    }
+    property <int> seq: FocusState.key-seq;
+    changed seq => { root.keep-focus-visible(); root.check-end(); }
+    changed scroll => { root.check-end(); }
+    changed content-h => { root.check-end(); }
+    changed max-scroll => { root.scroll = clamp(root.scroll, 0px, root.max-scroll); }
+    changed is-open => { root.scroll = 0; }
+    property <string> query-title: root.view.title + root.view.filters[0] + root.view.filters[1] + root.view.filters[2];
+    changed query-title => { root.scroll = 0; }
+
+    // Swallow clicks so nothing under the page reacts.
+    TouchArea { }
+
+    // ---- grid --------------------------------------------------------------
+    grid-clip := Rectangle {
+        x: root.grid-x - root.bleed;
+        y: root.top-h;
+        width: root.grid-w + root.bleed * 2;
+        height: root.view-h;
+        clip: true;
+
+        // The wheel scrolls the grid, anywhere over it.
+        TouchArea {
+            scroll-event(e) => {
+                if (abs(e.delta-x) > abs(e.delta-y)) { return reject; }
+                root.scroll = clamp(root.scroll - e.delta-y, 0px, root.max-scroll);
+                accept
+            }
+        }
+
+        Rectangle {
+            x: 0;
+            y: root.bleed - root.scroll;
+            width: parent.width;
+            height: root.content-h;
+            animate y { duration: 260ms; easing: cubic-bezier(0.2, 0.7, 0.2, 1); }
+
+            for item[i] in root.items: Rectangle {
+                property <bool> focused: FocusState.is(FocusScopeId.discover, 1, i);
+                property <bool> selected: i == root.view.selected;
+                x: root.bleed + mod(i, root.cols) * (root.cell-w + root.gap);
+                y: floor(i / root.cols) * root.row-h;
+                width: root.cell-w;
+                height: root.cell-h;
+                // Selection outline (the panel shows this title).
+                Rectangle {
+                    x: -FocusRing.gap - FocusRing.width;
+                    y: self.x;
+                    width: parent.width - self.x * 2;
+                    height: parent.height - self.y * 2;
+                    border-radius: Radius.md + FocusRing.gap + FocusRing.width;
+                    border-width: FocusRing.width;
+                    border-color: Palette.text;
+                    opacity: parent.selected && !parent.focused ? 0.85 : 0;
+                    animate opacity { duration: Motion.fast; }
+                }
+                PosterCard {
+                    width: parent.width;
+                    height: parent.height;
+                    data: item;
+                    focused: parent.focused;
+                    hovered => { FocusState.hover(FocusScopeId.discover, 1, i); }
+                    clicked => { FocusState.activate(FocusScopeId.discover, 1, i); }
+                    double-clicked => { DiscoverBridge.double-clicked(i); }
+                    context => { FocusState.context(FocusScopeId.discover, 1, i); }
+                }
+            }
+
+            if root.view.loading-more: Rectangle {
+                y: root.row-count * root.row-h + Space.lg;
+                height: Space.xxl;
+                LoadingDots { }
+            }
+        }
+
+        if root.view.state != 0: VerticalLayout {
+            alignment: center;
+            spacing: Space.md;
+            if root.view.state == 1: HorizontalLayout {
+                alignment: center;
+                LoadingDots { }
+            }
+            if root.view.state != 1: Text {
+                text: root.view.message;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                font-size: Type.body;
+                color: Palette.text-dim;
+            }
+        }
+    }
+
+    // ---- top bar -----------------------------------------------------------
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.panel-x;
+        height: root.top-h;
+        background: @linear-gradient(180deg, #0e1015ff 0%, #0e1015ff 75%, #0e101500 100%);
+        HorizontalLayout {
+            padding-left: root.margin - Space.sm;
+            padding-right: Space.lg;
+            spacing: Space.md;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: "back";
+                    diameter: Sizes.control-sm;
+                    icon-size: Sizes.icon-sm;
+                    glass: false;
+                    focused: FocusState.is(FocusScopeId.discover, 0, 0);
+                    hovered => { FocusState.hover(FocusScopeId.discover, 0, 0); }
+                    clicked => { FocusState.activate(FocusScopeId.discover, 0, 0); }
+                }
+            }
+            Text {
+                text: root.view.title;
+                font-family: Type.family-display;
+                font-size: Type.title * 0.8;
+                font-weight: Type.bold;
+                color: Palette.text;
+                vertical-alignment: center;
+                overflow: elide;
+                max-width: 520px * Theme.s;
+            }
+            Rectangle { width: Space.md; }
+            VerticalLayout {
+                alignment: center;
+                dd0 := Dropdown {
+                    text: root.view.filters[0];
+                    open: root.view.dropdown == 0;
+                    focused: FocusState.is(FocusScopeId.discover, 0, 1) || self.open;
+                    hovered => { FocusState.hover(FocusScopeId.discover, 0, 1); }
+                    clicked => { FocusState.activate(FocusScopeId.discover, 0, 1); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                dd1 := Dropdown {
+                    text: root.view.filters[1];
+                    open: root.view.dropdown == 1;
+                    focused: FocusState.is(FocusScopeId.discover, 0, 2) || self.open;
+                    hovered => { FocusState.hover(FocusScopeId.discover, 0, 2); }
+                    clicked => { FocusState.activate(FocusScopeId.discover, 0, 2); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                dd2 := Dropdown {
+                    text: root.view.filters[2];
+                    open: root.view.dropdown == 2;
+                    focused: FocusState.is(FocusScopeId.discover, 0, 3) || self.open;
+                    hovered => { FocusState.hover(FocusScopeId.discover, 0, 3); }
+                    clicked => { FocusState.activate(FocusScopeId.discover, 0, 3); }
+                }
+            }
+        }
+    }
+
+    // ---- side panel --------------------------------------------------------
+    panel := Rectangle {
+        x: root.panel-x;
+        y: Space.lg;
+        width: root.panel-w;
+        height: root.height - Space.lg * 2;
+        border-radius: Radius.lg;
+        background: Palette.raised;
+        border-width: 1px;
+        border-color: Palette.outline;
+        clip: true;
+        // Wheel over the panel scrolls nothing (and never the grid by surprise).
+        TouchArea { scroll-event(e) => { accept } }
+
+        if root.view.panel: Image {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.width * 0.5625;
+            source: root.view.p-backdrop;
+            image-fit: cover;
+            opacity: 0.85;
+        }
+        if root.view.panel: Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.width * 0.5625 + 2px;
+            background: @linear-gradient(180deg, #16192000 0%, #16192066 45%, #161920ff 100%);
+        }
+
+        if !root.view.panel: Text {
+            x: Space.xl;
+            width: parent.width - Space.xl * 2;
+            height: parent.height;
+            text: root.view.state == 1 ? "" : "Select a title to see what it's about.";
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-size: Type.label;
+            color: Palette.text-mute;
+        }
+
+        if root.view.panel: VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            padding: Space.xl;
+            padding-top: parent.width * 0.32;
+            spacing: Space.md;
+
+            Text {
+                text: root.view.p-title;
+                font-family: Type.family-display;
+                font-size: Type.headline * 0.8;
+                font-weight: Type.heavy;
+                letter-spacing: Type.tracking-tight;
+                color: Palette.text;
+                wrap: word-wrap;
+                max-lines: 3;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: Space.md;
+                alignment: start;
+                Text {
+                    text: root.view.p-meta;
+                    font-size: Type.caption;
+                    font-weight: Type.medium;
+                    color: Palette.text-dim;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.view.p-rating != "": VerticalLayout {
+                    alignment: center;
+                    Tag { text: root.view.p-rating; }
+                }
+            }
+            Text {
+                text: root.view.p-description;
+                font-size: Type.caption;
+                color: Palette.text-dim;
+                wrap: word-wrap;
+                max-lines: 7;
+                overflow: elide;
+            }
+            if root.view.p-genres != "": VerticalLayout {
+                spacing: Space.xxs;
+                padding-top: Space.xs;
+                SectionLabel { text: "GENRES"; }
+                Text { text: root.view.p-genres; font-size: Type.caption; color: Palette.text; wrap: word-wrap; max-lines: 2; overflow: elide; }
+            }
+            if root.view.p-cast != "": VerticalLayout {
+                spacing: Space.xxs;
+                SectionLabel { text: "CAST"; }
+                Text { text: root.view.p-cast; font-size: Type.caption; color: Palette.text; wrap: word-wrap; max-lines: 2; overflow: elide; }
+            }
+            if root.view.p-directors != "": VerticalLayout {
+                spacing: Space.xxs;
+                SectionLabel { text: "DIRECTORS"; }
+                Text { text: root.view.p-directors; font-size: Type.caption; color: Palette.text; wrap: word-wrap; max-lines: 1; overflow: elide; }
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: Space.sm;
+                alignment: start;
+                for b[k] in root.view.p-buttons: VerticalLayout {
+                    alignment: center;
+                    if k == 0: Button {
+                        text: b.label;
+                        icon: b.icon;
+                        button-height: Sizes.control-sm;
+                        focused: FocusState.is(FocusScopeId.discover, 2, k);
+                        hovered => { FocusState.hover(FocusScopeId.discover, 2, k); }
+                        clicked => { FocusState.activate(FocusScopeId.discover, 2, k); }
+                    }
+                    if k > 0: IconButton {
+                        icon: b.icon;
+                        active: b.label == "on";
+                        diameter: Sizes.control-sm;
+                        icon-size: Sizes.icon-sm;
+                        focused: FocusState.is(FocusScopeId.discover, 2, k);
+                        hovered => { FocusState.hover(FocusScopeId.discover, 2, k); }
+                        clicked => { FocusState.activate(FocusScopeId.discover, 2, k); }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- dropdown options --------------------------------------------------
+    if root.view.dropdown >= 0: TouchArea {
+        // A click outside the list closes it.
+        clicked => { FocusState.activate(FocusScopeId.discover, 3, 9999); }
+    }
+    if root.view.dropdown >= 0: list := Rectangle {
+        property <length> item-h: Sizes.control-sm * 0.85;
+        property <length> anchor-x: root.view.dropdown == 0 ? dd0.absolute-position.x : (root.view.dropdown == 1 ? dd1.absolute-position.x : dd2.absolute-position.x);
+        property <length> anchor-w: root.view.dropdown == 0 ? dd0.width : (root.view.dropdown == 1 ? dd1.width : dd2.width);
+        x: self.anchor-x - root.absolute-position.x;
+        y: (root.top-h + Sizes.control-sm) / 2 + Space.xs;
+        width: max(self.anchor-w, 280px * Theme.s);
+        height: min(root.view.options.length * self.item-h + Space.xs * 2, root.height - self.y - Space.xl);
+        border-radius: Radius.md;
+        background: Palette.surface;
+        border-width: 1px;
+        border-color: Palette.outline-strong;
+        drop-shadow-blur: Elevation.e3-blur;
+        drop-shadow-offset-y: Elevation.e3-y;
+        drop-shadow-color: Elevation.e3-color;
+
+        property <int> focus-col: FocusState.scope == FocusScopeId.discover && FocusState.lane == 3 ? FocusState.col : -1;
+        changed focus-col => {
+            if (self.focus-col < 0 || FocusState.pointer-mode) { return; }
+            let top = Space.xs + self.focus-col * self.item-h;
+            if (top < -opts.content-y) { opts.content-y = -top + Space.xs; }
+            if (top + self.item-h > -opts.content-y + opts.height) { opts.content-y = -(top + self.item-h - opts.height + Space.xs); }
+        }
+        init => {
+            let top = Space.xs + root.view.option-selected * self.item-h;
+            if (top + self.item-h > self.height) { opts.content-y = -(top + self.item-h - self.height + Space.xs); }
+        }
+
+        opts := Flickable {
+            width: parent.width;
+            height: parent.height;
+            content-height: root.view.options.length * list.item-h + Space.xs * 2;
+            for o[i] in root.view.options: Rectangle {
+                property <bool> focused: FocusState.is(FocusScopeId.discover, 3, i);
+                x: Space.xs;
+                y: Space.xs + i * list.item-h;
+                width: parent.width - Space.xs * 2;
+                height: list.item-h;
+                border-radius: Radius.sm;
+                background: self.focused ? #ffffff24 : transparent;
+                Text {
+                    x: Space.md;
+                    width: parent.width - Space.md * 2 - Sizes.icon-sm;
+                    height: parent.height;
+                    text: o;
+                    font-size: Type.caption;
+                    font-weight: i == root.view.option-selected ? Type.semibold : Type.regular;
+                    color: i == root.view.option-selected ? Palette.accent : Palette.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if i == root.view.option-selected: Icon {
+                    x: parent.width - Space.md - self.width;
+                    y: (parent.height - self.height) / 2;
+                    name: "check";
+                    size: Sizes.icon-sm;
+                    color: Palette.accent;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { FocusState.activate(FocusScopeId.discover, 3, i); }
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !parent.focused) {
+                            FocusState.hover(FocusScopeId.discover, 3, i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

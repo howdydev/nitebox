@@ -6,6 +6,12 @@ import { ContentRow, RowMetrics } from "../components/content-row.slint";
 import { EmptyState } from "../components/empty-state.slint";
 import { Backdrop, Tag } from "../components/backdrop.slint";
 
+// Home / Movies / Series / Library page.
+//
+// One vertically scrolling page: a fixed-height hero banner, then the rows.
+// The mouse wheel (or trackpad) scrolls the page smoothly from anywhere on
+// it. Keyboard, gamepad and remote focus changes scroll the focused row into
+// view; pointer hover never scrolls anything. The nav bar stays on top.
 export component HomeScreen inherits Rectangle {
     in property <image> backdrop-a;
     in property <image> backdrop-b;
@@ -14,8 +20,10 @@ export component HomeScreen inherits Rectangle {
     in property <[RowData]> rows;
     in property <[string]> tabs;
     in property <int> active-tab;
-    // 0 rows, 1 loading, 2 no add-ons (empty state).
+    // 0 rows, 1 loading, 2 no add-ons (empty state), 3 empty page (e.g. an
+    // empty library), with `page-message`.
     in property <int> state;
+    in property <string> page-message;
     in property <bool> install-busy;
     in property <string> install-message;
     in property <bool> install-error;
@@ -30,60 +38,92 @@ export component HomeScreen inherits Rectangle {
 
     background: Palette.base;
 
-    Backdrop {
-        width: parent.width;
-        height: parent.height;
-        a: root.backdrop-a;
-        b: root.backdrop-b;
-        show-b: root.show-b;
+    // ---- geometry -----------------------------------------------------------
+    // The hero never changes height: its text grows upwards from the buttons,
+    // which sit at a fixed distance above the first row.
+    property <length> hero-h: max(Sizes.nav-height + 440px * Theme.s, root.height * 0.72);
+    property <length> rows-top: root.hero-h + Space.md;
+    property <length> rows-h: root.rows.length == 0 ? 0
+        : root.rows[root.rows.length - 1].posters-before * RowMetrics.poster-row-height
+            + root.rows[root.rows.length - 1].landscapes-before * RowMetrics.landscape-row-height
+            + (root.rows[root.rows.length - 1].landscape ? RowMetrics.landscape-row-height : RowMetrics.poster-row-height);
+    property <length> content-h: root.rows-top + root.rows-h + Space.huge;
+    property <length> max-scroll: root.state == 0 ? max(0px, root.content-h - root.height) : 0px;
+
+    // Scroll target; the page animates towards it.
+    in-out property <length> scroll: 0;
+
+    function row-y(i: int) -> length {
+        return root.rows-top + root.rows[i].posters-before * RowMetrics.poster-row-height
+            + root.rows[i].landscapes-before * RowMetrics.landscape-row-height;
+    }
+    function row-h(i: int) -> length {
+        return root.rows[i].landscape ? RowMetrics.landscape-row-height : RowMetrics.poster-row-height;
     }
 
-    // Wheel anywhere on the page (hero included) steps between rows.
+    // Keyboard / gamepad: bring the focused row fully into view (below the
+    // nav bar), with the least scrolling. The nav and hero scroll to the top.
+    function ensure-focus-visible() {
+        if (FocusState.base-scope != FocusScopeId.home || root.state != 0) { return; }
+        let lane = FocusState.base-lane;
+        if (lane < root.first-row-lane) {
+            root.scroll = 0;
+            return;
+        }
+        let i = lane - root.first-row-lane;
+        if (i >= root.rows.length) { return; }
+        let top = root.row-y(i) - Sizes.nav-height;
+        let bottom = root.row-y(i) + root.row-h(i);
+        if (top < root.scroll) {
+            root.scroll = clamp(top, 0, root.max-scroll);
+        } else if (bottom > root.scroll + root.height) {
+            root.scroll = clamp(bottom - root.height, 0, root.max-scroll);
+        }
+    }
+    property <int> seq: FocusState.key-seq;
+    changed seq => { root.ensure-focus-visible(); }
+    changed rows => { root.scroll = 0; }
+    changed active-tab => { root.scroll = 0; }
+    changed max-scroll => { root.scroll = min(root.scroll, root.max-scroll); }
+
+    // Wheel and trackpad anywhere on the page scroll it vertically. (Rows
+    // take horizontal and Shift+wheel themselves.)
     TouchArea {
         scroll-event(e) => {
-            if (root.state != 0 || e.delta-y == 0 || e.modifiers.shift) { return reject; }
-            HomeBridge.wheel(-e.delta-y / 1px);
+            if (e.modifiers.shift || abs(e.delta-x) > abs(e.delta-y)) { return reject; }
+            root.scroll = clamp(root.scroll - e.delta-y, 0, root.max-scroll);
             accept
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.move) { FocusState.hover-lane = -1; }
         }
     }
 
-    property <int> focused-row: FocusState.base-scope == FocusScopeId.home && FocusState.base-lane >= root.first-row-lane ? FocusState.base-lane - root.first-row-lane : -1;
-    // Vertical scroll: the focused row is brought to the top of the rows area.
-    property <length> rows-scroll: root.focused-row < 0 || root.focused-row >= root.rows.length ? 0
-        : root.rows[root.focused-row].posters-before * RowMetrics.poster-row-height
-            + root.rows[root.focused-row].landscapes-before * RowMetrics.landscape-row-height;
+    page := Rectangle {
+        x: 0;
+        width: root.width;
+        y: -root.scroll;
+        height: root.content-h;
+        animate y { duration: 260ms; easing: cubic-bezier(0.2, 0.7, 0.2, 1); }
 
-    VerticalLayout {
-        NavBar {
-            tabs: root.tabs;
-            active-tab: root.active-tab;
-            lane: root.nav-lane;
+        // Hero banner: backdrop fading into the page, fixed height.
+        if root.state == 0: Backdrop {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.hero-h + Space.huge;
+            a: root.backdrop-a;
+            b: root.backdrop-b;
+            show-b: root.show-b;
         }
 
-        // Loading and empty states replace the hero and rows.
-        if root.state != 0: EmptyState {
-            vertical-stretch: 1;
-            loading: root.state == 1;
-            busy: root.install-busy;
-            message: root.install-message;
-            error: root.install-error;
-            url <=> root.install-url;
-            lane: root.first-row-lane;
-            release-focus => { root.release-focus(); }
-        }
-
-        // Hero: details of the focused item.
-        if root.state == 0: hero := VerticalLayout {
-            // Never squeezed by the rows below (a long synopsis used to push
-            // the buttons into the first row's title).
-            min-height: self.preferred-height;
-            vertical-stretch: 0;
-            padding-left: Space.page;
-            padding-right: Space.page;
-            padding-top: Space.xl;
-            padding-bottom: Space.xl;
+        if root.state == 0: hero-text := VerticalLayout {
+            x: Space.page;
+            y: Sizes.nav-height + Space.lg;
+            width: min(root.width - Space.page * 2, max(Theme.window-width * 0.55, 600px * Theme.s));
+            height: root.hero-h - Sizes.nav-height - Space.lg - Space.xxl;
             spacing: Space.sm;
-            alignment: start;
+            alignment: end;
 
             Text {
                 text: root.hero.eyebrow;
@@ -103,7 +143,6 @@ export component HomeScreen inherits Rectangle {
                 wrap: word-wrap;
                 max-lines: 2;
                 overflow: elide;
-                max-width: max(Theme.window-width * 0.55, 560px * Theme.s);
             }
             HorizontalLayout {
                 spacing: Space.md;
@@ -114,6 +153,7 @@ export component HomeScreen inherits Rectangle {
                     font-weight: Type.medium;
                     color: Palette.text-dim;
                     vertical-alignment: center;
+                    overflow: elide;
                 }
                 if root.hero.rating != "": VerticalLayout {
                     alignment: center;
@@ -160,35 +200,62 @@ export component HomeScreen inherits Rectangle {
             }
         }
 
-        // Rows: vertically offset so the focused row sits at the top.
-        if root.state == 0: rows-area := Rectangle {
-            vertical-stretch: 1;
-            min-height: 0;
-            clip: true;
-
-            wheel := TouchArea {
-                // Vertical wheel / trackpad: Rust accumulates the delta and
-                // steps one row per notch (see Home::wheel).
-                scroll-event(e) => {
-                    if (e.delta-y == 0 || e.modifiers.shift) { return reject; }
-                    HomeBridge.wheel(-e.delta-y / 1px);
-                    accept
-                }
-
-            Rectangle {
-                y: -root.rows-scroll;
-                // Tall enough to contain every row so they all receive pointer events.
-                height: root.rows.length * RowMetrics.landscape-row-height;
-                animate y { duration: Motion.slow; easing: Motion.emphasized; }
-                for row[i] in root.rows: ContentRow {
-                    y: row.posters-before * RowMetrics.poster-row-height + row.landscapes-before * RowMetrics.landscape-row-height;
-                    width: rows-area.width;
-                    data: row;
-                    lane: root.first-row-lane + i;
-                    row-active: i == root.focused-row;
-                }
+        if root.state == 0: Rectangle {
+            x: 0;
+            width: root.width;
+            y: root.rows-top;
+            height: root.rows-h;
+            for row[i] in root.rows: ContentRow {
+                y: row.posters-before * RowMetrics.poster-row-height + row.landscapes-before * RowMetrics.landscape-row-height;
+                width: root.width;
+                data: row;
+                lane: root.first-row-lane + i;
+                row-active: FocusState.base-scope == FocusScopeId.home && FocusState.base-lane == root.first-row-lane + i;
             }
-            }
+        }
+    }
+
+    // Loading, first run and empty pages, below the nav bar.
+    if root.state == 1 || root.state == 2: EmptyState {
+        y: Sizes.nav-height;
+        width: root.width;
+        height: root.height - Sizes.nav-height;
+        loading: root.state == 1;
+        busy: root.install-busy;
+        message: root.install-message;
+        error: root.install-error;
+        url <=> root.install-url;
+        lane: root.first-row-lane;
+        release-focus => { root.release-focus(); }
+    }
+    if root.state == 3: Text {
+        x: Space.page;
+        y: Sizes.nav-height + Space.huge;
+        width: root.width - Space.page * 2;
+        text: root.page-message;
+        font-family: Type.family-text;
+        font-size: Type.body-lg;
+        color: Palette.text-dim;
+        wrap: word-wrap;
+    }
+
+    // Nav bar over the page: clear at the top, solid once the page scrolls.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: Sizes.nav-height;
+        background: @linear-gradient(180deg, #0a0b0eb8 0%, #0a0b0e00 100%);
+        Rectangle {
+            background: #0e1015f5;
+            opacity: root.scroll > Space.md ? 1 : 0;
+            animate opacity { duration: Motion.base; }
+        }
+        NavBar {
+            width: parent.width;
+            tabs: root.tabs;
+            active-tab: root.active-tab;
+            lane: root.nav-lane;
         }
     }
 }

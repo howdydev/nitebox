@@ -81,6 +81,110 @@ pub struct Row {
     pub title: String,
     pub style: RowStyle,
     pub entries: Vec<Entry>,
+    /// The add-on catalog behind the row (index into the catalog sources),
+    /// for "See all".
+    pub source: Option<usize>,
+}
+
+/// An add-on catalog that can be browsed page by page (Discover, See all).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatalogSource {
+    pub addon_id: String,
+    pub addon_name: String,
+    /// "movie", "series"...
+    pub type_: String,
+    pub id: String,
+    /// "Popular", "New"... (falls back to the add-on name).
+    pub name: String,
+    /// Genre options from the catalog's `genre` extra.
+    pub genres: Vec<String>,
+    /// The catalog needs a genre (it cannot list "all").
+    pub genre_required: bool,
+    /// Supports `skip` paging.
+    pub paged: bool,
+}
+
+impl CatalogSource {
+    pub fn from_manifest(
+        addon_id: &str,
+        addon_name: &str,
+        c: &mp_core::addons::ManifestCatalog,
+    ) -> Option<Self> {
+        // Catalogs that need anything but a genre (search, ids...) can't be browsed.
+        if c.extra.iter().any(|e| e.is_required && e.name != "genre") {
+            return None;
+        }
+        let genre = c.extra.iter().find(|e| e.name == "genre");
+        let genres = genre.and_then(|g| g.options.clone()).unwrap_or_default();
+        let genre_required = genre.is_some_and(|g| g.is_required);
+        if genre_required && genres.is_empty() {
+            return None;
+        }
+        Some(Self {
+            addon_id: addon_id.to_owned(),
+            addon_name: addon_name.to_owned(),
+            type_: c.type_.clone(),
+            id: c.id.clone(),
+            name: c
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(addon_name)
+                .to_owned(),
+            genres,
+            genre_required,
+            paged: c.extra.iter().any(|e| e.name == "skip"),
+        })
+    }
+}
+
+/// Catalogs for the mock: Popular and New per type, genres from the items.
+pub fn mock_sources(items: &[Item]) -> Vec<CatalogSource> {
+    let mut out = Vec::new();
+    for (type_, series) in [("movie", false), ("series", true)] {
+        let mut genres: Vec<String> = items
+            .iter()
+            .filter(|i| matches!(i.kind, Kind::Series { .. }) == series)
+            .flat_map(|i| i.genres.iter().cloned())
+            .collect();
+        genres.sort();
+        genres.dedup();
+        for (id, name) in [("popular", "Popular"), ("new", "New")] {
+            out.push(CatalogSource {
+                addon_id: "mock".into(),
+                addon_name: "Demo".into(),
+                type_: type_.into(),
+                id: id.into(),
+                name: name.into(),
+                genres: genres.clone(),
+                genre_required: false,
+                paged: true,
+            });
+        }
+    }
+    out
+}
+
+/// One page of a mock catalog: the items of that type (and genre), Popular
+/// in id order, New by year. `None` past the end.
+pub fn mock_page(
+    items: &[Item],
+    src: &CatalogSource,
+    genre: Option<&str>,
+    skip: usize,
+    page: usize,
+) -> Vec<u32> {
+    let series = src.type_ == "series";
+    let mut v: Vec<&Item> = items
+        .iter()
+        .filter(|i| matches!(i.kind, Kind::Series { .. }) == series)
+        .filter(|i| genre.is_none_or(|g| i.genres.iter().any(|x| x == g)))
+        .collect();
+    if src.id == "new" {
+        v.sort_by_key(|i| std::cmp::Reverse(i.year));
+    }
+    v.into_iter().skip(skip).take(page).map(|i| i.id).collect()
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +203,20 @@ pub struct Catalog {
 impl Catalog {
     pub fn item(&self, id: u32) -> Option<&Item> {
         self.items.iter().find(|i| i.id == id)
+    }
+
+    /// The id of an add-on title, adding it when it is new.
+    pub fn intern(&mut self, m: mp_core::addons::MetaPreview) -> u32 {
+        if let Some(i) = self.items.iter().find(|i| {
+            i.source
+                .as_ref()
+                .is_some_and(|(t, id)| *t == m.type_ && *id == m.id)
+        }) {
+            return i.id;
+        }
+        let id = self.items.iter().map(|i| i.id).max().unwrap_or(0) + 1;
+        self.items.push(item_from_preview(id, m));
+        id
     }
 }
 
@@ -501,6 +619,7 @@ pub fn mock() -> Catalog {
     let rows = vec![
         Row {
             title: "Continue watching".into(),
+            source: None,
             style: RowStyle::Landscape,
             entries: vec![
                 resume(1, 0.42, Some((1, 3))),
@@ -514,26 +633,31 @@ pub fn mock() -> Catalog {
         },
         Row {
             title: "Trending now".into(),
+            source: Some(0),
             style: RowStyle::Poster,
             entries: entries(&[6, 2, 10, 17, 12, 20, 30, 35, 19, 25, 3, 36]),
         },
         Row {
             title: "New this month".into(),
+            source: Some(1),
             style: RowStyle::Poster,
             entries: entries(&[22, 33, 11, 26, 21, 5, 34, 7, 29, 24, 23]),
         },
         Row {
             title: "Far horizons: science fiction".into(),
+            source: None,
             style: RowStyle::Poster,
             entries: entries(&[1, 6, 17, 22, 26, 4, 35, 10, 13, 2]),
         },
         Row {
             title: "Documentaries".into(),
+            source: None,
             style: RowStyle::Poster,
             entries: entries(&[8, 15, 16, 27, 31, 32, 14]),
         },
         Row {
             title: "Critics' picks".into(),
+            source: None,
             style: RowStyle::Poster,
             entries: entries(&[5, 25, 33, 20, 3, 36, 18, 11, 12, 9]),
         },
@@ -630,12 +754,15 @@ pub const MAX_ROW_LEN: usize = 40;
 impl Catalog {
     /// Build home rows from add-on catalog pages, in the order given.
     /// Items are de-duplicated across rows by add-on type and id.
-    pub fn from_pages(pages: Vec<(String, mp_core::addons::CatalogPage)>) -> Catalog {
+    /// Rows from catalog pages: (row title, catalog source index, page).
+    pub fn from_pages(
+        pages: Vec<(String, Option<usize>, mp_core::addons::CatalogPage)>,
+    ) -> Catalog {
         use std::collections::HashMap;
         let mut items: Vec<Item> = Vec::new();
         let mut index: HashMap<(String, String), u32> = HashMap::new();
         let mut rows = Vec::new();
-        for (title, page) in pages {
+        for (title, source, page) in pages {
             if rows.len() >= MAX_ROWS {
                 break;
             }
@@ -662,6 +789,7 @@ impl Catalog {
                     title,
                     style: RowStyle::Poster,
                     entries,
+                    source,
                 });
             }
         }
@@ -684,7 +812,7 @@ pub fn row_title(catalog_name: Option<&str>, type_: &str, addon_name: &str) -> S
     }
 }
 
-fn item_from_preview(id: u32, m: mp_core::addons::MetaPreview) -> Item {
+pub fn item_from_preview(id: u32, m: mp_core::addons::MetaPreview) -> Item {
     let year = m
         .release_info
         .as_deref()
@@ -745,13 +873,15 @@ mod addon_tests {
         let c = Catalog::from_pages(vec![
             (
                 "A".into(),
+                None,
                 page("a", vec![preview("x:1", "One"), preview("x:2", "Two")]),
             ),
             (
                 "B".into(),
+                None,
                 page("b", vec![preview("x:2", "Two"), preview("x:3", "Three")]),
             ),
-            ("Empty".into(), page("c", vec![])),
+            ("Empty".into(), None, page("c", vec![])),
         ]);
         assert_eq!(c.rows.len(), 2, "empty pages are dropped");
         assert_eq!(c.items.len(), 3, "x:2 is shared");

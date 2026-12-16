@@ -1,0 +1,21 @@
+[package]
+name = "mp-search"
+description = "Search across add-on catalogs and optional TMDB, merged and ranked"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mp-addons.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+url.workspace = true
+tracing.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util"] }
+tempfile = "3"

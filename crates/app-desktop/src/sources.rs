@@ -3,7 +3,7 @@
 //! separate thread; the UI thread sends [`Request`]s and polls [`Event`]s, so
 //! no network I/O or image decoding ever happens on the UI thread.
 
-use crate::catalog::{self, Catalog};
+use crate::catalog::{self, Catalog, CatalogSource};
 use crate::detail::StreamRow;
 use futures_util::StreamExt;
 use mp_core::addons::{
@@ -63,6 +63,16 @@ pub enum Request {
         type_: String,
         id: String,
     },
+    /// One page of an add-on catalog for Discover / See all.
+    Browse {
+        /// Echoed back, so answers to an older query can be dropped.
+        query: u64,
+        source: CatalogSource,
+        genre: Option<String>,
+        skip: usize,
+    },
+    /// Posters for titles that appeared after the home load (Discover).
+    Posters(Vec<(u32, String)>),
     /// An episode thumbnail for the detail page.
     Thumb {
         item: u32,
@@ -104,13 +114,27 @@ impl ArtSlot {
             ArtSlot::Similar(_) => (POSTER_SIZE, Fit::Cover),
         }
     }
+    /// Search every searchable add-on (and TMDB with a key). Replaces any
+    /// search still running; waits [`mp_search::DEBOUNCE`] first unless
+    /// `now`, so typing doesn't fire a request per key.
+    Search {
+        generation: u64,
+        query: String,
+        now: bool,
+    },
 }
 
 pub enum Event {
     /// No enabled add-ons: show the empty state.
     NoAddons,
-    /// Home rows are ready. Artwork follows as `Poster` events.
-    Home(Catalog),
+    /// Home rows are ready, with every browsable catalog. Artwork follows
+    /// as `Poster` events.
+    Home(Catalog, Vec<CatalogSource>),
+    /// A Discover page (empty at the end of the catalog).
+    Browse {
+        query: u64,
+        result: Result<Vec<mp_core::addons::MetaPreview>, String>,
+    },
     /// Every enabled add-on failed (offline, timeouts...).
     LoadFailed(String),
     Installed {
@@ -150,6 +174,22 @@ pub enum Event {
     },
     /// A title to open that is not in the home rows ("More like this").
     OpenTitle(Box<catalog::Item>),
+    /// A search started (after the debounce).
+    SearchStarted {
+        generation: u64,
+        query: String,
+    },
+    /// Search results so far; sent again as each source answers.
+    Search {
+        generation: u64,
+        query: String,
+        results: Box<mp_search::SearchResults>,
+    },
+    /// A search result's poster, by URL.
+    SearchPoster {
+        url: String,
+        image: SharedPixelBuffer<Rgba8Pixel>,
+    },
 }
 
 /// Episode thumbnails (16:9), drawn at most ~400 px wide at 1080p.
@@ -207,7 +247,27 @@ struct Worker {
     http: reqwest::Client,
     agg: Aggregator,
     meta: mp_meta::Enricher,
+    search: std::sync::Arc<SearchState>,
 }
+
+/// The search engine (with its result cache) and the running search.
+struct SearchState {
+    engine: tokio::sync::RwLock<mp_search::SearchEngine>,
+    tmdb_key: std::sync::Mutex<Option<String>>,
+    running: std::sync::Mutex<Option<tokio::task::AbortHandle>>,
+}
+
+/// The user's TMDB key, if any. Until the metadata settings land, it comes
+/// from `MP_TMDB_KEY`.
+fn tmdb_key() -> Option<String> {
+    std::env::var("MP_TMDB_KEY")
+        .ok()
+        .map(|k| k.trim().to_owned())
+        .filter(|k| !k.is_empty())
+}
+
+/// Posters of the first results are fetched; the rest rarely get seen.
+const SEARCH_POSTERS: usize = 60;
 
 impl Worker {
     fn new(dir: PathBuf) -> Self {
@@ -220,11 +280,110 @@ impl Worker {
             CachePolicy::default(),
         ));
         let meta = crate::extras::enricher(&dir);
+        let engine = mp_search::SearchEngine::new(http.clone()).with_aggregator(
+            Aggregator::new(http.clone())
+                .with_timeout(mp_search::engine::SOURCE_TIMEOUT)
+                .with_cache(ResponseCache::new(
+                    dir.join("cache"),
+                    CachePolicy::default(),
+                )),
+        );
+        let search = std::sync::Arc::new(SearchState {
+            engine: tokio::sync::RwLock::new(engine),
+            tmdb_key: std::sync::Mutex::new(None),
+            running: std::sync::Mutex::new(None),
+        });
         Self {
             dir,
             http,
             agg,
             meta,
+            search,
+        }
+    }
+
+    /// Start a search, cancelling the previous one.
+    fn search(
+        &self,
+        rt: &tokio::runtime::Runtime,
+        generation: u64,
+        query: String,
+        now: bool,
+        send: impl Fn(Event) -> bool + Clone + Send + Sync + 'static,
+    ) {
+        let w = self.clone();
+        let task = rt.spawn(async move {
+            if !now {
+                tokio::time::sleep(mp_search::DEBOUNCE).await;
+            }
+            let key = tmdb_key();
+            let changed = w
+                .search
+                .tmdb_key
+                .lock()
+                .map(|mut k| {
+                    let changed = *k != key;
+                    *k = key.clone();
+                    changed
+                })
+                .unwrap_or(false);
+            if changed {
+                w.search
+                    .engine
+                    .write()
+                    .await
+                    .set_tmdb(key.map(|k| mp_search::TmdbSearch::new(w.http.clone(), k)));
+            }
+            // Add-ons are read fresh each time: installs and toggles apply
+            // to the next search.
+            let addons = match AddonManager::open(&w.dir, w.http.clone()) {
+                Ok(m) => m.addons().to_vec(),
+                Err(e) => {
+                    tracing::warn!("search: {e}");
+                    Vec::new()
+                }
+            };
+            send(Event::SearchStarted {
+                generation,
+                query: query.clone(),
+            });
+            let posters = std::sync::Arc::new(tokio::sync::Semaphore::new(POSTER_CONCURRENCY));
+            let mut requested = std::collections::HashSet::new();
+            let engine = w.search.engine.read().await;
+            engine
+                .search(&addons, &query, |r| {
+                    send(Event::Search {
+                        generation,
+                        query: query.clone(),
+                        results: Box::new(r.clone()),
+                    });
+                    for url in r
+                        .hits
+                        .iter()
+                        .take(SEARCH_POSTERS)
+                        .filter_map(|h| h.poster.clone())
+                    {
+                        if !requested.insert(url.clone()) {
+                            continue;
+                        }
+                        let (http, send, posters) = (w.http.clone(), send.clone(), posters.clone());
+                        tokio::spawn(async move {
+                            let Ok(_permit) = posters.acquire().await else {
+                                return;
+                            };
+                            if let Some(image) = fetch_image(&http, &url, scaled(POSTER_SIZE)).await
+                            {
+                                send(Event::SearchPoster { url, image });
+                            }
+                        });
+                    }
+                })
+                .await;
+        });
+        if let Ok(mut running) = self.search.running.lock()
+            && let Some(prev) = running.replace(task.abort_handle())
+        {
+            prev.abort();
         }
     }
 
@@ -276,6 +435,41 @@ impl Worker {
                 rt.spawn(async move {
                     let result = w.streams(&type_, &id).await;
                     send(Event::Streams { item, key, result });
+                });
+            }
+            Request::Search {
+                generation,
+                query,
+                now,
+            } => self.search(rt, generation, query, now, send),
+            Request::Browse {
+                query,
+                source,
+                genre,
+                skip,
+            } => {
+                let w = self.clone();
+                rt.spawn(async move {
+                    let result = w.browse(&source, genre.as_deref(), skip).await;
+                    send(Event::Browse { query, result });
+                });
+            }
+            Request::Posters(jobs) => {
+                let http = self.http.clone();
+                rt.spawn(async move {
+                    futures_util::stream::iter(jobs)
+                        .map(|(item, url)| {
+                            let http = http.clone();
+                            async move { (item, fetch_image(&http, &url, scaled(POSTER_SIZE)).await) }
+                        })
+                        .buffered(POSTER_CONCURRENCY)
+                        .for_each(|(item, image)| {
+                            if let Some(image) = image {
+                                send(Event::Poster { item, image });
+                            }
+                            async {}
+                        })
+                        .await;
                 });
             }
             Request::Thumb { item, index, url } => {
@@ -368,6 +562,42 @@ impl Worker {
         }
     }
 
+    /// One page of one add-on catalog.
+    async fn browse(
+        &self,
+        src: &CatalogSource,
+        genre: Option<&str>,
+        skip: usize,
+    ) -> Result<Vec<mp_core::addons::MetaPreview>, String> {
+        let addons: Vec<_> = self
+            .enabled_addons()?
+            .into_iter()
+            .filter(|a| a.manifest.id == src.addon_id)
+            .collect();
+        let skip_s = skip.to_string();
+        let mut extra: Vec<(&str, &str)> = Vec::new();
+        if let Some(g) = genre {
+            extra.push(("genre", g));
+        }
+        if skip > 0 {
+            if !src.paged {
+                return Ok(Vec::new());
+            }
+            extra.push(("skip", &skip_s));
+        }
+        let agg = self
+            .agg
+            .catalogs(&addons, &src.type_, Some(&src.id), &extra)
+            .await;
+        match agg.results.into_iter().next() {
+            Some(t) => Ok(t.value.metas),
+            None => Err(agg.errors.first().map_or_else(
+                || "this catalog returned nothing".to_owned(),
+                ToString::to_string,
+            )),
+        }
+    }
+
     async fn streams(&self, type_: &str, id: &str) -> Result<Vec<StreamRow>, String> {
         let addons = self.enabled_addons()?;
         let agg = self.agg.streams(&addons, type_, id).await;
@@ -423,8 +653,19 @@ impl Worker {
         )
         .await;
 
+        // Every browsable catalog, in add-on order (Discover, See all).
+        let sources: Vec<CatalogSource> = addons
+            .iter()
+            .filter(|a| a.enabled)
+            .flat_map(|a| {
+                a.manifest.catalogs.iter().filter_map(|c| {
+                    CatalogSource::from_manifest(&a.manifest.id, &a.manifest.name, c)
+                })
+            })
+            .collect();
+
         // Order rows by add-on order, then the add-on's catalog order.
-        let mut pages: Vec<(usize, usize, String, CatalogPage)> = Vec::new();
+        let mut pages: Vec<(usize, usize, String, Option<usize>, CatalogPage)> = Vec::new();
         let mut errors = Vec::new();
         for (type_, agg) in results {
             errors.extend(agg.errors.iter().map(|e| e.to_string()));
@@ -443,14 +684,24 @@ impl Worker {
                     &type_,
                     &tagged.addon_name,
                 );
-                pages.push((ai, ci, title, tagged.value));
+                let src = sources.iter().position(|s| {
+                    s.addon_id == tagged.addon_id
+                        && s.id == tagged.value.catalog_id
+                        && s.type_ == type_
+                });
+                pages.push((ai, ci, title, src, tagged.value));
             }
         }
         pages.sort_by_key(|(ai, ci, ..)| (*ai, *ci));
         for e in &errors {
             tracing::warn!("catalog: {e}");
         }
-        let catalog = Catalog::from_pages(pages.into_iter().map(|(_, _, t, p)| (t, p)).collect());
+        let catalog = Catalog::from_pages(
+            pages
+                .into_iter()
+                .map(|(_, _, t, src, p)| (t, src, p))
+                .collect(),
+        );
         if catalog.rows.is_empty() {
             let why = errors
                 .first()
@@ -479,7 +730,7 @@ impl Worker {
             items = catalog.items.len(),
             "home catalog loaded"
         );
-        if !send(Event::Home(catalog)) {
+        if !send(Event::Home(catalog, sources)) {
             return;
         }
         let http = self.http.clone();

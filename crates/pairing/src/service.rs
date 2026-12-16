@@ -60,11 +60,12 @@ pub struct SyncOptions {
 }
 
 impl Default for SyncOptions {
-    /// Settings and add-ons, this device winning conflicts. Sign-ins are
-    /// only sent when asked for with [`SyncOptions::with_credentials`].
+    /// Settings, add-ons and the library (My List and watch progress),
+    /// this device winning conflicts. Sign-ins are only sent when asked
+    /// for with [`SyncOptions::with_credentials`].
     fn default() -> Self {
         Self {
-            sections: vec![Section::Settings, Section::Addons],
+            sections: vec![Section::Settings, Section::Addons, Section::Library],
             winner: Side::Initiator,
         }
     }
@@ -91,19 +92,21 @@ struct OpenInvite {
     failures: u32,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     identity: Identity,
     source: Arc<dyn SyncSource>,
     peers: Mutex<PeerStore>,
     invite: Mutex<Option<OpenInvite>>,
     allow_credentials: Mutex<bool>,
     port: u16,
-    events: broadcast::Sender<SyncEvent>,
+    pub(crate) events: broadcast::Sender<SyncEvent>,
     discovery: Option<Discovery>,
     /// One pairing handshake at a time.
     pairing: tokio::sync::Mutex<()>,
     /// One sync at a time on this device, in either role.
     syncing: tokio::sync::Mutex<()>,
+    /// Background sync (see [`SyncService::start_auto_sync`]).
+    pub(crate) auto: crate::autosync::AutoState,
 }
 
 /// Pairing and sync between this device and others on the network.
@@ -112,7 +115,7 @@ struct Inner {
 /// syncs) and keep it. Cloning is cheap.
 #[derive(Clone)]
 pub struct SyncService {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
     accept: Arc<tokio::task::AbortHandle>,
 }
 
@@ -156,6 +159,7 @@ impl SyncService {
             discovery,
             pairing: tokio::sync::Mutex::new(()),
             syncing: tokio::sync::Mutex::new(()),
+            auto: Default::default(),
         });
         let weak = Arc::downgrade(&inner);
         let task = tokio::spawn(async move {
@@ -337,6 +341,7 @@ impl SyncService {
     /// Stop listening and advertising.
     pub fn shutdown(&self) {
         self.accept.abort();
+        self.stop_auto_sync();
         if let Some(d) = &self.inner.discovery {
             d.stop();
         }
@@ -344,6 +349,21 @@ impl SyncService {
 }
 
 impl Inner {
+    pub(crate) fn paired_list(&self) -> Vec<PeerInfo> {
+        self.peers.lock().unwrap_or_else(|e| e.into_inner()).list()
+    }
+
+    pub(crate) fn discovered_list(&self) -> Vec<DiscoveredDevice> {
+        self.discovery
+            .as_ref()
+            .map(Discovery::devices)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn credentials_allowed(&self) -> bool {
+        self.allowed_sections().contains(&Section::Credentials)
+    }
+
     fn me(&self) -> DeviceHello {
         DeviceHello {
             name: self.identity.name.clone(),
@@ -378,7 +398,7 @@ impl Inner {
     }
 
     fn allowed_sections(&self) -> Vec<Section> {
-        let mut v = vec![Section::Settings, Section::Addons];
+        let mut v = vec![Section::Settings, Section::Addons, Section::Library];
         if *self
             .allow_credentials
             .lock()
@@ -465,6 +485,7 @@ impl Inner {
             let (peer, mut report, bases) = run_initiator(
                 &mut ch,
                 self.source.as_ref(),
+                &self.identity.id(),
                 self.me(),
                 &opts.sections,
                 opts.winner,
@@ -488,7 +509,7 @@ impl Inner {
         Ok((info, report))
     }
 
-    async fn resync(
+    pub(crate) async fn resync(
         self: &Arc<Self>,
         peer_id: &str,
         opts: SyncOptions,
@@ -528,6 +549,7 @@ impl Inner {
             let (hello_back, mut report, new_bases) = run_initiator(
                 &mut ch,
                 self.source.as_ref(),
+                &self.identity.id(),
                 self.me(),
                 &opts.sections,
                 opts.winner,
@@ -614,6 +636,7 @@ impl Inner {
                 let result = run_responder(
                     &mut ch,
                     self.source.as_ref(),
+                    &self.identity.id(),
                     self.me(),
                     &policy,
                     |_| None,
@@ -673,6 +696,7 @@ impl Inner {
                 let (hello_back, mut report, new_bases) = run_responder(
                     &mut ch,
                     self.source.as_ref(),
+                    &self.identity.id(),
                     self.me(),
                     &policy,
                     bases,

@@ -12,7 +12,7 @@ import { FocusRingFrame } from "../components/focus-ring.slint";
 import { RatingBadge, PersonRow, PersonMetrics } from "../components/extras.slint";
 
 // Three softly pulsing dots.
-component LoadingDots {
+export component LoadingDots {
     in property <length> dot: max(6px, 10px * Theme.s);
     height: self.dot;
     width: self.dot * 5;
@@ -212,6 +212,22 @@ export component DetailScreen inherits Rectangle {
         : root.lane == root.similar-lane && root.view.similar.length > 0 ? min(root.max-scroll, extras.y + similar-row.y - root.extras-top)
         : min(root.max-scroll, max(streams.y - Sizes.nav-height - Space.md,
             streams.y + list.y + (root.lane - root.streams-lane) * root.stream-stride - root.height * 0.5));
+    // Scroll target. The wheel scrolls freely; keyboard / gamepad focus moves
+    // bring the focused section into view; hover never scrolls.
+    in-out property <length> scroll: 0;
+    function lane-target() -> length {
+        return root.lane <= root.actions-lane ? 0
+            : root.lane < root.streams-lane ? min(root.max-scroll, episodes.y - Sizes.nav-height - Space.md)
+            : min(root.max-scroll, max(streams.y - Sizes.nav-height - Space.md,
+                streams.y + list.y + (root.lane - root.streams-lane) * root.stream-stride - root.height * 0.5));
+    }
+    property <int> seq: FocusState.key-seq;
+    changed seq => {
+        if (FocusState.base-scope == FocusScopeId.detail) { root.scroll = root.lane-target(); }
+    }
+    property <bool> is-open: root.view.open;
+    changed is-open => { root.scroll = 0; }
+    changed max-scroll => { root.scroll = min(root.scroll, root.max-scroll); }
 
     // Backdrop with a gentle parallax.
     Rectangle {
@@ -233,8 +249,8 @@ export component DetailScreen inherits Rectangle {
     // Pointer: wheel steps through lanes; nothing reaches the page below.
     TouchArea {
         scroll-event(e) => {
-            if (e.delta-y == 0 || e.modifiers.shift) { return reject; }
-            HomeBridge.wheel(-e.delta-y / 1px);
+            if (e.modifiers.shift || abs(e.delta-x) > abs(e.delta-y)) { return reject; }
+            root.scroll = clamp(root.scroll - e.delta-y, 0, root.max-scroll);
             accept
         }
     }
@@ -246,7 +262,7 @@ export component DetailScreen inherits Rectangle {
     content := Rectangle {
         y: -root.scroll + root.rise;
         height: root.content-h;
-        animate y { duration: Motion.slow; easing: Motion.emphasized; }
+        animate y { duration: 260ms; easing: cubic-bezier(0.2, 0.7, 0.2, 1); }
 
         header := VerticalLayout {
             x: Space.page;

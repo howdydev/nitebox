@@ -1,0 +1,461 @@
+// Search screen: query field on top, an on-screen keyboard on the left for
+// remotes and gamepads, and recent searches or a grid of results on the
+// right. One focus scope (search); lanes are documented in src/search.rs.
+// Typing on a physical keyboard edits the query directly (see app.slint).
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing, Elevation } from "../theme/tokens.slint";
+import { SearchView, SearchKeyData, SearchLineData, FocusState, FocusScopeId, SearchBridge } from "../theme/types.slint";
+import { IconButton } from "../components/buttons.slint";
+import { PosterCard } from "../components/cards.slint";
+import { Icon } from "../components/icons.slint";
+import { FocusRingFrame } from "../components/focus-ring.slint";
+
+export global SearchMetrics {
+    out property <length> key: 66px * Theme.s;
+    out property <length> key-gap: 10px * Theme.s;
+    out property <length> keyboard-width: self.key * 6 + self.key-gap * 5;
+    out property <length> poster-w: 200px * Theme.s;
+    out property <length> poster-h: self.poster-w * 1.5;
+    out property <length> poster-gap: 26px * Theme.s;
+    out property <length> heading-h: 58px * Theme.s;
+    out property <length> line-h: self.poster-h + Space.xl;
+}
+
+component Dots {
+    in property <length> dot: max(5px, 9px * Theme.s);
+    height: self.dot;
+    width: self.dot * 5;
+    for i in 3: Rectangle {
+        x: i * root.dot * 2;
+        width: root.dot;
+        height: root.dot;
+        border-radius: root.dot / 2;
+        background: Palette.accent;
+        opacity: 0.25 + 0.75 * max(0, sin((animation-tick() / 1ms / 1200 - i * 0.18) * 360deg));
+    }
+}
+
+component KeyCap {
+    in property <SearchKeyData> data;
+    in property <bool> focused;
+    callback clicked();
+    callback hovered();
+
+    Rectangle {
+        border-radius: Radius.sm;
+        background: root.focused ? Palette.text : (touch.pressed ? #ffffff33 : (touch.has-hover ? #ffffff24 : #ffffff12));
+        transform-scale: root.focused ? FocusRing.control-scale : (touch.pressed ? 0.95 : 1.0);
+        drop-shadow-blur: root.focused ? Elevation.e2-blur : 0;
+        drop-shadow-offset-y: root.focused ? Elevation.e2-y : 0;
+        drop-shadow-color: Elevation.e2-color;
+        animate background { duration: Motion.instant; }
+        animate transform-scale { duration: Motion.fast; easing: Motion.emphasized; }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: Space.xs;
+            if root.data.icon != "": VerticalLayout {
+                alignment: center;
+                Icon {
+                    name: root.data.icon;
+                    size: Sizes.icon-sm;
+                    color: root.focused ? Palette.on-light : Palette.text-dim;
+                }
+            }
+            if root.data.label != "": Text {
+                text: root.data.label;
+                font-family: Type.family-text;
+                font-size: root.data.span > 1 ? Type.caption : Type.body;
+                font-weight: root.data.span > 1 ? Type.semibold : Type.medium;
+                color: root.focused ? Palette.on-light : Palette.text;
+                vertical-alignment: center;
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
+            }
+        }
+    }
+}
+
+component RecentRow {
+    in property <string> text;
+    in property <bool> focused;
+    in property <int> index;
+    callback clicked();
+    callback hovered();
+    height: Sizes.control;
+
+    Rectangle {
+        border-radius: Radius.md;
+        background: root.focused ? Palette.text : (touch.has-hover ? #ffffff14 : transparent);
+        transform-scale: root.focused ? 1.02 : 1.0;
+        animate background { duration: Motion.fast; }
+        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+        HorizontalLayout {
+            padding-left: Space.lg;
+            padding-right: Space.sm;
+            spacing: Space.md;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    name: "history";
+                    size: Sizes.icon-sm;
+                    color: root.focused ? Palette.on-light : Palette.text-mute;
+                }
+            }
+            Text {
+                text: root.text;
+                font-family: Type.family-text;
+                font-size: Type.body;
+                font-weight: Type.medium;
+                color: root.focused ? Palette.on-light : Palette.text;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            // Remove (mouse); the Menu key removes the focused entry.
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Sizes.control-sm * 0.8;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: remove.has-hover ? (root.focused ? #0000001f : #ffffff1f) : transparent;
+                    opacity: touch.has-hover || remove.has-hover || root.focused ? 1 : 0;
+                    Icon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        name: "close";
+                        size: Sizes.icon-sm * 0.85;
+                        color: root.focused ? Palette.on-light : Palette.text-dim;
+                    }
+                    remove := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { SearchBridge.remove-recent(root.index); }
+                    }
+                }
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
+            }
+        }
+    }
+}
+
+// Big centred message (idle, nothing found, nothing can search).
+component Message {
+    in property <string> icon: "search";
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> busy;
+    VerticalLayout {
+        alignment: center;
+        spacing: Space.md;
+        HorizontalLayout {
+            alignment: center;
+            if !root.busy: Rectangle {
+                width: Sizes.control * 1.6;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: #ffffff0d;
+                border-width: 1px;
+                border-color: Palette.outline;
+                Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: root.icon;
+                    size: Sizes.icon * 1.5;
+                    color: Palette.text-dim;
+                }
+            }
+            if root.busy: Dots { }
+        }
+        Text {
+            text: root.title;
+            font-family: Type.family-display;
+            font-size: Type.title;
+            font-weight: Type.bold;
+            color: Palette.text;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.detail != "": Text {
+            text: root.detail;
+            font-size: Type.body;
+            color: Palette.text-mute;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component SearchScreen inherits Rectangle {
+    in property <SearchView> view;
+    out property <int> recent-lane: 20;
+    out property <int> result-lane: 40;
+
+    visible: root.view.open;
+    background: Palette.base;
+    // Swallow pointer events so the home screen underneath stays inert.
+    TouchArea { }
+
+    // A soft accent glow in the top-left corner.
+    Rectangle {
+        background: @radial-gradient(circle, #d6f45c14 0%, #00000000 45%);
+        x: -parent.width * 0.35;
+        y: -parent.height * 0.45;
+        width: parent.width * 1.1;
+        height: parent.width * 1.1;
+    }
+
+    VerticalLayout {
+        padding-left: Space.page;
+        padding-right: Space.page;
+        padding-top: Space.xl;
+        spacing: Space.xl;
+
+        // ---- field ----------------------------------------------------------
+        HorizontalLayout {
+            spacing: Space.lg;
+            height: Sizes.control * 1.15;
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: "back";
+                    diameter: Sizes.control-sm;
+                    icon-size: Sizes.icon-sm;
+                    clicked => { SearchBridge.close(); }
+                }
+            }
+            field := Rectangle {
+                horizontal-stretch: 1;
+                border-radius: self.height / 2;
+                background: #ffffff10;
+                border-width: max(1px, 2px * Theme.s);
+                border-color: root.view.query != "" ? #d6f45c80 : Palette.outline;
+                animate border-color { duration: Motion.base; }
+                HorizontalLayout {
+                    padding-left: Space.xl;
+                    padding-right: Space.xl;
+                    spacing: Space.md;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            name: "search";
+                            size: Sizes.icon;
+                            color: root.view.query != "" ? Palette.accent : Palette.text-mute;
+                        }
+                    }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        query-text := Text {
+                            text: root.view.query != "" ? root.view.query : "Search movies and series";
+                            font-family: Type.family-display;
+                            font-size: Type.title;
+                            font-weight: root.view.query != "" ? Type.semibold : Type.regular;
+                            color: root.view.query != "" ? Palette.text : Palette.text-mute;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 0;
+                        }
+                        // Caret, blinking.
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: max(2px, 3px * Theme.s);
+                                height: Type.title * 1.15;
+                                background: Palette.accent;
+                                opacity: mod(animation-tick() / 1ms, 1060) < 560 ? 1 : 0;
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: Space.sm;
+                        alignment: end;
+                        if root.view.busy: VerticalLayout {
+                            alignment: center;
+                            Dots { }
+                        }
+                        Text {
+                            text: root.view.status;
+                            font-size: Type.caption;
+                            font-weight: Type.medium;
+                            color: Palette.text-mute;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- keyboard + list -------------------------------------------------
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: Space.xxl;
+
+            VerticalLayout {
+                width: SearchMetrics.keyboard-width;
+                spacing: Space.lg;
+                padding-top: Space.sm;
+                Rectangle {
+                    height: SearchMetrics.key * 7 + SearchMetrics.key-gap * 6;
+                    for k in root.view.keys: KeyCap {
+                        x: k.x * (SearchMetrics.key + SearchMetrics.key-gap);
+                        y: k.row * (SearchMetrics.key + SearchMetrics.key-gap);
+                        width: k.span * SearchMetrics.key + (k.span - 1) * SearchMetrics.key-gap;
+                        height: SearchMetrics.key;
+                        data: k;
+                        focused: FocusState.is(FocusScopeId.search, k.row, k.col);
+                        hovered => { FocusState.hover(FocusScopeId.search, k.row, k.col); }
+                        clicked => { FocusState.activate(FocusScopeId.search, k.row, k.col); }
+                    }
+                }
+                Text {
+                    text: "Type on your keyboard at any time.\nGamepad: X deletes, Y adds a space.";
+                    font-size: Type.micro;
+                    color: Palette.text-mute;
+                    wrap: word-wrap;
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            list := Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+
+                // Recent searches.
+                if root.view.state == 0 && root.view.recents.length > 0: VerticalLayout {
+                    alignment: start;
+                    spacing: Space.xs;
+                    HorizontalLayout {
+                        padding-bottom: Space.sm;
+                        Text {
+                            text: "Recent searches";
+                            font-family: Type.family-display;
+                            font-size: Type.row-title;
+                            font-weight: Type.bold;
+                            color: Palette.text;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        clear := Rectangle {
+                            width: clear-label.preferred-width + Space.lg * 2;
+                            border-radius: self.height / 2;
+                            background: clear-touch.has-hover ? #ffffff1f : transparent;
+                            clear-label := Text {
+                                text: "Clear history";
+                                font-size: Type.caption;
+                                font-weight: Type.semibold;
+                                color: clear-touch.has-hover ? Palette.text : Palette.text-dim;
+                            }
+                            clear-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { SearchBridge.clear-recents(); }
+                            }
+                        }
+                    }
+                    for r[i] in root.view.recents: RecentRow {
+                        text: r;
+                        index: i;
+                        focused: FocusState.is(FocusScopeId.search, root.recent-lane + i, 0);
+                        hovered => { FocusState.hover(FocusScopeId.search, root.recent-lane + i, 0); }
+                        clicked => { FocusState.activate(FocusScopeId.search, root.recent-lane + i, 0); }
+                    }
+                }
+
+                if root.view.state != 3 && !(root.view.state == 0 && root.view.recents.length > 0): Message {
+                    width: parent.width;
+                    height: parent.height * 0.8;
+                    icon: root.view.state == 5 ? "info" : "search";
+                    title: root.view.message;
+                    detail: root.view.detail;
+                    busy: root.view.state == 2;
+                }
+
+                // Results grid.
+                if root.view.state == 3: Rectangle {
+                    TouchArea {
+                        scroll-event(e) => {
+                            if (e.delta-y == 0) { return reject; }
+                            SearchBridge.wheel(-e.delta-y / 1px);
+                            accept
+                        }
+                    }
+                    property <int> line: min(root.view.scroll-line, root.view.lines.length - 1);
+                    // Keep the line above the focused one in view, for context.
+                    property <int> top-line: max(0, self.line - 1);
+                    property <length> offset: self.top-line < 0 || root.view.lines.length == 0 ? 0
+                        : self.top-line * SearchMetrics.line-h
+                            + root.view.lines[self.top-line].headings-before * SearchMetrics.heading-h;
+                    grid := VerticalLayout {
+                        y: -parent.offset;
+                        animate y { duration: Motion.slow; easing: Motion.emphasized; }
+                        alignment: start;
+                        padding-top: Space.xs;
+                        padding-left: Space.md;
+                        for l[li] in root.view.lines: VerticalLayout {
+                            if l.heading != "": HorizontalLayout {
+                                height: SearchMetrics.heading-h;
+                                spacing: Space.sm;
+                                alignment: start;
+                                Text {
+                                    text: l.heading;
+                                    font-family: Type.family-display;
+                                    font-size: Type.row-title;
+                                    font-weight: Type.bold;
+                                    color: Palette.text;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: l.count;
+                                    font-size: Type.caption;
+                                    font-weight: Type.semibold;
+                                    color: Palette.text-mute;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            HorizontalLayout {
+                                height: SearchMetrics.line-h;
+                                spacing: SearchMetrics.poster-gap;
+                                alignment: start;
+                                for c[ci] in l.items: VerticalLayout {
+                                    alignment: start;
+                                    PosterCard {
+                                        width: SearchMetrics.poster-w;
+                                        height: SearchMetrics.poster-h;
+                                        data: c;
+                                        focused: FocusState.is(FocusScopeId.search, root.result-lane + li, ci);
+                                        hovered => { FocusState.hover(FocusScopeId.search, root.result-lane + li, ci); }
+                                        clicked => { FocusState.activate(FocusScopeId.search, root.result-lane + li, ci); }
+                                        context => { FocusState.context(FocusScopeId.search, root.result-lane + li, ci); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.view.footnote != "": Rectangle {
+                        y: parent.height - self.height;
+                        height: Space.xxl;
+                        background: @linear-gradient(180deg, #0e101500 0%, #0e1015 60%);
+                        Text {
+                            x: Space.md;
+                            text: root.view.footnote;
+                            font-size: Type.micro;
+                            color: Palette.text-mute;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

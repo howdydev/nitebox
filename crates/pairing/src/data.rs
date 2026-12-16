@@ -15,10 +15,12 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use mp_addons::{AddonManager, InstalledAddon, OnDuplicate};
 use mp_settings::secrets::{Account, DebridService, MetadataService};
+use mp_library::{Library, LibraryState, MergeStats};
+use mp_settings::secrets::{Account, DebridService};
 use mp_settings::{Accounts, Settings, SettingsStore};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -54,10 +56,18 @@ pub enum Section {
     Addons,
     /// Debrid and OpenSubtitles sign-ins, metadata API keys.
     Credentials,
+    /// My List, resume points, watched marks, continue-watching hides
+    /// (an `mp_library::LibraryState`, merged as a CRDT, not key by key).
+    Library,
 }
 
 impl Section {
-    pub const ALL: [Section; 3] = [Section::Settings, Section::Addons, Section::Credentials];
+    pub const ALL: [Section; 4] = [
+        Section::Settings,
+        Section::Addons,
+        Section::Credentials,
+        Section::Library,
+    ];
 
     /// The section a key belongs to.
     pub fn of(key: &str) -> Option<Section> {
@@ -104,6 +114,17 @@ pub trait SyncSource: Send + Sync + 'static {
     /// only sync between builds that agree on it.
     fn settings_version(&self) -> u32 {
         mp_settings::settings::CURRENT_VERSION
+    }
+    /// The library to sync, if this source has one. `me` is this device's
+    /// id (see [`mp_library::Library::export_state`]).
+    fn library_state(&self, me: &str) -> Result<Option<LibraryState>, SourceError> {
+        let _ = me;
+        Ok(None)
+    }
+    /// Join another device's library into ours.
+    fn merge_library(&self, remote: &LibraryState, me: &str) -> Result<MergeStats, SourceError> {
+        let _ = (remote, me);
+        Ok(MergeStats::default())
     }
 }
 
@@ -222,6 +243,7 @@ pub struct AppSource {
     settings_file: PathBuf,
     addons_dir: PathBuf,
     accounts: Accounts,
+    library: Option<Arc<Library>>,
     http: reqwest::Client,
     lock: Mutex<()>,
 }
@@ -232,13 +254,34 @@ impl AppSource {
             settings_file,
             addons_dir,
             accounts,
+            library: None,
             http: reqwest::Client::new(),
             lock: Mutex::new(()),
         }
     }
+
+    /// Also sync the library (My List, progress, watched).
+    pub fn with_library(mut self, library: Arc<Library>) -> Self {
+        self.library = Some(library);
+        self
+    }
 }
 
 impl SyncSource for AppSource {
+    fn library_state(&self, me: &str) -> Result<Option<LibraryState>, SourceError> {
+        match &self.library {
+            Some(lib) => lib.export_state(me).map(Some).map_err(SourceError::new),
+            None => Ok(None),
+        }
+    }
+
+    fn merge_library(&self, remote: &LibraryState, me: &str) -> Result<MergeStats, SourceError> {
+        match &self.library {
+            Some(lib) => lib.merge_state(remote, me).map_err(SourceError::new),
+            None => Ok(MergeStats::default()),
+        }
+    }
+
     fn export(&self, sections: &[Section]) -> Result<SyncData, SourceError> {
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = SyncData::new();
