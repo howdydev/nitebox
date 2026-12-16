@@ -29,11 +29,15 @@ pub fn redirect_stdio(tag: &'static str) {
     }
     let read = unsafe { std::fs::File::from_raw_fd(fds[0]) };
     let tag = CString::new(tag).unwrap_or_default();
-    let _ = std::thread::Builder::new().name("logcat".into()).spawn(move || {
-        for line in BufReader::new(read).lines().map_while(Result::ok) {
-            let Ok(text) = CString::new(line) else { continue };
-            // SAFETY: both are valid NUL-terminated strings.
-            unsafe { __android_log_write(ANDROID_LOG_INFO, tag.as_ptr(), text.as_ptr()) };
-        }
-    });
+    let _ = std::thread::Builder::new()
+        .name("logcat".into())
+        .spawn(move || {
+            for line in BufReader::new(read).lines().map_while(Result::ok) {
+                let Ok(text) = CString::new(line) else {
+                    continue;
+                };
+                // SAFETY: both are valid NUL-terminated strings.
+                unsafe { __android_log_write(ANDROID_LOG_INFO, tag.as_ptr(), text.as_ptr()) };
+            }
+        });
 }
