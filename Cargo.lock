@@ -3802,6 +3802,7 @@ name = "mp-player"
 version = "0.1.0"
 dependencies = [
  "libmpv2",
+ "libmpv2-sys",
  "thiserror 2.0.21",
  "tracing",
 ]

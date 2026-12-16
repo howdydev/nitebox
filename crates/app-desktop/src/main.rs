@@ -10,6 +10,7 @@ mod catalog;
 mod focus;
 mod home;
 mod input;
+mod perf;
 mod session;
 mod sources;
 
@@ -472,6 +473,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             slint::RenderingState::BeforeRendering => {
+                perf::frame_begin();
                 // Only draw video while the player is open; the home screen
                 // is opaque and would cover it anyway.
                 if let (Some(r), Some(ui)) = (renderer.borrow().as_ref(), weak.upgrade())
@@ -484,6 +486,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             slint::RenderingState::AfterRendering => {
+                perf::frame_end();
                 if let Some(r) = renderer.borrow().as_ref() {
                     r.report_swap();
                 }
@@ -619,6 +622,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    let _perf_timer = perf::init();
     ui.run()?;
     Ok(())
 }
