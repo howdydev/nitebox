@@ -257,11 +257,13 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "app-desktop"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "dirs",
  "futures-util",
  "gilrs",
  "image",
  "mp-core",
+ "mp-pairing",
  "mp-meta",
  "mp-settings",
  "mp-search",
@@ -4407,6 +4409,15 @@ dependencies = [
 [[package]]
 name = "mp-streams"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "mp-addons",
+ "mp-debrid",
+ "mp-torrent",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "mp-subtitles"

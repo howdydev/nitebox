@@ -137,7 +137,7 @@ impl ArtSet {
 }
 
 /// A title with the episode and progress it is shown with: (item, episode, progress).
-type TitleRef = (u32, Option<(u8, u8)>, Option<f32>);
+type TitleRef = (u32, Option<(u32, u32)>, Option<f32>);
 
 /// What activating a home element asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -145,23 +145,24 @@ pub enum HomeAction {
     None,
     Play {
         item: u32,
-        episode: Option<(u8, u8)>,
+        episode: Option<(u32, u32)>,
     },
     /// Open the detail page.
     Details {
         item: u32,
-        episode: Option<(u8, u8)>,
+        episode: Option<(u32, u32)>,
         progress: Option<f32>,
     },
     /// Open the context menu for a title (at the pointer, or centred).
     Menu {
         item: u32,
-        episode: Option<(u8, u8)>,
+        episode: Option<(u32, u32)>,
         progress: Option<f32>,
         at_pointer: bool,
     },
     /// Install the add-on whose manifest URL is in the field.
     Install,
+    Settings,
     /// Open the search screen.
     Search,
     /// Open Discover, on a row's catalog ("See all") or the first one.
@@ -181,7 +182,7 @@ pub struct Home {
     pub focus: FocusModel,
     pub mode: Mode,
     hero_item: u32,
-    hero_episode: Option<(u8, u8)>,
+    hero_episode: Option<(u32, u32)>,
     hero_progress: Option<f32>,
     backdrop_item: u32,
     backdrop_b: bool,
@@ -537,7 +538,7 @@ impl Home {
     }
 
     /// Watch progress of a title on the home rows, if it is being watched.
-    pub fn progress_of(&self, id: u32, episode: Option<(u8, u8)>) -> Option<f32> {
+    pub fn progress_of(&self, id: u32, episode: Option<(u32, u32)>) -> Option<f32> {
         self.catalog
             .rows
             .iter()
@@ -702,6 +703,9 @@ impl Home {
         };
         let subtitle = if landscape {
             let left = e.progress.map(|p| {
+                if item.runtime_min == 0 {
+                    return format!("{}% watched", (p * 100.0).round());
+                }
                 let min = ((1.0 - p) * f32::from(item.runtime_min)).round().max(1.0) as u16;
                 format!("{} left", crate::catalog::fmt_runtime(min))
             });
@@ -834,6 +838,9 @@ impl Home {
                 self.show_tab(ui, f.col, true);
                 HomeAction::None
             }
+            NAV_LANE if f.col == TABS.len() + 1 => HomeAction::Settings,
+            NAV_LANE => {
+                tracing::info!("search is not implemented yet");
             NAV_LANE if f.col == TABS.len() => HomeAction::Search,
             NAV_LANE => {
                 tracing::info!("settings is not implemented yet");

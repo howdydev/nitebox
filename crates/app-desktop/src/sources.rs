@@ -3,6 +3,7 @@
 //! separate thread; the UI thread sends [`Request`]s and polls [`Event`]s, so
 //! no network I/O or image decoding ever happens on the UI thread.
 
+use crate::catalog::{self, Catalog, ContinueEntry};
 use crate::catalog::{self, Catalog, CatalogSource};
 use crate::detail::StreamRow;
 use futures_util::StreamExt;
@@ -10,6 +11,7 @@ use mp_core::addons::{
     AddonManager, Aggregator, CachePolicy, CatalogPage, MetaItem, OnDuplicate, RankingConfig,
     ResponseCache, StreamSource,
 };
+use mp_core::library::Library;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -62,6 +64,9 @@ pub enum Request {
         key: Option<String>,
         type_: String,
         id: String,
+        /// The title's id (the series for an episode): for the source
+        /// picked last time.
+        meta_id: String,
     },
     /// One page of an add-on catalog for Discover / See all.
     Browse {
@@ -197,6 +202,21 @@ pub const THUMB_SIZE: (u32, u32) = (480, 270);
 
 /// Where the add-on list and caches live. `MP_DATA_DIR` overrides it (used
 /// for testing so a developer's real profile is left alone).
+/// A manifest URL from what was pasted: `stremio://` links become
+/// `https://`, and a bare add-on address gets `/manifest.json`.
+pub fn manifest_url(pasted: &str) -> String {
+    let t = pasted.trim();
+    let url = match t.strip_prefix("stremio://") {
+        Some(rest) => format!("https://{rest}"),
+        None => t.to_owned(),
+    };
+    if url.ends_with("manifest.json") || url.contains("manifest.json?") {
+        url
+    } else {
+        format!("{}/manifest.json", url.trim_end_matches('/'))
+    }
+}
+
 pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("MP_DATA_DIR") {
         return PathBuf::from(d);
@@ -209,6 +229,7 @@ pub fn data_dir() -> PathBuf {
 /// Start the worker. `wake` is called after each event is queued, so the UI
 /// can poll right away instead of on a busy timer.
 pub fn spawn(
+    services: Option<crate::services::Services>,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> (mpsc::Sender<Request>, mpsc::Receiver<Event>) {
     let (req_tx, req_rx) = mpsc::channel::<Request>();
@@ -230,7 +251,7 @@ pub fn spawn(
                     ok
                 }
             };
-            let worker = Worker::new(data_dir());
+            let worker = Worker::new(data_dir(), services);
             // Requests are handled in order; artwork downloads run as
             // spawned tasks so they never block an install or reload.
             while let Ok(req) = req_rx.recv() {
@@ -244,6 +265,9 @@ pub fn spawn(
 #[derive(Clone)]
 struct Worker {
     dir: PathBuf,
+    library: Option<std::sync::Arc<Library>>,
+    /// Debrid sign-in and torrent setting, for the source picker's routes.
+    services: Option<crate::services::Services>,
     http: reqwest::Client,
     agg: Aggregator,
     meta: mp_meta::Enricher,
@@ -270,7 +294,8 @@ fn tmdb_key() -> Option<String> {
 const SEARCH_POSTERS: usize = 60;
 
 impl Worker {
-    fn new(dir: PathBuf) -> Self {
+    fn new(dir: PathBuf, services: Option<crate::services::Services>) -> Self {
+        let library = services.as_ref().and_then(|s| s.library.clone());
         let http = reqwest::Client::builder()
             .user_agent(concat!("media-player/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -279,6 +304,12 @@ impl Worker {
             dir.join("cache"),
             CachePolicy::default(),
         ));
+        Self {
+            dir,
+            library,
+            services,
+            http,
+            agg,
         let meta = crate::extras::enricher(&dir);
         let engine = mp_search::SearchEngine::new(http.clone()).with_aggregator(
             Aggregator::new(http.clone())
@@ -399,8 +430,9 @@ impl Worker {
                 let result = async {
                     let mut mgr = AddonManager::open(&self.dir, self.http.clone())
                         .map_err(|e| e.to_string())?;
+                    let url = manifest_url(&url);
                     let (id, _) = mgr
-                        .install(url.trim(), OnDuplicate::Update)
+                        .install(&url, OnDuplicate::Update)
                         .await
                         .map_err(|e| e.to_string())?;
                     Ok::<_, String>(mgr.get(&id).map_or(id, |a| a.manifest.name.clone()))
@@ -430,10 +462,11 @@ impl Worker {
                 key,
                 type_,
                 id,
+                meta_id,
             } => {
                 let w = self.clone();
                 rt.spawn(async move {
-                    let result = w.streams(&type_, &id).await;
+                    let result = w.streams(&type_, &id, &meta_id).await;
                     send(Event::Streams { item, key, result });
                 });
             }
@@ -562,6 +595,16 @@ impl Worker {
         }
     }
 
+    /// The source picker's list: ranked like the playback worker ranks
+    /// them (cached on the debrid service first), the source picked last
+    /// time for this title on top, each with how it will play.
+    async fn streams(
+        &self,
+        type_: &str,
+        id: &str,
+        meta_id: &str,
+    ) -> Result<Vec<StreamRow>, String> {
+        use mp_core::streams::{Capabilities, Resolver, Route, candidates};
     /// One page of one add-on catalog.
     async fn browse(
         &self,
@@ -602,21 +645,86 @@ impl Worker {
         let addons = self.enabled_addons()?;
         let agg = self.agg.streams(&addons, type_, id).await;
         let flat = agg.flatten_streams();
-        if flat.is_empty()
-            && let Some(e) = agg.errors.first()
-        {
-            return Err(e.to_string());
+        if flat.is_empty() {
+            return match agg.errors.first() {
+                Some(e) => Err(e.to_string()),
+                None => Ok(Vec::new()),
+            };
         }
-        let ranked = mp_core::addons::rank_by(
-            flat,
-            |s| &s.stream,
-            &Default::default(),
-            &RankingConfig::default(),
-        );
-        Ok(ranked
+        let (debrid, torrent_on) = match &self.services {
+            Some(s) => (
+                s.debrid_provider(),
+                s.settings().torrent.enabled && mp_core::torrent::TorrentEngine::is_compiled_in(),
+            ),
+            None => (None, false),
+        };
+        let provider = debrid.as_ref().map(|d| d.display_name());
+        let caps = Capabilities {
+            debrid: debrid.is_some(),
+            torrent_engine: torrent_on,
+        };
+        let resolver = Resolver {
+            debrid,
+            torrent: None,
+            debrid_options: Default::default(),
+        };
+        let total = flat.len();
+        let cached = resolver.cached_hashes(&flat).await;
+        let list = candidates(flat, &cached, &RankingConfig::default(), caps);
+        if list.is_empty() {
+            return Err(if caps.debrid || caps.torrent_engine {
+                format!("None of the {total} sources can be played here.")
+            } else {
+                "These sources are torrents. Sign in to a debrid service, or turn on built-in torrent streaming in Settings.".into()
+            });
+        }
+        let last = self.library.as_ref().and_then(|l| {
+            l.kv_get(&crate::playback::last_source_kv(meta_id))
+                .ok()
+                .flatten()
+        });
+        let last_i = last.and_then(|k| {
+            list.iter()
+                .position(|c| crate::playback::source_key(c) == k)
+        });
+        let mut rows: Vec<StreamRow> = list
             .into_iter()
-            .map(|r| stream_row(r.item, r.attrs.badges()))
-            .collect())
+            .enumerate()
+            .map(|(i, c)| {
+                let mut badges = Vec::new();
+                if Some(i) == last_i {
+                    badges.push("Last used".to_owned());
+                }
+                match &c.route {
+                    Route::Direct { .. } => badges.push("Direct".into()),
+                    Route::Debrid(_) => {
+                        badges.push(provider.unwrap_or("Debrid").to_owned());
+                        if c.attrs.cached {
+                            badges.push("Cached".into());
+                        }
+                    }
+                    Route::Torrent(_) => badges.push("P2P".into()),
+                }
+                badges.extend(c.attrs.badges().into_iter().filter(|b| b != "Cached"));
+                let (name, detail) = stream_labels(&c.stream, &c.addon_name);
+                let url = match &c.stream.source {
+                    StreamSource::Url { url } => Some(url.clone()),
+                    _ => None,
+                };
+                StreamRow {
+                    addon: c.addon_name,
+                    name,
+                    detail,
+                    badges,
+                    url,
+                }
+            })
+            .collect();
+        if let Some(i) = last_i.filter(|&i| i > 0) {
+            let r = rows.remove(i);
+            rows.insert(0, r);
+        }
+        Ok(rows)
     }
 
     async fn load_home(
@@ -696,6 +804,21 @@ impl Worker {
         for e in &errors {
             tracing::warn!("catalog: {e}");
         }
+        let resume: Vec<ContinueEntry> = self
+            .library
+            .as_ref()
+            .and_then(|l| {
+                l.continue_watching(catalog::MAX_ROW_LEN)
+                    .map_err(|e| tracing::warn!("continue watching: {e}"))
+                    .ok()
+            })
+            .unwrap_or_default()
+            .iter()
+            .map(ContinueEntry::from_library)
+            .collect();
+        let catalog = Catalog::from_parts(
+            resume,
+            pages.into_iter().map(|(_, _, t, p)| (t, p)).collect(),
         let catalog = Catalog::from_pages(
             pages
                 .into_iter()
@@ -821,8 +944,8 @@ async fn fetch_image_as(
     .flatten()
 }
 
-/// A ranked add-on stream as a detail-page row.
-fn stream_row(s: mp_core::addons::AddonStream, badges: Vec<String>) -> StreamRow {
+/// A stream's short name and one-line detail, as the detail page shows them.
+pub fn stream_labels(stream: &mp_core::addons::Stream, addon_name: &str) -> (String, String) {
     let one_line = |t: &str| {
         t.lines()
             .map(str::trim)
@@ -830,30 +953,18 @@ fn stream_row(s: mp_core::addons::AddonStream, badges: Vec<String>) -> StreamRow
             .collect::<Vec<_>>()
             .join(" · ")
     };
-    let name = s
-        .stream
+    let name = stream
         .name
         .as_deref()
         .map(one_line)
         .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| s.addon_name.clone());
-    let detail = s
-        .stream
+        .unwrap_or_else(|| addon_name.to_owned());
+    let detail = stream
         .title
         .as_deref()
-        .or(s.stream.description.as_deref())
-        .or(s.stream.behavior_hints.filename.as_deref())
+        .or(stream.description.as_deref())
+        .or(stream.behavior_hints.filename.as_deref())
         .map(one_line)
         .unwrap_or_default();
-    let url = match &s.stream.source {
-        StreamSource::Url { url } => Some(url.clone()),
-        _ => None,
-    };
-    StreamRow {
-        addon: s.addon_name,
-        name,
-        detail,
-        badges,
-        url,
-    }
+    (name, detail)
 }

@@ -1,0 +1,133 @@
+//! Shared app services: where files live, settings, signed-in accounts and
+//! the library database. Created once at start-up and shared by the
+//! workers.
+
+use mp_core::debrid::{DebridProvider, ProviderKind, alldebrid, premiumize, realdebrid, torbox};
+use mp_core::library::Library;
+use mp_core::settings::secrets::{Account, DebridService, SecretStore, default_store};
+use mp_core::settings::{Accounts, AppConfig, Paths, Settings, SettingsStore};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone)]
+pub struct Services {
+    pub paths: Paths,
+    pub settings: Arc<Mutex<SettingsStore>>,
+    pub accounts: Accounts,
+    /// The credential store behind `accounts` (also holds the pairing key).
+    pub store: Arc<dyn SecretStore>,
+    /// Whether sign-ins are kept in the OS credential store (false: memory).
+    pub accounts_persistent: bool,
+    pub config: AppConfig,
+    pub library: Option<Arc<Library>>,
+}
+
+impl Services {
+    pub fn open() -> Self {
+        let paths = Paths::from_env();
+        for d in [&paths.config_dir, &paths.data_dir, &paths.cache_dir] {
+            if let Err(e) = std::fs::create_dir_all(d) {
+                tracing::warn!("create {}: {e}", d.display());
+            }
+        }
+        let settings = match SettingsStore::open(paths.settings_file()) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!("settings: {e}; using defaults in a temporary file");
+                SettingsStore::open(std::env::temp_dir().join("media-player-settings.json"))
+                    .expect("temporary settings file")
+            }
+        };
+        let (store, accounts_persistent) = default_store();
+        let config = AppConfig::load(&paths.config_dir).unwrap_or_else(|e| {
+            tracing::warn!("app config: {e}");
+            AppConfig::default()
+        });
+        let library = match Library::open(paths.data_dir.join("library.db")) {
+            Ok(l) => Some(Arc::new(l)),
+            Err(e) => {
+                tracing::error!("library: {e}");
+                None
+            }
+        };
+        Self {
+            paths,
+            settings: Arc::new(Mutex::new(settings)),
+            accounts: Accounts::new(store.clone()),
+            store,
+            accounts_persistent,
+            config,
+            library,
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings
+            .lock()
+            .map(|s| s.get().clone())
+            .unwrap_or_default()
+    }
+
+    /// Read the settings file again (another device synced it).
+    pub fn reload_settings(&self) {
+        match SettingsStore::open(self.paths.settings_file()) {
+            Ok(fresh) => {
+                if let Ok(mut s) = self.settings.lock() {
+                    *s = fresh;
+                }
+            }
+            Err(e) => tracing::warn!("reload settings: {e}"),
+        }
+    }
+
+    pub fn update_settings(&self, f: impl FnOnce(&mut Settings)) {
+        if let Ok(mut s) = self.settings.lock()
+            && let Err(e) = s.update(f)
+        {
+            tracing::error!("save settings: {e}");
+        }
+    }
+
+    /// The signed-in debrid service, if any (first in the usual order).
+    pub fn debrid_service(&self) -> Option<DebridService> {
+        DebridService::ALL.into_iter().find(|s| {
+            self.accounts
+                .is_signed_in(Account::Debrid(*s))
+                .unwrap_or(false)
+        })
+    }
+
+    /// A client for the signed-in debrid service.
+    pub fn debrid_provider(&self) -> Option<Arc<dyn DebridProvider>> {
+        let service = self.debrid_service()?;
+        let token = self
+            .accounts
+            .token(Account::Debrid(service))
+            .ok()
+            .flatten()?;
+        Some(provider_from_token(kind_of(service), &token))
+    }
+}
+
+pub fn kind_of(s: DebridService) -> ProviderKind {
+    match s {
+        DebridService::RealDebrid => ProviderKind::RealDebrid,
+        DebridService::AllDebrid => ProviderKind::AllDebrid,
+        DebridService::Premiumize => ProviderKind::Premiumize,
+        DebridService::TorBox => ProviderKind::TorBox,
+    }
+}
+
+/// Build a provider from what is stored for it: a bare API key, or for
+/// Real-Debrid the JSON credentials of a device sign-in.
+pub fn provider_from_token(kind: ProviderKind, token: &str) -> Arc<dyn DebridProvider> {
+    match kind {
+        ProviderKind::RealDebrid => {
+            let creds = serde_json::from_str::<realdebrid::Credentials>(token)
+                .unwrap_or_else(|_| realdebrid::Credentials::ApiToken(token.trim().to_owned()));
+            Arc::new(realdebrid::RealDebrid::new(creds))
+        }
+        ProviderKind::AllDebrid => Arc::new(alldebrid::AllDebrid::new(token.trim())),
+        ProviderKind::Premiumize => Arc::new(premiumize::Premiumize::new(token.trim())),
+        ProviderKind::TorBox => Arc::new(torbox::TorBox::new(token.trim())),
+    }
+}

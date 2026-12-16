@@ -73,7 +73,7 @@ pub struct Entry {
     /// Watch progress 0..1 for "continue watching".
     pub progress: Option<f32>,
     /// Season / episode to resume, for series.
-    pub episode: Option<(u8, u8)>,
+    pub episode: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -189,8 +189,8 @@ pub fn mock_page(
 
 #[derive(Debug, Clone)]
 pub struct Episode {
-    pub season: u8,
-    pub number: u8,
+    pub season: u32,
+    pub number: u32,
     pub title: String,
 }
 
@@ -689,8 +689,8 @@ pub fn episodes(item: &Item) -> Vec<Episode> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for season in 1..=seasons {
-        for number in 1..=8u8 {
+    for season in 1..=u32::from(seasons) {
+        for number in 1..=8u32 {
             let k = (item.id as usize * 7 + season as usize * 3 + number as usize)
                 % EPISODE_TITLES.len();
             out.push(Episode {
@@ -751,9 +751,54 @@ mod tests {
 pub const MAX_ROWS: usize = 12;
 pub const MAX_ROW_LEN: usize = 40;
 
+/// A "continue watching" card, from the library.
+#[derive(Debug, Clone)]
+pub struct ContinueEntry {
+    pub meta: mp_core::library::ItemMeta,
+    /// Watched fraction, for a resume point.
+    pub progress: Option<f32>,
+    /// Episode to play: the one to resume, or the one after the last
+    /// finished (playback falls through to the next that exists).
+    pub episode: Option<(u32, u32)>,
+    pub runtime_min: u16,
+}
+
+impl ContinueEntry {
+    pub fn from_library(cw: &mp_core::library::ContinueWatching) -> Self {
+        use mp_core::library::{ContinueKind, REMOTE_PROGRESS_SCALE};
+        match &cw.kind {
+            ContinueKind::Resume(p) => Self {
+                meta: cw.item.clone(),
+                progress: Some(p.fraction() as f32),
+                episode: p.video.season.zip(p.video.episode),
+                runtime_min: if p.duration_ms == REMOTE_PROGRESS_SCALE {
+                    0
+                } else {
+                    (p.duration_ms / 60_000).clamp(0, 6000) as u16
+                },
+            },
+            ContinueKind::NextUp { after } => Self {
+                meta: cw.item.clone(),
+                progress: None,
+                episode: after.season.zip(after.episode).map(|(s, e)| (s, e + 1)),
+                runtime_min: 0,
+            },
+        }
+    }
+}
+
 impl Catalog {
     /// Build home rows from add-on catalog pages, in the order given.
     /// Items are de-duplicated across rows by add-on type and id.
+    #[cfg(test)]
+    pub fn from_pages(pages: Vec<(String, mp_core::addons::CatalogPage)>) -> Catalog {
+        Self::from_parts(Vec::new(), pages)
+    }
+
+    /// Like [`Catalog::from_pages`], with a "Continue watching" row first.
+    pub fn from_parts(
+        resume: Vec<ContinueEntry>,
+        pages: Vec<(String, mp_core::addons::CatalogPage)>,
     /// Rows from catalog pages: (row title, catalog source index, page).
     pub fn from_pages(
         pages: Vec<(String, Option<usize>, mp_core::addons::CatalogPage)>,
@@ -762,6 +807,25 @@ impl Catalog {
         let mut items: Vec<Item> = Vec::new();
         let mut index: HashMap<(String, String), u32> = HashMap::new();
         let mut rows = Vec::new();
+        let mut entries = Vec::new();
+        for c in resume.into_iter().take(MAX_ROW_LEN) {
+            let id = items.len() as u32 + 1;
+            index.insert((c.meta.kind.clone(), c.meta.id.clone()), id);
+            items.push(item_from_library(id, &c));
+            entries.push(Entry {
+                item: id,
+                progress: c.progress,
+                episode: c.episode,
+            });
+        }
+        if !entries.is_empty() {
+            rows.push(Row {
+                title: "Continue watching".into(),
+                style: RowStyle::Landscape,
+                entries,
+            });
+        }
+        for (title, page) in pages {
         for (title, source, page) in pages {
             if rows.len() >= MAX_ROWS {
                 break;
@@ -812,6 +876,33 @@ pub fn row_title(catalog_name: Option<&str>, type_: &str, addon_name: &str) -> S
     }
 }
 
+fn item_from_library(id: u32, c: &ContinueEntry) -> Item {
+    let m = &c.meta;
+    Item {
+        id,
+        title: m.name.clone(),
+        year: m
+            .year
+            .as_deref()
+            .and_then(|y| y.get(..4))
+            .and_then(|y| y.parse().ok())
+            .unwrap_or(0),
+        kind: if m.kind == "series" {
+            Kind::Series { seasons: 0 }
+        } else {
+            Kind::Movie
+        },
+        rating: String::new(),
+        runtime_min: c.runtime_min,
+        genres: Vec::new(),
+        description: String::new(),
+        poster_url: m.poster.clone().filter(|u| u.starts_with("http")),
+        backdrop_url: m.background.clone().filter(|u| u.starts_with("http")),
+        source: Some((m.kind.clone(), m.id.clone())),
+    }
+}
+
+fn item_from_preview(id: u32, m: mp_core::addons::MetaPreview) -> Item {
 pub fn item_from_preview(id: u32, m: mp_core::addons::MetaPreview) -> Item {
     let year = m
         .release_info

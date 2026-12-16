@@ -44,8 +44,8 @@ pub const EXTRA_ROWS: usize = 3;
 /// One episode of a series.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DetailEpisode {
-    pub season: u8,
-    pub number: u8,
+    pub season: u32,
+    pub number: u32,
     pub title: String,
     pub overview: String,
     /// Add-on video id, used to ask for this episode's streams.
@@ -91,7 +91,7 @@ pub enum DetailAction {
     None,
     Close,
     Play {
-        episode: Option<(u8, u8)>,
+        episode: Option<(u32, u32)>,
         stream: Option<usize>,
     },
     ToggleList,
@@ -112,13 +112,13 @@ pub struct Detail {
     pub progress: Option<f32>,
     pub episodes: Vec<DetailEpisode>,
     /// Season numbers in display order (specials last).
-    pub seasons: Vec<u8>,
+    pub seasons: Vec<u32>,
     /// Index into `seasons` of the season shown.
     pub season: usize,
     /// Index into `episodes` of the selected episode.
     pub selected: Option<usize>,
     /// Episode to select once the episode list arrives.
-    wanted: Option<(u8, u8)>,
+    wanted: Option<(u32, u32)>,
     pub meta: Load,
     pub streams: Vec<StreamRow>,
     pub streams_load: Load,
@@ -134,7 +134,7 @@ pub struct Detail {
 
 impl Detail {
     /// Open the page for `item`. `episode` preselects an episode (resume).
-    pub fn new(item: &Item, episode: Option<(u8, u8)>, progress: Option<f32>) -> Self {
+    pub fn new(item: &Item, episode: Option<(u32, u32)>, progress: Option<f32>) -> Self {
         let kind_series = matches!(item.kind, Kind::Series { .. });
         let mut focus = FocusModel::new(vec![1, ACTIONS, 0, 0]);
         focus.focus_at(LANE_ACTIONS, ACT_PLAY);
@@ -161,7 +161,7 @@ impl Detail {
     pub fn set_episodes(&mut self, mut episodes: Vec<DetailEpisode>) {
         // Season order: 1, 2, ... then specials (season 0).
         episodes.sort_by_key(|e| (e.season == 0, e.season, e.number));
-        let mut seasons: Vec<u8> = Vec::new();
+        let mut seasons: Vec<u32> = Vec::new();
         for e in &episodes {
             if !seasons.contains(&e.season) {
                 seasons.push(e.season);
@@ -246,6 +246,11 @@ impl Detail {
                 .set_len(LANE_STREAMS + i, usize::from(i < self.streams.len()));
         }
         self.move_extra_lanes(LANE_STREAMS + old);
+    }
+
+    /// Load the streams again (after playback: "Last used" moved).
+    pub fn reload_streams(&mut self) {
+        self.clear_streams();
     }
 
     fn clear_streams(&mut self) {
@@ -402,7 +407,7 @@ impl Detail {
         self.activate()
     }
 
-    fn play_episode(&self) -> Option<(u8, u8)> {
+    fn play_episode(&self) -> Option<(u32, u32)> {
         self.selected_episode().map(|e| (e.season, e.number))
     }
 
@@ -470,7 +475,7 @@ impl Detail {
 }
 
 /// Sample streams for the mock catalog: clearly labelled, deterministic.
-pub fn sample_streams(item: u32, episode: Option<(u8, u8)>) -> Vec<StreamRow> {
+pub fn sample_streams(item: u32, episode: Option<(u32, u32)>) -> Vec<StreamRow> {
     let seed = item as usize * 31 + episode.map_or(0, |(s, n)| s as usize * 7 + n as usize);
     let variants: [(&str, &[&str], f32); 6] = [
         ("4K HDR", &["4K", "HDR10", "HEVC", "Atmos", "7.1"], 18.4),
@@ -524,10 +529,8 @@ pub fn episodes_from_meta(meta: &mp_core::addons::MetaItem) -> Vec<DetailEpisode
         .iter()
         .enumerate()
         .map(|(i, v)| {
-            let season = v.season.map_or(1, |s| s.min(255) as u8);
-            let number = v
-                .episode
-                .map_or((i + 1).min(255) as u8, |e| e.min(255) as u8);
+            let season = v.season.unwrap_or(1);
+            let number = v.episode.unwrap_or(i as u32 + 1);
             DetailEpisode {
                 season,
                 number,

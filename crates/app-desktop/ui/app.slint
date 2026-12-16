@@ -4,6 +4,7 @@
 // transparent apart from its overlay.
 
 import { Theme, Palette } from "theme/tokens.slint";
+import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, SettingRow, SettingsDialog, SettingsBridge } from "theme/types.slint";
 import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData } from "theme/types.slint";
 import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge } from "theme/types.slint";
 import { SearchScreen } from "screens/search.slint";
@@ -12,7 +13,9 @@ import { DiscoverScreen } from "screens/discover.slint";
 import { ContextMenu } from "components/context-menu.slint";
 import { HomeScreen } from "screens/home.slint";
 import { PlayerScreen } from "screens/player.slint";
+import { SettingsScreen } from "screens/settings.slint";
 
+export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, SettingRow, SettingsDialog, SettingsBridge, Theme }
 export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, Theme }
 export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, Theme }
 
@@ -39,6 +42,15 @@ export component AppWindow inherits Window {
     in property <bool> install-error;
     in-out property <string> install-url;
 
+    // Settings.
+    in property <bool> settings-open;
+    in property <[SettingRow]> setting-rows;
+    in property <int> settings-focus;
+    in property <SettingsDialog> settings-dialog;
+    in property <bool> settings-persistent: true;
+    in property <string> settings-title: "Settings";
+    in-out property <string> settings-key;
+
     // Detail page and context menu (over the home screen).
     in property <DetailView> detail;
     in property <MenuView> menu;
@@ -64,6 +76,9 @@ export component AppWindow inherits Window {
     // Every key press goes to Rust as a NavKey (see src/input.rs).
     callback key(NavKey) -> bool;
 
+    // Give keys back to the window once the sign-in dialog's field closes.
+    changed settings-dialog => { if (!self.settings-dialog.key-entry) { keys.focus(); } }
+    changed settings-open => { keys.focus(); }
     changed width => { Theme.window-width = self.width; }
     changed height => { Theme.window-height = self.height; }
     init => {
@@ -138,6 +153,15 @@ export component AppWindow inherits Window {
 
         if root.player-open: PlayerScreen {
             view: root.player;
+        }
+
+        if root.settings-open && !root.player-open: SettingsScreen {
+            rows: root.setting-rows;
+            focus-row: root.settings-focus;
+            dialog: root.settings-dialog;
+            persistent: root.settings-persistent;
+            title: root.settings-title;
+            key-text <=> root.settings-key;
         }
 
         ContextMenu {

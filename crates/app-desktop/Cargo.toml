@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 mp-core.workspace = true
+mp-pairing.workspace = true
 mp-meta.workspace = true
 mp-settings.workspace = true
 mp-search.workspace = true
@@ -19,6 +20,8 @@ reqwest.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 dirs = "6"
+serde_json.workspace = true
+async-trait = "0.1"
 gilrs = "0.11"
 
 [dev-dependencies]

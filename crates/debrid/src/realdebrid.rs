@@ -20,8 +20,9 @@ use tokio::sync::Mutex;
 
 use crate::http::{Poll, Raw, poll, send, trim_base};
 use crate::{
-    AccountInfo, AddedTorrent, Availability, CandidateFile, DebridError, DebridProvider, InfoHash,
-    ProviderKind, ResolveOptions, ResolvedLink, TorrentRef, default_client, pick_file,
+    AccountInfo, AddedTorrent, Availability, CandidateFile, CloudFile, CloudItem, DebridError,
+    DebridProvider, InfoHash, ProviderKind, ResolveOptions, ResolvedLink, TorrentRef,
+    default_client, pick_file,
 };
 
 pub const DEFAULT_API_BASE: &str = "https://api.real-debrid.com/rest/1.0";
@@ -265,6 +266,47 @@ impl RealDebrid {
 impl DebridProvider for RealDebrid {
     fn kind(&self) -> ProviderKind {
         ProviderKind::RealDebrid
+    }
+
+    async fn cloud_list(&self) -> Result<Vec<CloudItem>, DebridError> {
+        Ok(self
+            .list_torrents()
+            .await?
+            .into_iter()
+            .map(|t| CloudItem {
+                ready: t.status == "downloaded",
+                progress: t.progress.map(|p| p / 100.0),
+                id: t.id,
+                name: t.filename,
+                size: t.bytes,
+                files: Vec::new(),
+            })
+            .collect())
+    }
+
+    /// Selected files that have a hoster link.
+    async fn cloud_files(&self, item: &CloudItem) -> Result<Vec<CloudFile>, DebridError> {
+        let info = self.info(&item.id).await?;
+        Ok(info
+            .files
+            .iter()
+            .filter(|f| f.selected == 1)
+            .filter_map(|f| {
+                Some(CloudFile {
+                    id: Self::link_for(&info, f.id)?.to_owned(),
+                    name: f.path.trim_start_matches('/').to_owned(),
+                    size: f.bytes,
+                })
+            })
+            .collect())
+    }
+
+    async fn cloud_link(
+        &self,
+        _item: &CloudItem,
+        file: &CloudFile,
+    ) -> Result<ResolvedLink, DebridError> {
+        self.unrestrict(&file.id).await
     }
 
     async fn account(&self) -> Result<AccountInfo, DebridError> {
@@ -552,6 +594,11 @@ struct TorrentListItem {
     id: String,
     hash: String,
     status: String,
+    #[serde(default)]
+    filename: String,
+    #[serde(default)]
+    bytes: u64,
+    progress: Option<f32>,
 }
 
 #[derive(Deserialize)]

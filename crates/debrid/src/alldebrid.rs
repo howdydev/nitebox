@@ -14,8 +14,9 @@ use serde::de::DeserializeOwned;
 
 use crate::http::{Poll, poll, send, trim_base};
 use crate::{
-    AccountInfo, AddedTorrent, Availability, CandidateFile, DebridError, DebridProvider, InfoHash,
-    ProviderKind, ResolveOptions, ResolvedLink, TorrentRef, default_client, pick_file,
+    AccountInfo, AddedTorrent, Availability, CandidateFile, CloudFile, CloudItem, DebridError,
+    DebridProvider, InfoHash, ProviderKind, ResolveOptions, ResolvedLink, TorrentRef,
+    default_client, pick_file,
 };
 
 pub const DEFAULT_BASE: &str = "https://api.alldebrid.com";
@@ -226,6 +227,51 @@ impl AllDebrid {
 impl DebridProvider for AllDebrid {
     fn kind(&self) -> ProviderKind {
         ProviderKind::AllDebrid
+    }
+
+    async fn cloud_list(&self) -> Result<Vec<CloudItem>, DebridError> {
+        Ok(self
+            .all_magnets()
+            .await?
+            .into_iter()
+            .map(|m| {
+                let size = m.size.unwrap_or(0);
+                CloudItem {
+                    id: m.id.to_string(),
+                    name: m.filename.or(m.hash).unwrap_or_else(|| m.id.to_string()),
+                    size,
+                    // statusCode 4: ready.
+                    ready: m.status_code == 4,
+                    progress: (size > 0).then(|| m.downloaded.unwrap_or(0) as f32 / size as f32),
+                    files: Vec::new(),
+                }
+            })
+            .collect())
+    }
+
+    async fn cloud_files(&self, item: &CloudItem) -> Result<Vec<CloudFile>, DebridError> {
+        let id = item
+            .id
+            .parse()
+            .map_err(|_| DebridError::Decode("bad AllDebrid id".into()))?;
+        Ok(self
+            .files(id)
+            .await?
+            .into_iter()
+            .map(|(f, link)| CloudFile {
+                id: link,
+                name: f.path,
+                size: f.size,
+            })
+            .collect())
+    }
+
+    async fn cloud_link(
+        &self,
+        _item: &CloudItem,
+        file: &CloudFile,
+    ) -> Result<ResolvedLink, DebridError> {
+        self.unlock(&file.id).await
     }
 
     async fn account(&self) -> Result<AccountInfo, DebridError> {
@@ -490,6 +536,7 @@ struct MagnetStatus {
     status_code: i64,
     downloaded: Option<u64>,
     size: Option<u64>,
+    filename: Option<String>,
 }
 
 #[derive(Deserialize)]

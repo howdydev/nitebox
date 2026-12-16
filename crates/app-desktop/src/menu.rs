@@ -29,7 +29,7 @@ pub struct MenuEntry {
 #[derive(Debug, Clone)]
 pub struct Menu {
     pub item: u32,
-    pub episode: Option<(u8, u8)>,
+    pub episode: Option<(u32, u32)>,
     pub title: String,
     pub subtitle: String,
     pub entries: Vec<MenuEntry>,
@@ -56,7 +56,7 @@ pub struct MenuState {
 impl Menu {
     pub fn new(
         item: u32,
-        episode: Option<(u8, u8)>,
+        episode: Option<(u32, u32)>,
         title: String,
         subtitle: String,
         s: MenuState,

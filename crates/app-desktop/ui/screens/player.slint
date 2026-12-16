@@ -8,7 +8,7 @@ import { SeekBar, VolumeSlider, TrackPanel, NextEpisodeCard, StatsCard, Fmt } fr
 // Slint scene, so this screen is transparent apart from its controls.
 //
 // Focus lanes (player scope), top to bottom:
-//   0  back
+//   0  back, sources (when there is a list)
 //   1  skip intro | [play now, cancel] (only while one is showing)
 //   2  seek bar
 //   3  prev, -10, play/pause, +10, next, mute, volume, subtitles, audio,
@@ -64,7 +64,7 @@ export component PlayerScreen inherits Rectangle {
     if root.view.show-skip-intro && !root.view.show-next-card: Button {
         x: root.width - Space.page - self.width;
         y: root.height - root.prompt-bottom - self.height;
-        text: "Skip intro";
+        text: root.view.skip-label;
         icon: "chevron-right";
         kind: "glass";
         focused: root.f(root.lane-prompt, 0);
@@ -101,6 +101,15 @@ export component PlayerScreen inherits Rectangle {
                 focused: root.f(root.lane-top, 0);
                 hovered => { FocusState.hover(FocusScopeId.player, root.lane-top, 0); }
                 clicked => { FocusState.activate(FocusScopeId.player, root.lane-top, 0); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.view.has-sources: Button {
+                text: root.view.source-label != "" ? root.view.source-label : "Sources";
+                icon: "sources";
+                kind: "glass";
+                focused: root.f(root.lane-top, 1);
+                hovered => { FocusState.hover(FocusScopeId.player, root.lane-top, 1); }
+                clicked => { FocusState.activate(FocusScopeId.player, root.lane-top, 1); }
             }
         }
 
@@ -299,6 +308,27 @@ export component PlayerScreen inherits Rectangle {
                     clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 11); }
                 }
             }
+        }
+    }
+
+    // Loading / error message, centred over the video.
+    if root.view.status != "": Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: min(root.width - Space.page * 2, 720px * Theme.s);
+        height: status-text.preferred-height + Space.xl * 2;
+        border-radius: Radius.lg;
+        background: Palette.glass;
+        status-text := Text {
+            x: Space.xl;
+            width: parent.width - Space.xl * 2;
+            text: root.view.status;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-size: Type.title;
+            font-weight: Type.semibold;
+            color: root.view.status-error ? Palette.danger : Palette.text;
         }
     }
 

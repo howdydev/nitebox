@@ -11,8 +11,9 @@ use serde::de::DeserializeOwned;
 
 use crate::http::{send, trim_base};
 use crate::{
-    AccountInfo, AddedTorrent, Availability, CandidateFile, DebridError, DebridProvider, InfoHash,
-    ProviderKind, ResolveOptions, ResolvedLink, TorrentRef, default_client, pick_file,
+    AccountInfo, AddedTorrent, Availability, CandidateFile, CloudFile, CloudItem, DebridError,
+    DebridProvider, InfoHash, ProviderKind, ResolveOptions, ResolvedLink, TorrentRef,
+    default_client, pick_file,
 };
 
 pub const DEFAULT_BASE: &str = "https://www.premiumize.me/api";
@@ -69,6 +70,52 @@ impl Premiumize {
 impl DebridProvider for Premiumize {
     fn kind(&self) -> ProviderKind {
         ProviderKind::Premiumize
+    }
+
+    /// Every file in the cloud, one item each (Premiumize keeps folders,
+    /// not torrents).
+    async fn cloud_list(&self) -> Result<Vec<CloudItem>, DebridError> {
+        let all: ListAll = self.call(Method::GET, "/item/listall", |r| r).await?;
+        Ok(all
+            .files
+            .into_iter()
+            .map(|f| {
+                let path = f.path.unwrap_or_else(|| f.name.clone());
+                CloudItem {
+                    id: f.id.clone(),
+                    name: f.name,
+                    size: f.size.unwrap_or(0),
+                    ready: true,
+                    progress: None,
+                    files: vec![CloudFile {
+                        id: f.id,
+                        name: path,
+                        size: f.size.unwrap_or(0),
+                    }],
+                }
+            })
+            .collect())
+    }
+
+    async fn cloud_link(
+        &self,
+        _item: &CloudItem,
+        file: &CloudFile,
+    ) -> Result<ResolvedLink, DebridError> {
+        let d: ItemDetails = self
+            .call(Method::GET, "/item/details", |r| {
+                r.query(&[("id", file.id.as_str())])
+            })
+            .await?;
+        let url = d
+            .link
+            .filter(|l| !l.is_empty())
+            .ok_or_else(|| DebridError::Decode("item/details returned no link".into()))?;
+        Ok(ResolvedLink {
+            url,
+            filename: d.name,
+            size: d.size.or(Some(file.size)),
+        })
     }
 
     async fn account(&self) -> Result<AccountInfo, DebridError> {
@@ -212,4 +259,25 @@ struct DirectDlFile {
     path: String,
     size: u64,
     link: String,
+}
+
+#[derive(Deserialize)]
+struct ListAll {
+    #[serde(default)]
+    files: Vec<ListFile>,
+}
+
+#[derive(Deserialize)]
+struct ListFile {
+    id: String,
+    name: String,
+    size: Option<u64>,
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ItemDetails {
+    name: Option<String>,
+    size: Option<u64>,
+    link: Option<String>,
 }

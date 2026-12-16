@@ -33,6 +33,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 pub use error::DebridError;
+pub(crate) fn file_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_owned()
+}
 pub use hash::InfoHash;
 pub use select::{CandidateFile, pick_file};
 
@@ -167,6 +170,31 @@ pub struct AccountInfo {
     pub premium_until: Option<u64>,
 }
 
+/// A file in the user's debrid account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudFile {
+    /// Provider-specific handle (file id or hoster link).
+    pub id: String,
+    /// Path inside the torrent or folder.
+    pub name: String,
+    pub size: u64,
+}
+
+/// A torrent (or file) already in the user's debrid account.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CloudItem {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    /// Downloaded on the service and ready to stream.
+    pub ready: bool,
+    /// 0..1 while downloading, when known.
+    pub progress: Option<f32>,
+    /// Files, when the list already has them; else see
+    /// [`DebridProvider::cloud_files`].
+    pub files: Vec<CloudFile>,
+}
+
 /// How long [`DebridProvider::resolve`] waits for a torrent to become ready.
 #[derive(Debug, Clone)]
 pub struct ResolveOptions {
@@ -212,6 +240,26 @@ pub trait DebridProvider: Send + Sync {
         torrent: &TorrentRef,
         opts: &ResolveOptions,
     ) -> Result<ResolvedLink, DebridError>;
+
+    /// What is already in the user's account, newest first.
+    async fn cloud_list(&self) -> Result<Vec<CloudItem>, DebridError> {
+        Err(DebridError::provider(None, "this service has no file list"))
+    }
+
+    /// The files of an item from [`Self::cloud_list`].
+    async fn cloud_files(&self, item: &CloudItem) -> Result<Vec<CloudFile>, DebridError> {
+        Ok(item.files.clone())
+    }
+
+    /// A streamable link for one file of an item.
+    async fn cloud_link(
+        &self,
+        item: &CloudItem,
+        file: &CloudFile,
+    ) -> Result<ResolvedLink, DebridError> {
+        let _ = (item, file);
+        Err(DebridError::provider(None, "this service has no file list"))
+    }
 }
 
 /// Build a provider from an API key, with the default HTTP client and

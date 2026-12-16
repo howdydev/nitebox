@@ -5,19 +5,26 @@
 //!
 //!   app-desktop [video-url-or-path]
 
+mod accounts;
 mod art;
 mod catalog;
 mod detail;
+mod devices;
 mod extras;
 mod discover;
 mod focus;
 mod gamepad;
 mod home;
 mod input;
+mod links;
 mod menu;
 mod perf;
+mod playback;
+mod services;
 mod search;
 mod session;
+mod settings_page;
+mod skipfind;
 mod sources;
 
 use detail::{Detail, DetailAction, Load};
@@ -25,6 +32,10 @@ use discover::{Discover, DiscoverAction, PanelButton};
 use home::{Home, HomeAction, Mode};
 use input::Command;
 use menu::{Menu, MenuAction, MenuOutcome, MenuState};
+use mp_core::player::{GlRenderer, LoadOptions, Player, TrackInfo, TrackKind};
+use mp_core::subtitles::Language;
+use playback::EpisodePick;
+use services::Services;
 use mp_core::player::{GlRenderer, Player};
 use search::{Search, SearchAction, Status};
 use session::{Effect, Panel, Reported, Session};
@@ -74,6 +85,30 @@ struct App {
     last_tick: Instant,
     /// Network worker (none when running on the mock catalog).
     requests: Option<std::sync::mpsc::Sender<Request>>,
+    services: Services,
+    /// Playback worker.
+    play: std::sync::mpsc::Sender<playback::Request>,
+    /// Current play request; older events are ignored.
+    play_gen: u64,
+    /// Subtitles to add once the loaded file reports in.
+    pending_subs: Vec<playback::SubtitleFile>,
+    /// mpv reported the file loaded since the last `load`.
+    loaded: bool,
+    last_progress: Instant,
+    last_tracks: Instant,
+    /// Track and chapter counts last seen, to refresh on change.
+    track_sig: (usize, usize),
+    /// The settings screen, while open.
+    settings: Option<settings_page::SettingsPage>,
+    /// Online subtitle search already asked for this file.
+    subs_searched: bool,
+    /// Pause state last reported to the playback worker.
+    last_paused: Option<bool>,
+    accounts: std::sync::mpsc::Sender<accounts::Request>,
+    devices: std::sync::mpsc::Sender<devices::Request>,
+    devices_state: devices::State,
+    /// The QR code shown in the pairing dialog (its text and image).
+    qr: Option<(String, slint::Image)>,
     /// The detail page, over the home screen.
     detail: Option<Detail>,
     /// Episode thumbnails for the detail page, by episode index.
@@ -128,6 +163,11 @@ impl App {
             self.render_player(&ui);
             return handled;
         }
+        if let Some(p) = self.settings.as_mut() {
+            let (handled, actions) = p.command(cmd);
+            self.settings_actions(&ui, actions);
+            return handled;
+        }
         if let Some(m) = self.menu.as_mut() {
             let out = m.command(cmd);
             self.menu_outcome(&ui, out);
@@ -161,6 +201,13 @@ impl App {
 
     fn hover(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
+        if let Some(p) = self.settings.as_mut().filter(|_| self.session.is_none()) {
+            if scope == FocusScopeId::Settings {
+                p.hover(lane);
+                self.render_settings(&ui);
+            }
+            return;
+        }
         ui.global::<FocusState>().set_pointer_mode(true);
         if self.session.is_none() {
             match scope {
@@ -213,6 +260,13 @@ impl App {
 
     fn click(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
+        if let Some(p) = self.settings.as_mut().filter(|_| self.session.is_none()) {
+            if scope == FocusScopeId::Settings {
+                let actions = p.click(lane);
+                self.settings_actions(&ui, actions);
+            }
+            return;
+        }
         if self.session.is_none() {
             match scope {
                 FocusScopeId::Menu => {
@@ -322,6 +376,8 @@ impl App {
         match action {
             HomeAction::None => {}
             HomeAction::Install => self.install(ui),
+            HomeAction::Settings => self.open_settings(ui),
+            HomeAction::Play { item, episode } => self.choose_source(ui, item, episode),
             HomeAction::Discover { source, title } => self.open_discover(ui, source, title),
             HomeAction::Search => {
                 self.open_search(ui);
@@ -347,13 +403,16 @@ impl App {
         &mut self,
         ui: &AppWindow,
         item: u32,
-        episode: Option<(u8, u8)>,
+        episode: Option<(u32, u32)>,
         url: Option<String>,
         episodes: Option<Vec<catalog::Episode>>,
+        prefer: Option<detail::StreamRow>,
     ) {
         let Some(it) = self.home.item(item).cloned() else {
             return;
         };
+        if let Some((type_, id)) = it.source.clone() {
+            return self.open_live(ui, item, &it, type_, id, episode, prefer);
         // A series without a chosen episode: pick one on its page first.
         if url.is_none() && episode.is_none() && matches!(it.kind, catalog::Kind::Series { .. }) {
             self.open_detail(ui, item, None, None);
@@ -378,13 +437,15 @@ impl App {
             catalog::fmt_runtime(it.runtime_min)
         );
         let mock_duration = f64::from(it.runtime_min) * 60.0;
-        self.session = Some(Session::new(
+        let mut session = Session::new(
             it.title.to_owned(),
             movie_line,
             episodes,
             index,
             mock_duration,
-        ));
+        );
+        session.opts = self.session_options();
+        self.session = Some(session);
         self.playing_item = item;
         self.last_tick = Instant::now();
         ui.set_player_open(true);
@@ -393,34 +454,488 @@ impl App {
         ui.window().request_redraw();
     }
 
-    fn load_video(&self) {
+    /// Play an add-on item: the playback worker finds and resolves a source.
+    #[allow(clippy::too_many_arguments)]
+    fn open_live(
+        &mut self,
+        ui: &AppWindow,
+        item: u32,
+        it: &catalog::Item,
+        type_: String,
+        id: String,
+        episode: Option<(u32, u32)>,
+        prefer: Option<detail::StreamRow>,
+    ) {
+        let line = match it.kind {
+            catalog::Kind::Movie => it.meta_line(),
+            catalog::Kind::Series { .. } => "Series".to_owned(),
+        };
+        let mut session = Session::new(it.title.to_owned(), line, Vec::new(), None, 0.0);
+        session.live = true;
+        session.duration = 0.0;
+        session.opts = self.session_options();
+        session.set_status(Some("Finding sources…".into()), false);
+        self.session = Some(session);
+        self.playing_item = item;
+        self.last_tick = Instant::now();
+        self.play_gen += 1;
+        let _ = self.play.send(playback::Request::Open {
+            seq: self.play_gen,
+            item: Box::new(playback::OpenItem {
+                type_,
+                id,
+                name: it.title.clone(),
+                poster: it.poster_url.clone(),
+                background: it.backdrop_url.clone(),
+                year: (it.year > 0).then(|| it.year.to_string()),
+                episode: match episode {
+                    Some((s, e)) => EpisodePick::Exact(s, e),
+                    None => EpisodePick::Resume,
+                },
+                prefer: prefer.map(|r| playback::PreferStream {
+                    addon: r.addon,
+                    name: r.name,
+                    detail: r.detail,
+                }),
+            }),
+        });
+        ui.set_player_open(true);
+        self.render_player(ui);
+        ui.window().request_redraw();
+    }
+
+    fn open_settings(&mut self, ui: &AppWindow) {
+        use mp_core::settings::secrets::DebridService;
+        let svc = &self.services;
+        let mut signed_in = std::collections::HashMap::new();
+        let targets = DebridService::ALL
+            .into_iter()
+            .map(accounts::Target::Debrid)
+            .chain([accounts::Target::Trakt]);
+        for t in targets {
+            if svc.accounts.is_signed_in(t.account()).unwrap_or(false) {
+                signed_in.insert(t, None);
+            }
+        }
+        let mut page = settings_page::SettingsPage::new(svc.settings(), signed_in);
+        page.trakt_available = svc.config.trakt().is_some();
+        page.persistent = svc.accounts_persistent;
+        page.torrent_compiled_in = mp_core::torrent::TorrentEngine::is_compiled_in();
+        page.devices = self.devices_state.clone();
+        page.addons = Self::addon_views();
+        page.debrid_name = svc
+            .debrid_service()
+            .map(|d| services::kind_of(d).display_name().to_owned());
+        let _ = self.devices.send(devices::Request::Refresh);
+        self.settings = Some(page);
+        ui.set_settings_open(true);
+        self.render_settings(ui);
+    }
+
+    fn close_settings(&mut self, ui: &AppWindow) {
+        if self.settings.take().is_some_and(|p| p.dialog.is_some()) {
+            let _ = self.accounts.send(accounts::Request::Cancel);
+        }
+        ui.set_settings_open(false);
+        ui.set_settings_key(SharedString::new());
+        self.home.sync(ui);
+    }
+
+    fn settings_actions(&mut self, ui: &AppWindow, actions: Vec<settings_page::Action>) {
+        use settings_page::{AccountAction as A, Action};
+        for a in actions {
+            match a {
+                Action::Close => return self.close_settings(ui),
+                Action::Save { engine } => {
+                    let Some(p) = self.settings.as_ref() else {
+                        continue;
+                    };
+                    let new = p.settings.clone();
+                    self.services.update_settings(|s| *s = new.clone());
+                    apply_player_settings(&self.player, &new);
+                    if engine {
+                        let _ = self.play.send(playback::Request::Reconfigure);
+                    }
+                }
+                Action::Account(a) => {
+                    let r = match a {
+                        A::Start(t) => accounts::Request::Start(t),
+                        A::ApiKey(t, k) => accounts::Request::ApiKey(t, k),
+                        A::SignOut(t) => accounts::Request::SignOut(t),
+                        A::Cancel => accounts::Request::Cancel,
+                    };
+                    let _ = self.accounts.send(r);
+                }
+                Action::Device(r) => {
+                    let _ = self.devices.send(r);
+                }
+                Action::Addon(a) => self.addon_action(a),
+                Action::Cloud(c) => {
+                    use settings_page::CloudAction as C;
+                    match c {
+                        C::List => {
+                            let _ = self.play.send(playback::Request::CloudList);
+                        }
+                        C::Files(item) => {
+                            let _ = self
+                                .play
+                                .send(playback::Request::CloudFiles(Box::new(item)));
+                        }
+                        C::Play(item, file) => {
+                            let title = file
+                                .name
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or(&file.name)
+                                .to_owned();
+                            self.open_link(ui, title, playback::LinkSource::Cloud { item, file });
+                        }
+                        C::Link(link) => {
+                            let title = link.title();
+                            self.open_link(ui, title, playback::LinkSource::Link(link));
+                        }
+                    }
+                }
+            }
+        }
+        self.render_settings(ui);
+    }
+
+    /// Play a debrid file or a pasted link (over the settings screen).
+    fn open_link(&mut self, ui: &AppWindow, title: String, source: playback::LinkSource) {
+        let mut session = Session::new(title.clone(), "Link".into(), Vec::new(), None, 0.0);
+        session.live = true;
+        session.duration = 0.0;
+        session.opts = self.session_options();
+        session.set_status(Some("Opening…".into()), false);
+        self.session = Some(session);
+        self.last_tick = Instant::now();
+        self.play_gen += 1;
+        let _ = self.play.send(playback::Request::OpenLink {
+            seq: self.play_gen,
+            title,
+            source: Box::new(source),
+        });
+        ui.set_player_open(true);
+        self.render_player(ui);
+        ui.window().request_redraw();
+    }
+
+    /// Installed add-ons for the settings list.
+    fn addon_views() -> Vec<settings_page::AddonView> {
+        let Ok(mgr) =
+            mp_core::addons::AddonManager::open(sources::data_dir(), reqwest::Client::new())
+        else {
+            return Vec::new();
+        };
+        mgr.addons()
+            .iter()
+            .map(|a| {
+                let m = &a.manifest;
+                let what: Vec<&str> = m.resources.iter().map(|r| r.name()).collect();
+                settings_page::AddonView {
+                    id: m.id.clone(),
+                    name: m.name.clone(),
+                    detail: format!("v{} · {}", m.version, what.join(", ")),
+                    enabled: a.enabled,
+                }
+            })
+            .collect()
+    }
+
+    fn addon_action(&mut self, a: settings_page::AddonAction) {
+        use settings_page::AddonAction as A;
+        if let A::Install(url) = &a {
+            if let Some(tx) = &self.requests {
+                let _ = tx.send(Request::Install(url.clone()));
+            }
+            return;
+        }
+        let result = (|| {
+            let mut mgr =
+                mp_core::addons::AddonManager::open(sources::data_dir(), reqwest::Client::new())?;
+            match &a {
+                A::SetEnabled(id, on) => mgr.set_enabled(id, *on)?,
+                A::Move(id, dir) => {
+                    if let Some(i) = mgr.addons().iter().position(|x| x.id() == id) {
+                        let to =
+                            (i as i64 + i64::from(*dir)).clamp(0, mgr.addons().len() as i64 - 1);
+                        mgr.move_to(id, to as usize)?;
+                    }
+                }
+                A::Remove(id) => {
+                    mgr.uninstall(id)?;
+                }
+                A::Install(_) => {}
+            }
+            Ok::<_, mp_core::addons::ManagerError>(())
+        })();
+        if let Err(e) = result {
+            tracing::warn!("add-on change: {e}");
+        }
+        if let Some(p) = self.settings.as_mut() {
+            p.set_addons(Self::addon_views());
+            if let A::Move(id, _) = &a {
+                p.focus_addon(id);
+            }
+        }
+        if let Some(tx) = &self.requests {
+            let _ = tx.send(Request::LoadHome);
+        }
+    }
+
+    fn device_event(&mut self, ui: &AppWindow, ev: devices::Event) {
+        use devices::Event as E;
+        let reload = matches!(ev, E::Paired { .. } | E::Synced { .. });
+        if reload {
+            // Settings and add-ons may have changed on disk.
+            self.services.reload_settings();
+            apply_player_settings(&self.player, &self.services.settings());
+            let _ = self.play.send(playback::Request::Reconfigure);
+            if self.session.is_none()
+                && let Some(tx) = &self.requests
+            {
+                let _ = tx.send(Request::LoadHome);
+            }
+        }
+        if let E::State(st) = &ev {
+            self.devices_state = st.clone();
+        }
+        let Some(p) = self.settings.as_mut() else {
+            return;
+        };
+        if reload {
+            p.settings = self.services.settings();
+        }
+        match ev {
+            E::State(st) => p.set_devices(st),
+            E::Invite { code, link } => p.show_invite(code, link),
+            E::InviteClosed(reason) => {
+                p.device_done("Pairing code closed".into(), capitalise_first(&reason))
+            }
+            E::Paired { name, summary } => p.device_done(format!("Paired with {name}"), summary),
+            E::Synced {
+                name,
+                summary,
+                incoming,
+            } => {
+                let waiting = p.dialog.as_ref().is_some_and(|d| d.busy);
+                if !incoming || waiting {
+                    p.device_done(format!("Synced with {name}"), summary);
+                }
+            }
+            E::Failed(message) => p.device_failed(message),
+        }
+        self.render_settings(ui);
+    }
+
+    fn account_event(&mut self, ui: &AppWindow, ev: accounts::Event) {
+        use accounts::Event as E;
+        let changed = matches!(ev, E::SignedIn { .. } | E::SignedOut { .. });
+        if let Some(p) = self.settings.as_mut() {
+            match ev {
+                E::Code { target, url, code } => p.show_code(target, url, code),
+                E::NeedsKey { target, url } => {
+                    ui.set_settings_key(SharedString::new());
+                    p.ask_key(target, url);
+                }
+                E::SignedIn { target, who } => p.signed_in(target, who),
+                E::SignedOut { target } => tracing::info!("signed out of {}", target.name()),
+                E::Failed { target, message } => p.failed(target, message),
+            }
+            self.render_settings(ui);
+        }
+        if changed {
+            let _ = self.play.send(playback::Request::Reconfigure);
+        }
+    }
+
+    /// The pairing QR code as an image (one pixel per module, drawn
+    /// pixelated), cached by its text.
+    fn qr_image(&self, text: &str) -> slint::Image {
+        if text.is_empty() {
+            return slint::Image::default();
+        }
+        if let Some((t, img)) = &self.qr
+            && t == text
+        {
+            return img.clone();
+        }
+        let m = mp_pairing::QrMatrix::encode(text);
+        let quiet = 2;
+        let n = m.width + quiet * 2;
+        let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(n as u32, n as u32);
+        for (i, px) in buf.make_mut_slice().iter_mut().enumerate() {
+            let (x, y) = (i % n, i / n);
+            let dark = x >= quiet
+                && y >= quiet
+                && x - quiet < m.width
+                && y - quiet < m.width
+                && m.is_dark(x - quiet, y - quiet);
+            let v = if dark { 0 } else { 255 };
+            *px = slint::Rgb8Pixel { r: v, g: v, b: v };
+        }
+        slint::Image::from_rgb8(buf)
+    }
+
+    fn render_settings(&mut self, ui: &AppWindow) {
+        if let Some(t) = self
+            .settings
+            .as_ref()
+            .and_then(|p| p.dialog.as_ref())
+            .map(|d| d.qr_text.clone())
+            .filter(|t| !t.is_empty())
+            && self.qr.as_ref().is_none_or(|(old, _)| *old != t)
+        {
+            let img = self.qr_image(&t);
+            self.qr = Some((t, img));
+        }
+        let Some(p) = self.settings.as_ref() else {
+            return;
+        };
+        let mut sections = 0;
+        let rows: Vec<SettingRow> = p
+            .views()
+            .into_iter()
+            .map(|r| SettingRow {
+                sections: {
+                    sections += i32::from(!r.section.is_empty());
+                    sections
+                },
+                section: r.section.into(),
+                label: r.label.into(),
+                value: r.value.into(),
+                detail: r.detail.into(),
+                kind: r.kind,
+                on: r.on,
+            })
+            .collect();
+        ui.set_setting_rows(ModelRc::new(VecModel::from(rows)));
+        ui.set_settings_focus(p.focus as i32);
+        let d = p.dialog.clone().unwrap_or_default();
+        ui.set_settings_dialog(SettingsDialog {
+            open: p.dialog.is_some(),
+            title: d.title.into(),
+            body: d.body.into(),
+            code: d.code.into(),
+            url: d.url.into(),
+            key_entry: d.key_entry,
+            busy: d.busy,
+            error: d.error,
+            plain_entry: d.plain_entry,
+            has_qr: !d.qr_text.is_empty(),
+            qr: self.qr_image(&d.qr_text),
+            buttons: ModelRc::new(VecModel::from(
+                d.buttons.iter().map(SharedString::from).collect::<Vec<_>>(),
+            )),
+            button: d.button as i32,
+        });
+        ui.set_settings_persistent(p.persistent);
+        ui.set_settings_title(p.title().into());
+        set_focus(
+            ui,
+            FocusScopeId::Settings,
+            focus::Focus::new(p.focus, 0),
+            p.dialog.is_none(),
+        );
+    }
+
+    /// Session behaviour from the settings.
+    fn session_options(&self) -> session::Options {
+        use mp_core::settings::settings::SkipMode as S;
+        let p = self.services.settings().playback;
+        let mode = |m: S| match m {
+            S::Ask => session::SkipMode::Ask,
+            S::Auto => session::SkipMode::Auto,
+            S::Off => session::SkipMode::Off,
+        };
+        session::Options {
+            seek_step: f64::from(p.seek_step_secs),
+            skip_intro: mode(p.skip_intro),
+            skip_recap: mode(p.skip_recap),
+            next_episode_prompt: p.next_episode_prompt,
+            autoplay_next: p.autoplay_next,
+            countdown: f64::from(p.autoplay_countdown_secs),
+        }
+    }
+
+    fn load_video(&mut self) {
+        let url = self.current_url.clone();
+        self.load_url(&url, LoadOptions::default());
+    }
+
+    fn load_url(&mut self, url: &str, opts: LoadOptions) {
+        self.loaded = false;
+        self.subs_searched = false;
+        self.last_paused = None;
+        self.track_sig = (usize::MAX, usize::MAX);
         if self.renderer_ready.get() {
-            if let Err(e) = self.player.load(&self.current_url) {
-                tracing::error!("load {}: {e}", self.current_url);
+            if let Err(e) = self.player.load_with(url, &opts) {
+                tracing::error!("load {url}: {e}");
             }
         } else {
-            *self.pending_url.borrow_mut() = Some(self.current_url.clone());
+            // vo=libmpv needs the render context first; set the options now.
+            let _ = self
+                .player
+                .set_string("start", opts.start.as_deref().unwrap_or("none"));
+            let _ = self
+                .player
+                .set_string("http-header-fields", &opts.http_headers);
+            *self.pending_url.borrow_mut() = Some(url.to_owned());
         }
     }
 
     fn leave_player(&mut self, ui: &AppWindow) {
+        if let Some(s) = &self.session
+            && s.live
+        {
+            if s.real {
+                let _ = self.play.send(playback::Request::Progress {
+                    position: s.position,
+                    duration: s.duration,
+                    paused: true,
+                });
+            }
+            let _ = self.play.send(playback::Request::Stop);
+            self.play_gen += 1;
+        }
         self.session = None;
+        self.pending_subs.clear();
         if let Err(e) = self.player.stop() {
             tracing::warn!("stop: {e}");
         }
         self.pending_url.borrow_mut().take();
         ui.set_player_open(false);
         self.home.sync(ui);
+        if let Some(d) = self.detail.as_mut() {
+            // Refresh the picker: the source just used goes on top.
+            d.reload_streams();
+            self.request_streams();
+            self.render_detail(ui);
+        }
         self.sync_top(ui);
     }
 
     // ---- detail page -------------------------------------------------------
 
+    /// Play pressed outside the title page: add-on titles open the title
+    /// page, where the episode and then the source are chosen (the source
+    /// used last time is on top). The mock catalog plays right away.
+    fn choose_source(&mut self, ui: &AppWindow, item: u32, episode: Option<(u32, u32)>) {
+        let live = self.home.item(item).is_some_and(|it| it.source.is_some());
+        if live {
+            let progress = self.home.progress_of(item, episode);
+            self.open_detail(ui, item, episode, progress);
+        } else {
+            self.play(ui, item, episode, None, None, None);
+        }
+    }
+
     fn open_detail(
         &mut self,
         ui: &AppWindow,
         item: u32,
-        episode: Option<(u8, u8)>,
+        episode: Option<(u32, u32)>,
         progress: Option<f32>,
     ) {
         let Some(it) = self.home.item(item).cloned() else {
@@ -449,6 +964,7 @@ impl App {
                         key: None,
                         type_: type_.clone(),
                         id: id.clone(),
+                        meta_id: id.clone(),
                     });
                 }
             }
@@ -765,7 +1281,8 @@ impl App {
                     .and_then(|s| s.url.clone());
                 let episodes = (!d.episodes.is_empty())
                     .then(|| d.episodes.iter().map(|e| e.as_episode()).collect());
-                self.play(ui, item, episode, url, episodes);
+                let prefer = stream.and_then(|i| d.streams.get(i)).cloned();
+                self.play(ui, item, episode, url, episodes, prefer);
             }
             DetailAction::ToggleList => self.home.toggle_list(ui, item),
             DetailAction::ToggleWatched => self.home.toggle_watched(ui, item),
@@ -800,12 +1317,14 @@ impl App {
         match (&d.source, &self.requests) {
             (Some((type_, id)), Some(tx)) => {
                 let key = ep.as_ref().and_then(|e| e.video_id.clone());
+                let meta_id = id.clone();
                 let id = key.clone().unwrap_or_else(|| id.clone());
                 let _ = tx.send(Request::Streams {
                     item: d.item,
                     key,
                     type_: type_.clone(),
                     id,
+                    meta_id,
                 });
             }
             _ => {
@@ -1358,7 +1877,7 @@ impl App {
         &mut self,
         ui: &AppWindow,
         item: u32,
-        episode: Option<(u8, u8)>,
+        episode: Option<(u32, u32)>,
         progress: Option<f32>,
         at_pointer: bool,
     ) {
@@ -1425,7 +1944,7 @@ impl App {
                 self.close_menu(ui);
                 let progress = self.home.progress_of(m.item, m.episode);
                 match action {
-                    MenuAction::Play => self.play(ui, m.item, m.episode, None, None),
+                    MenuAction::Play => self.choose_source(ui, m.item, m.episode),
                     MenuAction::Details => self.open_detail(ui, m.item, m.episode, progress),
                     MenuAction::ToggleList => {
                         self.home.toggle_list(ui, m.item);
@@ -1444,6 +1963,179 @@ impl App {
         }
     }
 
+    /// Apply one event from the playback worker.
+    fn playback_event(&mut self, ui: &AppWindow, ev: playback::Event) {
+        use playback::Event as E;
+        if let E::LibraryChanged = ev {
+            // Rebuild the home rows so "continue watching" is current.
+            if self.session.is_none()
+                && let Some(tx) = &self.requests
+            {
+                let _ = tx.send(Request::LoadHome);
+            }
+            return;
+        }
+        let seq = match &ev {
+            E::Episodes { seq, .. }
+            | E::Status { seq, .. }
+            | E::Sources { seq, .. }
+            | E::Ready { seq, .. }
+            | E::Failed { seq, .. }
+            | E::Subtitles { seq, .. }
+            | E::Segments { seq, .. } => *seq,
+            E::LibraryChanged => return,
+            E::CloudList(result) => {
+                if let Some(p) = self.settings.as_mut() {
+                    p.cloud_list(result.clone());
+                    self.render_settings(ui);
+                }
+                return;
+            }
+            E::CloudFiles { item, result } => {
+                if let Some(p) = self.settings.as_mut() {
+                    p.cloud_files(item, result.clone());
+                    self.render_settings(ui);
+                }
+                return;
+            }
+        };
+        if seq != self.play_gen {
+            return;
+        }
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        match ev {
+            E::Episodes {
+                episodes, index, ..
+            } => s.set_episodes(episodes, index),
+            E::Status { text, .. } => s.set_status(Some(text), false),
+            E::Sources { list, .. } => {
+                s.set_sources(list.into_iter().map(|r| (r.label, r.detail)).collect(), 0)
+            }
+            E::Failed { message, .. } => s.set_status(Some(message), true),
+            E::Ready {
+                url,
+                headers,
+                start,
+                subtitles,
+                source,
+                ..
+            } => {
+                s.source = source;
+                s.set_status(None, false);
+                s.new_video();
+                self.pending_subs = subtitles;
+                self.load_url(
+                    &url,
+                    LoadOptions {
+                        start,
+                        http_headers: headers,
+                    },
+                );
+            }
+            E::Segments { list, .. } => {
+                tracing::info!(?list, "skip segments found");
+                s.set_found_segments(list);
+            }
+            E::Subtitles { list, .. } => {
+                if self.loaded {
+                    for sub in &list {
+                        let _ = self.player.add_subtitle(&sub.url, &sub.title, &sub.lang);
+                    }
+                    self.track_sig = (usize::MAX, usize::MAX);
+                } else {
+                    self.pending_subs.extend(list);
+                }
+            }
+            E::LibraryChanged | E::CloudList(_) | E::CloudFiles { .. } => {}
+        }
+        self.render_player(ui);
+    }
+
+    /// Once a file is loaded: add external subtitles, read tracks and
+    /// chapters (again whenever their count changes).
+    fn sync_file_info(&mut self) {
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        if !s.real {
+            return;
+        }
+        if !self.loaded {
+            self.loaded = true;
+            for sub in self.pending_subs.drain(..) {
+                if let Err(e) = self.player.add_subtitle(&sub.url, &sub.title, &sub.lang) {
+                    tracing::debug!("sub-add {}: {e}", sub.url);
+                }
+            }
+        }
+        if self.last_tracks.elapsed() < Duration::from_millis(900) {
+            return;
+        }
+        self.last_tracks = Instant::now();
+        let tracks = self.player.tracks();
+        let chapters = self.player.chapters();
+        let sig = (tracks.len(), chapters.len());
+        if sig == self.track_sig {
+            // Same lists; only the selection may have changed.
+            let a = tracks
+                .iter()
+                .filter(|t| t.kind == TrackKind::Audio)
+                .position(|t| t.selected);
+            let sub = tracks
+                .iter()
+                .filter(|t| t.kind == TrackKind::Subtitle)
+                .position(|t| t.selected)
+                .map_or(0, |i| i + 1);
+            if let Some(a) = a {
+                s.audio = a;
+            }
+            s.subtitles = sub;
+            return;
+        }
+        self.track_sig = sig;
+        let audio: Vec<&TrackInfo> = tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio)
+            .collect();
+        let subs: Vec<&TrackInfo> = tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Subtitle)
+            .collect();
+        let audio_sel = audio.iter().position(|t| t.selected).unwrap_or(0);
+        let sub_sel = subs.iter().position(|t| t.selected).map_or(0, |i| i + 1);
+        let audio_list = audio.iter().map(|t| track_choice(t)).collect();
+        let mut sub_list = vec![session::Track::off()];
+        sub_list.extend(subs.iter().map(|t| track_choice(t)));
+        s.set_tracks(audio_list, audio_sel, sub_list, sub_sel);
+        // No subtitles in the preferred language: look online, once.
+        if s.live && !self.subs_searched {
+            self.subs_searched = true;
+            let settings = self.services.settings();
+            let want = settings
+                .languages
+                .subtitles
+                .first()
+                .map(|l| Language::parse(l).code);
+            if let Some(want) = want
+                && settings.subtitles.search_online
+                && !subs.iter().any(|t| {
+                    t.lang
+                        .as_deref()
+                        .is_some_and(|l| Language::parse(l).code == want)
+                })
+            {
+                let _ = self
+                    .play
+                    .send(playback::Request::FindSubtitles { lang: want });
+            }
+        }
+        if !chapters.is_empty() {
+            s.set_chapters(&chapters);
+        }
+    }
+
     fn apply(&mut self, ui: &AppWindow, fx: Vec<Effect>) {
         for e in fx {
             let r = match e {
@@ -1456,10 +2148,53 @@ impl App {
                     ui.window().set_fullscreen(f);
                     Ok(())
                 }
-                Effect::Restart => {
-                    // Mock "next episode": the same stream again.
-                    self.load_video();
-                    Ok(())
+                Effect::PlayEpisode(i) => {
+                    let live = self.session.as_ref().is_some_and(|s| s.live);
+                    if live {
+                        let ep = self
+                            .session
+                            .as_ref()
+                            .and_then(|s| s.episodes.get(i))
+                            .map(|e| (e.season, e.number));
+                        if let (Some((season, number)), Some(s)) = (ep, self.session.as_mut()) {
+                            if s.real {
+                                let _ = self.play.send(playback::Request::Progress {
+                                    position: s.position,
+                                    duration: s.duration,
+                                    paused: true,
+                                });
+                            }
+                            s.set_status(Some("Loading the next episode…".into()), false);
+                            s.set_sources(Vec::new(), 0);
+                            self.pending_subs.clear();
+                            self.play_gen += 1;
+                            let _ = self.play.send(playback::Request::Episode {
+                                seq: self.play_gen,
+                                season,
+                                number,
+                            });
+                        }
+                        self.player.stop()
+                    } else {
+                        // Mock "next episode": the same trailer again.
+                        self.load_video();
+                        Ok(())
+                    }
+                }
+                Effect::SetAudioTrack(id) => self.player.set_audio_track(id),
+                Effect::SetSubtitleTrack(id) => self.player.set_subtitle_track(id),
+                Effect::PickSource(i) => {
+                    if let Some(s) = self.session.as_mut() {
+                        let position = s.position;
+                        s.set_status(Some("Switching source…".into()), false);
+                        self.play_gen += 1;
+                        let _ = self.play.send(playback::Request::Pick {
+                            seq: self.play_gen,
+                            index: i,
+                            position,
+                        });
+                    }
+                    self.player.stop()
                 }
                 Effect::Leave => {
                     self.leave_player(ui);
@@ -1492,6 +2227,23 @@ impl App {
         if let Some(s) = self.session.as_mut() {
             let fx = s.tick(dt, reported);
             self.apply(&ui, fx);
+        }
+        self.sync_file_info();
+        // Save the resume point every 10 s while a real item plays, and
+        // right away when it pauses or resumes (for Trakt).
+        if let Some(s) = self.session.as_ref()
+            && s.live
+            && s.real
+            && (self.last_progress.elapsed() >= Duration::from_secs(10)
+                || self.last_paused != Some(s.paused))
+        {
+            self.last_progress = Instant::now();
+            self.last_paused = Some(s.paused);
+            let _ = self.play.send(playback::Request::Progress {
+                position: s.position,
+                duration: s.duration,
+                paused: s.paused,
+            });
         }
         self.render_player(&ui);
     }
@@ -1546,10 +2298,19 @@ impl App {
                 self.home.set_mode(ui, Mode::Empty);
             }
             Event::Installed { name } => {
+                if let Some(p) = self.settings.as_mut() {
+                    p.addon_installed(name.clone());
+                    p.set_addons(Self::addon_views());
+                    self.render_settings(ui);
+                }
                 ui.set_install_message(format!("Installed {name}. Loading its catalogs…").into());
                 ui.set_install_url(SharedString::new());
             }
             Event::InstallFailed(why) => {
+                if let Some(p) = self.settings.as_mut() {
+                    p.addon_failed(format!("Couldn't install that add-on: {why}"));
+                    self.render_settings(ui);
+                }
                 ui.set_install_busy(false);
                 ui.set_install_error(true);
                 ui.set_install_message(format!("Couldn't install that add-on: {why}").into());
@@ -1631,7 +2392,11 @@ impl App {
                 || "18.4 Mb/s (mock)".into(),
                 |b| format!("{:.1} Mb/s", b / 1e6),
             );
-        let audio = &session::AUDIO_TRACKS[s.audio];
+        let audio = s
+            .audio_tracks
+            .get(s.audio)
+            .cloned()
+            .unwrap_or_else(session::Track::off);
         [
             ("Resolution", res),
             ("Frame rate", fps),
@@ -1676,6 +2441,7 @@ impl App {
             Panel::Audio => "Audio",
             Panel::Subtitles => "Subtitles",
             Panel::Speed => "Playback speed",
+            Panel::Sources => "Sources",
         };
         let panel_items: Vec<PanelItem> = s
             .panel_items()
@@ -1693,8 +2459,16 @@ impl App {
             .get(&(self.playing_item % 36 + 1))
             .cloned()
             .unwrap_or_default();
-        let sub = &session::SUBTITLE_TRACKS[s.subtitles];
-        let audio = &session::AUDIO_TRACKS[s.audio];
+        let sub = s
+            .subtitle_tracks
+            .get(s.subtitles)
+            .map_or("Off".to_owned(), |t| t.label.clone());
+        let audio = s
+            .audio_tracks
+            .get(s.audio)
+            .map_or(String::new(), |t| t.label.clone());
+        let (next_remaining, next_seconds) = s.next_countdown();
+        let skip = s.skip_button();
 
         ui.set_player(PlayerView {
             title: s.title.clone().into(),
@@ -1708,13 +2482,14 @@ impl App {
             volume: s.volume as f32,
             muted: s.muted,
             speed: session::SPEEDS[s.speed] as f32,
-            show_skip_intro: s.skip_intro_visible(),
+            show_skip_intro: skip.is_some(),
+            skip_label: skip.map_or("", |b| b.1).into(),
             show_next_card: s.next_card_visible(),
             next_title: next_title.into(),
             next_line: next_line.into(),
             next_art,
-            next_remaining: (s.remaining() / session::NEXT_COUNTDOWN) as f32,
-            next_seconds: s.remaining().ceil() as i32,
+            next_remaining: next_remaining as f32,
+            next_seconds: next_seconds.ceil() as i32,
             stats_visible: s.stats,
             stats: ModelRc::new(VecModel::from(self.stats(s))),
             overlay_visible: s.overlay,
@@ -1724,12 +2499,21 @@ impl App {
                 Panel::Audio => 1,
                 Panel::Subtitles => 2,
                 Panel::Speed => 3,
+                Panel::Sources => 4,
             },
             panel_title: panel_title.into(),
             panel_items: ModelRc::new(VecModel::from(panel_items)),
-            subtitle_label: SharedString::from(sub.label),
-            audio_label: SharedString::from(audio.label),
+            subtitle_label: sub.into(),
+            audio_label: audio.into(),
             preview_art: thumb,
+            has_sources: !s.sources.is_empty(),
+            source_label: s
+                .sources
+                .get(s.source)
+                .map_or(String::new(), |x| x.0.clone())
+                .into(),
+            status: s.status.clone().unwrap_or_default().into(),
+            status_error: s.status_error,
         });
 
         if s.panel != Panel::None {
@@ -1764,8 +2548,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .select()?;
 
     let _core = mp_core::Core::new();
+    let services = Services::open();
     let ui = AppWindow::new()?;
     let player = Player::new()?;
+    apply_player_settings(&player, &services.settings());
+    let (play_tx, play_rx) = playback::spawn(services.clone());
+    let (accounts_tx, accounts_rx) = accounts::spawn(services.clone());
+    let (devices_tx, devices_rx) = devices::spawn(services.clone());
     let renderer: Rc<RefCell<Option<GlRenderer>>> = Rc::default();
     let pending_url: Rc<RefCell<Option<String>>> = Rc::default();
     let renderer_ready: Rc<Cell<bool>> = Rc::default();
@@ -1800,7 +2589,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (home, None, None, Some(backdrops))
     } else {
         tracing::info!(data_dir = %sources::data_dir().display(), "loading add-ons");
-        let (tx, rx) = sources::spawn(|| {});
+        let (tx, rx) = sources::spawn(Some(services.clone()), || {});
         let _ = tx.send(Request::LoadHome);
         (
             Home::placeholder(Mode::Loading, tx.clone()),
@@ -1828,6 +2617,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         playing_item: 0,
         last_tick: Instant::now(),
         requests,
+        services: services.clone(),
+        play: play_tx,
+        play_gen: 0,
+        pending_subs: Vec::new(),
+        loaded: false,
+        last_progress: Instant::now(),
+        last_tracks: Instant::now(),
+        track_sig: (usize::MAX, usize::MAX),
+        settings: None,
+        subs_searched: false,
+        last_paused: None,
+        accounts: accounts_tx,
+        devices: devices_tx,
+        devices_state: devices::State::default(),
+        qr: None,
         detail: None,
         detail_thumbs: HashMap::new(),
         thumbs_requested: HashSet::new(),
@@ -2043,6 +2847,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 a.home_action(&ui, action);
             }
         });
+    }
+    {
+        let sb = ui.global::<SettingsBridge>();
+        let a = app.clone();
+        sb.on_submit_key(move |key| {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(p) = a.settings.as_mut()
+            {
+                let actions = p.submit_key(&key);
+                a.settings_actions(&ui, actions);
+            }
+        });
+        let a = app.clone();
+        sb.on_dialog_button(move |i| {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(p) = a.settings.as_mut()
+            {
+                let actions = p.press(i.max(0) as usize);
+                a.settings_actions(&ui, actions);
+            }
+        });
+        let a = app.clone();
+        sb.on_close_dialog(move || {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(p) = a.settings.as_mut()
+            {
+                let actions = p.cancel_dialog();
+                a.settings_actions(&ui, actions);
+            }
+        });
+        let a = app.clone();
+        sb.on_close_screen(move || {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(p) = a.settings.as_mut()
+            {
+                let actions = p.back();
+                a.settings_actions(&ui, actions);
+            }
+        });
+    }
+    {
         let a = app.clone();
         hb.on_install(move || {
             if let Ok(mut a) = a.try_borrow_mut()
@@ -2140,6 +2989,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         a.source_event(&ui, ev);
                     }
                 }
+                for ev in play_rx.try_iter().take(8) {
+                    a.playback_event(&ui, ev);
+                }
+                for ev in accounts_rx.try_iter() {
+                    a.account_event(&ui, ev);
+                }
+                for ev in devices_rx.try_iter() {
+                    a.device_event(&ui, ev);
+                }
             },
         );
     }
@@ -2174,6 +3032,120 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn capitalise_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
+}
+
+/// A track for the audio / subtitle panels: language as the label, the
+/// rest as detail ("5.1 · EAC3 · Commentary").
+fn track_choice(t: &TrackInfo) -> session::Track {
+    let lang = t.lang.as_deref().map(|l| Language::parse(l).name());
+    let label = lang
+        .clone()
+        .or_else(|| t.title.clone())
+        .unwrap_or_else(|| format!("Track {}", t.id));
+    let mut detail = Vec::new();
+    if let Some(ch) = t.channels {
+        detail.push(match ch {
+            1 => "Mono".to_owned(),
+            2 => "Stereo".to_owned(),
+            6 => "5.1".to_owned(),
+            8 => "7.1".to_owned(),
+            n => format!("{n} ch"),
+        });
+    }
+    if let Some(c) = &t.codec {
+        detail.push(codec_name(c));
+    }
+    if let Some(title) = &t.title
+        && lang.is_some()
+    {
+        detail.push(title.clone());
+    }
+    if t.forced {
+        detail.push("Forced".into());
+    }
+    if t.external {
+        detail.push("Online".into());
+    }
+    session::Track::new(Some(t.id), label, detail.join(" · "))
+}
+
+/// Subtitle style and language preferences, as mpv options.
+fn apply_player_settings(player: &Player, settings: &mp_core::settings::Settings) {
+    use mp_core::settings::settings::SubtitleBorder;
+    let st = &settings.subtitles.style;
+    let mut opts: Vec<(&str, String)> = vec![
+        ("sub-font-size", st.font_size.to_string()),
+        ("sub-color", st.color.clone()),
+        ("sub-border-color", st.border_color.clone()),
+        ("sub-border-size", st.border_size.to_string()),
+        ("sub-margin-y", st.margin_y.to_string()),
+        (
+            "sub-ass-override",
+            if st.override_ass {
+                "force".into()
+            } else {
+                "yes".into()
+            },
+        ),
+        (
+            "sub-border-style",
+            match st.border {
+                SubtitleBorder::Outline => "outline-and-shadow".into(),
+                SubtitleBorder::Box => "opaque-box".into(),
+            },
+        ),
+    ];
+    if let Some(f) = &st.font {
+        opts.push(("sub-font", f.clone()));
+    }
+    let langs = &settings.languages;
+    if !langs.audio.is_empty() {
+        opts.push(("alang", langs.audio.join(",")));
+    }
+    if !langs.subtitles.is_empty() {
+        opts.push(("slang", langs.subtitles.join(",")));
+    }
+    opts.push((
+        "sid",
+        if settings.subtitles.auto_enable {
+            "auto".into()
+        } else {
+            "no".into()
+        },
+    ));
+    for (k, v) in opts {
+        if let Err(e) = player.set_string(k, &v) {
+            tracing::debug!("mpv {k}={v}: {e}");
+        }
+    }
+}
+
+/// Friendly names for the codecs mpv reports.
+fn codec_name(c: &str) -> String {
+    match c {
+        "subrip" => "SRT",
+        "ass" | "ssa" => "ASS",
+        "webvtt" => "WebVTT",
+        "hdmv_pgs_subtitle" => "PGS",
+        "dvd_subtitle" => "VobSub",
+        "mov_text" => "Text",
+        "aac" => "AAC",
+        "ac3" => "Dolby Digital",
+        "eac3" => "Dolby Digital Plus",
+        "truehd" => "Dolby TrueHD",
+        "dts" => "DTS",
+        "opus" => "Opus",
+        "flac" => "FLAC",
+        "mp3" => "MP3",
+        "vorbis" => "Vorbis",
+        other => return other.to_uppercase(),
+    }
+    .to_owned()
 /// Open a web page in the default browser (trailers).
 fn open_url(url: &str) {
     #[cfg(windows)]

@@ -70,6 +70,7 @@ export struct PlayerView {
     muted: bool,
     speed: float,
     show-skip-intro: bool,
+    skip-label: string,     // "Skip intro" / "Skip recap"
     show-next-card: bool,
     next-title: string,
     next-line: string,
@@ -80,12 +81,16 @@ export struct PlayerView {
     stats: [StatLine],
     overlay-visible: bool,
     fullscreen: bool,
-    panel: int,             // 0 none, 1 audio, 2 subtitles, 3 speed
+    panel: int,             // 0 none, 1 audio, 2 subtitles, 3 speed, 4 sources
     panel-title: string,
     panel-items: [PanelItem],
     subtitle-label: string,
     audio-label: string,
     preview-art: image,
+    has-sources: bool,
+    source-label: string,   // the source playing, e.g. "1080p · HEVC"
+    status: string,         // loading or error text over the video ("" for none)
+    status-error: bool,
 }
 
 export struct MenuItemData {
@@ -168,6 +173,7 @@ export struct DetailView {
 }
 
 // Focus scopes: one shared focus model, three scopes.
+export enum FocusScopeId { home, player, panel, detail, menu, settings }
 export enum FocusScopeId { home, player, panel, detail, menu, discover, search }
 
 // The single focus state, owned by Rust (src/focus.rs). Components read it to
@@ -277,6 +283,43 @@ export global HomeBridge {
     callback dismiss-menu();
 }
 
+// One row of the settings screen.
+export struct SettingRow {
+    section: string,        // section title shown above the row ("" for none)
+    label: string,
+    value: string,
+    detail: string,
+    kind: int,              // 0 choice (left / right), 1 switch, 2 button
+    on: bool,
+    sections: int,          // section headers at or above this row
+}
+
+// The sign-in dialog of the settings screen.
+export struct SettingsDialog {
+    open: bool,
+    title: string,
+    body: string,
+    code: string,           // code to enter on the website
+    url: string,
+    key-entry: bool,        // show the API key field
+    busy: bool,
+    error: bool,
+    plain-entry: bool,      // the field shows what is typed (pairing code)
+    has-qr: bool,
+    qr: image,              // QR code for pairing
+    buttons: [string],      // custom buttons (device dialogs)
+    button: int,            // the focused custom button
+}
+
+export global SettingsBridge {
+    // The API key field was submitted.
+    callback submit-key(string);
+    // Close / cancel the dialog.
+    callback close-dialog();
+    // A custom dialog button was pressed.
+    callback dialog-button(int);
+    // Leave the settings screen.
+    callback close-screen();
 // ---- Search screen ----------------------------------------------------------
 
 // One on-screen keyboard key. `x` and `span` are in key columns.
