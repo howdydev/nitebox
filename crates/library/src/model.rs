@@ -119,7 +119,23 @@ impl Progress {
             (self.position_ms as f64 / self.duration_ms as f64).clamp(0.0, 1.0)
         }
     }
+
+    /// Where to resume once the player knows the real duration. Progress
+    /// imported from elsewhere only knows a fraction (see
+    /// [`REMOTE_PROGRESS_SCALE`]), so it is scaled to the real duration
+    /// whenever the stored duration does not match it.
+    pub fn resume_ms(&self, actual_duration_ms: i64) -> i64 {
+        if actual_duration_ms <= 0 || (self.duration_ms - actual_duration_ms).abs() <= 2_000 {
+            self.position_ms
+        } else {
+            (self.fraction() * actual_duration_ms as f64) as i64
+        }
+    }
 }
+
+/// Duration stored for progress imported as a bare fraction (e.g. from
+/// Trakt, which only reports a percentage). Positions are parts per million.
+pub const REMOTE_PROGRESS_SCALE: i64 = 1_000_000;
 
 /// A watched video.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

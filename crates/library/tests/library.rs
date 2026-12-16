@@ -241,3 +241,33 @@ fn from_addon_meta() {
     assert_eq!(meta.year.as_deref(), Some("2010-2014"));
     assert_eq!(meta.background.as_deref(), Some("b.jpg"));
 }
+
+#[test]
+fn merge_remote_progress() {
+    let lib = Library::open_in_memory().unwrap();
+    let film = movie("tt1", "Film");
+    let v = VideoRef::movie("tt1");
+
+    // Unknown locally: stored as a fraction, scaled to the real duration.
+    lib.merge_progress(&film, &v, 0.25, 100).unwrap();
+    let p = lib.progress("tt1", "tt1").unwrap().unwrap();
+    assert_eq!(p.duration_ms, REMOTE_PROGRESS_SCALE);
+    assert_eq!(p.resume_ms(80 * MIN), 20 * MIN);
+
+    // A real local report replaces it; then an older remote one is ignored.
+    lib.report_progress(&film, &v, 30 * MIN, 100 * MIN, 200)
+        .unwrap();
+    lib.merge_progress(&film, &v, 0.9, 150).unwrap();
+    let p = lib.progress("tt1", "tt1").unwrap().unwrap();
+    assert_eq!(p.resume_ms(100 * MIN), 30 * MIN);
+
+    // A newer remote one keeps the known duration.
+    lib.merge_progress(&film, &v, 0.5, 300).unwrap();
+    let p = lib.progress("tt1", "tt1").unwrap().unwrap();
+    assert_eq!((p.position_ms, p.duration_ms), (50 * MIN, 100 * MIN));
+
+    // Watched after the remote pause: no resume point.
+    lib.mark_watched(&film, &v, 400).unwrap();
+    lib.merge_progress(&film, &v, 0.3, 350).unwrap();
+    assert!(lib.progress("tt1", "tt1").unwrap().is_none());
+}

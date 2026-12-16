@@ -247,6 +247,54 @@ impl Library {
         )
     }
 
+    /// Merge a resume point from elsewhere (sync) that only knows the
+    /// watched fraction. Ignored if the local one is newer or the video was
+    /// watched after it. A known local duration is kept.
+    pub fn merge_progress(
+        &self,
+        meta: &ItemMeta,
+        video: &VideoRef,
+        fraction: f64,
+        at: i64,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        upsert_item(&tx, meta, at)?;
+        let local: Option<(i64, i64)> = tx
+            .query_row(
+                "SELECT duration_ms, updated_at FROM progress WHERE item_id = ?1 AND video_id = ?2",
+                [&meta.id, &video.video_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let watched_later: bool = tx
+            .query_row(
+                "SELECT 1 FROM watched WHERE item_id = ?1 AND video_id = ?2 AND watched_at >= ?3",
+                params![meta.id, video.video_id, at],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        let stale = local.is_some_and(|(_, updated)| updated >= at);
+        if !stale && !watched_later {
+            let duration = local
+                .map(|(d, _)| d)
+                .filter(|&d| d > 0)
+                .unwrap_or(REMOTE_PROGRESS_SCALE);
+            let position = (fraction.clamp(0.0, 1.0) * duration as f64) as i64;
+            tx.execute(
+                "INSERT INTO progress (item_id, video_id, season, episode, position_ms, duration_ms, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (item_id, video_id) DO UPDATE SET
+                    position_ms = excluded.position_ms, duration_ms = excluded.duration_ms,
+                    updated_at = excluded.updated_at",
+                params![meta.id, video.video_id, video.season, video.episode, position, duration, at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn clear_progress(&self, item_id: &str, video_id: &str) -> Result<()> {
         delete_progress(&self.conn(), item_id, video_id)
     }
