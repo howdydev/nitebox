@@ -1,0 +1,202 @@
+// Detail page extras from the metadata providers: rating badges and the
+// cast row (round photos with name and character).
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing, Elevation } from "../theme/tokens.slint";
+import { RatingData, PersonData, FocusState, FocusScopeId } from "../theme/types.slint";
+import { FocusRingFrame } from "focus-ring.slint";
+
+// "IMDb 8.8": brand-coloured label block, then the score.
+export component RatingBadge inherits Rectangle {
+    in property <RatingData> data;
+    height: max(26px, 36px * Theme.s);
+    width: lab.preferred-width + val.preferred-width + Space.sm * 4;
+    border-radius: Radius.xs;
+    background: #ffffff12;
+    border-width: 1px;
+    border-color: #ffffff1f;
+    clip: true;
+
+    HorizontalLayout {
+        Rectangle {
+            width: lab.preferred-width + Space.sm * 2;
+            background: root.data.color;
+            lab := Text {
+                text: root.data.label;
+                font-size: Type.micro;
+                font-weight: Type.heavy;
+                letter-spacing: 0.5px;
+                color: root.data.on-color;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+        }
+        Rectangle {
+            width: val.preferred-width + Space.sm * 2;
+            val := Text {
+                text: root.data.value;
+                font-family: Type.family-display;
+                font-size: Type.label;
+                font-weight: Type.bold;
+                color: Palette.text;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
+
+export global PersonMetrics {
+    out property <length> photo: max(84px, 150px * Theme.s);
+    out property <length> card-w: self.photo + Space.lg;
+    out property <length> gap: Space.md;
+    out property <length> card-h: self.photo + Space.sm + Type.label * 1.4 * 2 + Type.caption * 1.4;
+    out property <length> row-h: Type.row-title * 1.45 + Space.lg + self.card-h + Sizes.card-bleed;
+}
+
+component PersonCard {
+    in property <PersonData> data;
+    in property <bool> focused;
+    callback clicked();
+    callback hovered();
+    width: PersonMetrics.card-w;
+    height: PersonMetrics.card-h;
+
+    photo := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 0;
+        width: PersonMetrics.photo;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Palette.surface-hi;
+        transform-scale: root.focused ? FocusRing.card-scale : 1.0;
+        drop-shadow-blur: root.focused ? Elevation.e3-blur : Elevation.e1-blur;
+        drop-shadow-offset-y: root.focused ? Elevation.e3-y : Elevation.e1-y;
+        drop-shadow-color: root.focused ? Elevation.e3-color : Elevation.e1-color;
+        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+        Rectangle {
+            border-radius: parent.border-radius;
+            clip: true;
+            if root.data.has-photo: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.data.photo;
+                image-fit: cover;
+            }
+            if !root.data.has-photo: Text {
+                text: root.data.initials;
+                font-family: Type.family-display;
+                font-size: parent.width * 0.32;
+                font-weight: Type.bold;
+                color: Palette.text-mute;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                border-radius: parent.border-radius;
+                border-width: 1px;
+                border-color: root.focused ? #ffffff40 : #ffffff14;
+            }
+        }
+        FocusRingFrame {
+            shown: root.focused;
+            target-width: parent.width;
+            target-height: parent.height;
+            radius: parent.border-radius;
+        }
+    }
+    VerticalLayout {
+        y: photo.height + Space.md;
+        height: parent.height - self.y;
+        spacing: 0;
+        alignment: start;
+        Text {
+            text: root.data.name;
+            font-size: Type.label;
+            font-weight: Type.semibold;
+            color: root.focused ? Palette.text : Palette.text-dim;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            max-lines: 2;
+            overflow: elide;
+        }
+        Text {
+            text: root.data.role;
+            font-size: Type.caption;
+            color: Palette.text-mute;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
+        }
+    }
+}
+
+// A titled, horizontally scrolling row of cast members.
+export component PersonRow {
+    in property <string> title;
+    in property <[PersonData]> people;
+    in property <int> lane;
+    in property <FocusScopeId> scope: FocusScopeId.detail;
+    in property <length> page-margin: Space.page;
+
+    property <bool> active: FocusState.base-scope == root.scope && FocusState.base-lane == root.lane;
+    property <int> focused-index: FocusState.active && root.active ? FocusState.base-col : -1;
+    property <length> stride: PersonMetrics.card-w + PersonMetrics.gap;
+    property <length> content-w: self.page-margin * 2 + self.people.length * self.stride - PersonMetrics.gap;
+    height: PersonMetrics.row-h;
+
+    function keep-focus-visible() {
+        if (root.focused-index < 0) { return; }
+        let left = root.page-margin + root.focused-index * root.stride;
+        let scroll = -flick.content-x;
+        let view = flick.width;
+        let wanted = left - scroll < root.page-margin ? left - root.page-margin
+            : (left + PersonMetrics.card-w - scroll > view - root.page-margin ? left + PersonMetrics.card-w - view + root.page-margin : scroll);
+        flick.content-x = -clamp(wanted, 0px, max(0px, root.content-w - view));
+    }
+    changed focused-index => { root.keep-focus-visible(); }
+
+    Text {
+        x: root.page-margin;
+        y: 0;
+        height: Type.row-title * 1.45;
+        text: root.title;
+        font-family: Type.family-display;
+        font-size: Type.row-title;
+        font-weight: Type.semibold;
+        color: root.active ? Palette.text : Palette.text-dim;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        y: flick.y;
+        height: flick.height;
+        scroll-event(e) => {
+            let dx = e.delta-x != 0 ? e.delta-x : (e.modifiers.shift ? e.delta-y : 0);
+            if (dx == 0) { return reject; }
+            let max-scroll = max(0px, root.content-w - flick.width);
+            flick.content-x = clamp(flick.content-x + dx, -max-scroll, 0px);
+            accept
+        }
+    }
+    flick := Flickable {
+        interactive: false;
+        y: Type.row-title * 1.45 + Space.lg - Sizes.card-bleed;
+        height: PersonMetrics.card-h + Sizes.card-bleed * 2;
+        content-width: root.content-w;
+        content-height: self.height;
+        animate content-x { duration: Motion.slow; easing: Motion.emphasized; }
+        for p[i] in root.people: PersonCard {
+            x: root.page-margin + i * root.stride;
+            y: Sizes.card-bleed;
+            data: p;
+            focused: i == root.focused-index;
+            hovered => { FocusState.hover(root.scope, root.lane, i); }
+            clicked => { FocusState.activate(root.scope, root.lane, i); }
+        }
+    }
+}

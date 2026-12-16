@@ -79,6 +79,41 @@ pub enum Request {
         index: usize,
         url: String,
     },
+    /// Ratings, cast, trailers... from the metadata providers the user
+    /// enabled (nothing happens with none enabled).
+    Enrich {
+        item: u32,
+        type_: String,
+        id: String,
+    },
+    /// Artwork for the detail page's extras (logo, cast photo...).
+    ExtraArt {
+        item: u32,
+        slot: ArtSlot,
+        url: String,
+    },
+    /// Find the add-on id of a "More like this" title, then open it.
+    OpenSimilar(mp_meta::SimilarTitle),
+}
+
+/// Which extra image of the detail page an [`Event::ExtraArt`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArtSlot {
+    Logo,
+    Cast(usize),
+    Trailer(usize),
+    Similar(usize),
+}
+
+impl ArtSlot {
+    fn size(self) -> ((u32, u32), Fit) {
+        match self {
+            ArtSlot::Logo => ((800, 310), Fit::Contain),
+            ArtSlot::Cast(_) => ((220, 220), Fit::Face),
+            ArtSlot::Trailer(_) => (THUMB_SIZE, Fit::Cover),
+            ArtSlot::Similar(_) => (POSTER_SIZE, Fit::Cover),
+        }
+    }
     /// Search every searchable add-on (and TMDB with a key). Replaces any
     /// search still running; waits [`mp_search::DEBOUNCE`] first unless
     /// `now`, so typing doesn't fire a request per key.
@@ -128,6 +163,17 @@ pub enum Event {
         index: usize,
         image: SharedPixelBuffer<Rgba8Pixel>,
     },
+    Enriched {
+        item: u32,
+        extras: Box<mp_meta::Enrichment>,
+    },
+    ExtraArt {
+        item: u32,
+        slot: ArtSlot,
+        image: SharedPixelBuffer<Rgba8Pixel>,
+    },
+    /// A title to open that is not in the home rows ("More like this").
+    OpenTitle(Box<catalog::Item>),
     /// A search started (after the debounce).
     SearchStarted {
         generation: u64,
@@ -200,6 +246,7 @@ struct Worker {
     dir: PathBuf,
     http: reqwest::Client,
     agg: Aggregator,
+    meta: mp_meta::Enricher,
     search: std::sync::Arc<SearchState>,
 }
 
@@ -232,6 +279,7 @@ impl Worker {
             dir.join("cache"),
             CachePolicy::default(),
         ));
+        let meta = crate::extras::enricher(&dir);
         let engine = mp_search::SearchEngine::new(http.clone()).with_aggregator(
             Aggregator::new(http.clone())
                 .with_timeout(mp_search::engine::SOURCE_TIMEOUT)
@@ -249,6 +297,7 @@ impl Worker {
             dir,
             http,
             agg,
+            meta,
             search,
         }
     }
@@ -429,6 +478,52 @@ impl Worker {
                     if let Some(image) = fetch_image(&http, &url, scaled(THUMB_SIZE)).await {
                         send(Event::Thumb { item, index, image });
                     }
+                });
+            }
+            Request::Enrich { item, type_, id } => {
+                let Some(req) = mp_meta::Request::from_stremio(&type_, &id) else {
+                    return;
+                };
+                if !self.meta.is_enabled() {
+                    return;
+                }
+                let meta = self.meta.clone();
+                rt.spawn(async move {
+                    let extras = meta.enrich(&req).await;
+                    for (p, e) in &extras.errors {
+                        tracing::warn!(provider = p.name(), "metadata: {e}");
+                    }
+                    if !extras.is_empty() {
+                        send(Event::Enriched {
+                            item,
+                            extras: Box::new(extras),
+                        });
+                    }
+                });
+            }
+            Request::ExtraArt { item, slot, url } => {
+                let http = self.http.clone();
+                rt.spawn(async move {
+                    let (size, fit) = slot.size();
+                    if let Some(image) = fetch_image_as(&http, &url, scaled(size), fit).await {
+                        send(Event::ExtraArt { item, slot, image });
+                    }
+                });
+            }
+            Request::OpenSimilar(t) => {
+                let meta = self.meta.clone();
+                rt.spawn(async move {
+                    let id = match meta.imdb_id(t.kind, t.tmdb_id).await {
+                        Ok(Some(imdb)) => imdb,
+                        Ok(None) => format!("tmdb:{}", t.tmdb_id),
+                        Err(e) => {
+                            tracing::warn!("similar title {}: {e}", t.tmdb_id);
+                            format!("tmdb:{}", t.tmdb_id)
+                        }
+                    };
+                    send(Event::OpenTitle(Box::new(crate::extras::similar_item(
+                        &t, id,
+                    ))));
                 });
             }
             Request::Backdrop { item, url } => {
@@ -657,12 +752,32 @@ impl Worker {
     }
 }
 
+/// How an image is scaled to its target size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// Fill the size, cropping the centre.
+    Cover,
+    /// Fit inside the size, keeping transparency (logos).
+    Contain,
+    /// Square crop from the upper part of a portrait (faces).
+    Face,
+}
+
 /// Download, decode and scale an image to cover `size`. Decoding runs on a
 /// blocking thread.
 async fn fetch_image(
     http: &reqwest::Client,
     url: &str,
     size: (u32, u32),
+) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    fetch_image_as(http, url, size, Fit::Cover).await
+}
+
+async fn fetch_image_as(
+    http: &reqwest::Client,
+    url: &str,
+    size: (u32, u32),
+    fit: Fit,
 ) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     let bytes = async {
         http.get(url)
@@ -680,9 +795,21 @@ async fn fetch_image(
         let img = image::load_from_memory(&bytes)
             .map_err(|e| tracing::debug!("decode {url}: {e}"))
             .ok()?;
-        let img = img
-            .resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle)
-            .to_rgba8();
+        let filter = image::imageops::FilterType::Triangle;
+        let img = match fit {
+            Fit::Cover => img.resize_to_fill(size.0, size.1, filter),
+            Fit::Contain => img.resize(size.0, size.1, filter),
+            Fit::Face => {
+                let (w, h) = (img.width(), img.height());
+                let side = w.min(h);
+                // Portraits: keep the top fifth of the spare height above.
+                let y = h.saturating_sub(side) / 5;
+                let x = w.saturating_sub(side) / 2;
+                img.crop_imm(x, y, side, side)
+                    .resize_to_fill(size.0, size.1, filter)
+            }
+        }
+        .to_rgba8();
         Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
             img.as_raw(),
             img.width(),

@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use mp_addons::{AddonManager, InstalledAddon, OnDuplicate};
+use mp_settings::secrets::{Account, DebridService, MetadataService};
 use mp_library::{Library, LibraryState, MergeStats};
 use mp_settings::secrets::{Account, DebridService};
 use mp_settings::{Accounts, Settings, SettingsStore};
@@ -44,6 +45,7 @@ pub fn syncable_accounts() -> impl Iterator<Item = Account> {
         .into_iter()
         .map(Account::Debrid)
         .chain([Account::OpenSubtitles])
+        .chain(MetadataService::ALL.into_iter().map(Account::Metadata))
 }
 
 /// The groups of data a sync can cover.
@@ -52,7 +54,7 @@ pub fn syncable_accounts() -> impl Iterator<Item = Account> {
 pub enum Section {
     Settings,
     Addons,
-    /// Debrid and OpenSubtitles sign-ins.
+    /// Debrid and OpenSubtitles sign-ins, metadata API keys.
     Credentials,
     /// My List, resume points, watched marks, continue-watching hides
     /// (an `mp_library::LibraryState`, merged as a CRDT, not key by key).

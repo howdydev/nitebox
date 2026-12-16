@@ -262,6 +262,8 @@ dependencies = [
  "gilrs",
  "image",
  "mp-core",
+ "mp-meta",
+ "mp-settings",
  "mp-search",
  "reqwest 0.13.5",
  "serde_json",
@@ -4302,6 +4304,20 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+]
+
+[[package]]
+name = "mp-meta"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wiremock",
 ]
 
 [[package]]
