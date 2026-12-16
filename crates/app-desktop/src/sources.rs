@@ -3,7 +3,8 @@
 //! separate thread; the UI thread sends [`Request`]s and polls [`Event`]s, so
 //! no network I/O or image decoding ever happens on the UI thread.
 
-use crate::catalog::{self, Catalog};
+use crate::catalog::{self, Catalog, ContinueEntry};
+use mp_core::library::Library;
 use futures_util::StreamExt;
 use mp_core::addons::{AddonManager, Aggregator, CachePolicy, CatalogPage, OnDuplicate, ResponseCache};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
@@ -50,7 +51,10 @@ pub fn data_dir() -> PathBuf {
 
 /// Start the worker. `wake` is called after each event is queued, so the UI
 /// can poll right away instead of on a busy timer.
-pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> (mpsc::Sender<Request>, mpsc::Receiver<Event>) {
+pub fn spawn(
+    library: Option<std::sync::Arc<Library>>,
+    wake: impl Fn() + Send + Sync + 'static,
+) -> (mpsc::Sender<Request>, mpsc::Receiver<Event>) {
     let (req_tx, req_rx) = mpsc::channel::<Request>();
     let (ev_tx, ev_rx) = mpsc::channel::<Event>();
     std::thread::Builder::new()
@@ -70,7 +74,7 @@ pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> (mpsc::Sender<Request>,
                     ok
                 }
             };
-            let worker = Worker::new(data_dir());
+            let worker = Worker::new(data_dir(), library);
             // Requests are handled in order; artwork downloads run as
             // spawned tasks so they never block an install or reload.
             while let Ok(req) = req_rx.recv() {
@@ -84,18 +88,19 @@ pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> (mpsc::Sender<Request>,
 #[derive(Clone)]
 struct Worker {
     dir: PathBuf,
+    library: Option<std::sync::Arc<Library>>,
     http: reqwest::Client,
     agg: Aggregator,
 }
 
 impl Worker {
-    fn new(dir: PathBuf) -> Self {
+    fn new(dir: PathBuf, library: Option<std::sync::Arc<Library>>) -> Self {
         let http = reqwest::Client::builder()
             .user_agent(concat!("media-player/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
         let agg = Aggregator::new(http.clone()).with_cache(ResponseCache::new(dir.join("cache"), CachePolicy::default()));
-        Self { dir, http, agg }
+        Self { dir, library, http, agg }
     }
 
     async fn handle(&self, req: Request, rt: &tokio::runtime::Runtime, send: impl Fn(Event) -> bool + Clone + Send + Sync + 'static) {
@@ -180,7 +185,15 @@ impl Worker {
         for e in &errors {
             tracing::warn!("catalog: {e}");
         }
-        let catalog = Catalog::from_pages(pages.into_iter().map(|(_, _, t, p)| (t, p)).collect());
+        let resume: Vec<ContinueEntry> = self
+            .library
+            .as_ref()
+            .and_then(|l| l.continue_watching(catalog::MAX_ROW_LEN).map_err(|e| tracing::warn!("continue watching: {e}")).ok())
+            .unwrap_or_default()
+            .iter()
+            .map(ContinueEntry::from_library)
+            .collect();
+        let catalog = Catalog::from_parts(resume, pages.into_iter().map(|(_, _, t, p)| (t, p)).collect());
         if catalog.rows.is_empty() {
             let why = errors.first().cloned().unwrap_or_else(|| "the installed add-ons returned no catalogs".into());
             send(Event::LoadFailed(why));

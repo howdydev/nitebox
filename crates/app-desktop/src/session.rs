@@ -43,10 +43,13 @@
 use crate::catalog::Episode;
 use crate::focus::{Focus, FocusModel, Move};
 use crate::input::Command;
+use mp_core::skip::overlay::{OverlayOptions, Prompt, prompt};
+use mp_core::skip::{Segment, SegmentKind, SkipSegments, SkipSource};
 
 pub const SEEK_STEP: f64 = 10.0;
 pub const VOLUME_STEP: f64 = 5.0;
 pub const HIDE_AFTER: f64 = 4.0;
+/// Default next-episode countdown, seconds.
 pub const NEXT_COUNTDOWN: f64 = 12.0;
 /// How long a seek target overrides stale positions reported by mpv.
 pub const SEEK_HOLD: f64 = 1.0;
@@ -80,6 +83,39 @@ pub enum Panel {
     Audio,
     Subtitles,
     Speed,
+    Sources,
+}
+
+/// What to do when a skippable segment starts (mirrors the setting).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipMode {
+    Ask,
+    Auto,
+    Off,
+}
+
+/// Behaviour from the user's settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Options {
+    pub seek_step: f64,
+    pub skip_intro: SkipMode,
+    pub skip_recap: SkipMode,
+    pub next_episode_prompt: bool,
+    pub autoplay_next: bool,
+    pub countdown: f64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            seek_step: SEEK_STEP,
+            skip_intro: SkipMode::Ask,
+            skip_recap: SkipMode::Ask,
+            next_episode_prompt: true,
+            autoplay_next: true,
+            countdown: NEXT_COUNTDOWN,
+        }
+    }
 }
 
 /// Side effects for the real player / window.
@@ -91,8 +127,12 @@ pub enum Effect {
     SetMute(bool),
     SetSpeed(f64),
     SetFullscreen(bool),
-    /// Start the current episode from the beginning (after next / prev).
-    Restart,
+    /// Play episode `n` of the list (after next / prev / auto-advance).
+    PlayEpisode(usize),
+    SetAudioTrack(Option<i64>),
+    SetSubtitleTrack(Option<i64>),
+    /// Switch to source `n` of the list.
+    PickSource(usize),
     Leave,
 }
 
@@ -107,28 +147,55 @@ pub struct Reported {
     pub eof: bool,
 }
 
-#[derive(Debug, Clone)]
+/// An audio or subtitle choice. `id` is mpv's track id (`None`: off).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
-    pub label: &'static str,
-    pub detail: &'static str,
+    pub id: Option<i64>,
+    pub label: String,
+    pub detail: String,
 }
 
-pub const AUDIO_TRACKS: &[Track] = &[
-    Track { label: "English", detail: "5.1 surround · Original" },
-    Track { label: "English", detail: "Stereo · Audio description" },
-    Track { label: "Deutsch", detail: "5.1 surround" },
-    Track { label: "Español", detail: "5.1 surround" },
-    Track { label: "Français", detail: "Stereo" },
-];
+impl Track {
+    pub fn new(id: Option<i64>, label: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { id, label: label.into(), detail: detail.into() }
+    }
 
-pub const SUBTITLE_TRACKS: &[Track] = &[
-    Track { label: "Off", detail: "" },
-    Track { label: "English", detail: "Full" },
-    Track { label: "English", detail: "SDH · for the deaf and hard of hearing" },
-    Track { label: "Español", detail: "Full" },
-    Track { label: "Deutsch", detail: "Forced" },
-    Track { label: "Français", detail: "Full" },
-];
+    pub fn off() -> Self {
+        Self::new(None, "Off", "")
+    }
+}
+
+/// Placeholder tracks for the mock catalog.
+pub fn mock_audio_tracks() -> Vec<Track> {
+    [
+        ("English", "5.1 surround · Original"),
+        ("English", "Stereo · Audio description"),
+        ("Deutsch", "5.1 surround"),
+        ("Español", "5.1 surround"),
+        ("Français", "Stereo"),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, (l, d))| Track::new(Some(i as i64 + 1), *l, *d))
+    .collect()
+}
+
+pub fn mock_subtitle_tracks() -> Vec<Track> {
+    let mut v = vec![Track::off()];
+    v.extend(
+        [
+            ("English", "Full"),
+            ("English", "SDH · for the deaf and hard of hearing"),
+            ("Español", "Full"),
+            ("Deutsch", "Forced"),
+            ("Français", "Full"),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, (l, d))| Track::new(Some(i as i64 + 1), *l, *d)),
+    );
+    v
+}
 
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -149,6 +216,9 @@ pub struct Session {
     pub scrubbing: bool,
     /// Seconds to keep our own position after a seek, until mpv catches up.
     seek_hold: f64,
+    /// Seconds to ignore end-of-file after switching videos (the old file
+    /// still reports it for a moment).
+    eof_guard: f64,
 
     pub position: f64,
     pub duration: f64,
@@ -159,11 +229,31 @@ pub struct Session {
     pub speed: usize,
     pub audio: usize,
     pub subtitles: usize,
+    pub audio_tracks: Vec<Track>,
+    pub subtitle_tracks: Vec<Track>,
+    /// Sources for this video (label, detail) and the one playing.
+    pub sources: Vec<(String, String)>,
+    pub source: usize,
     pub stats: bool,
     pub fullscreen: bool,
+    /// mpv is reporting a loaded file.
     pub real: bool,
+    /// A real item: no mock clock while nothing is loaded.
+    pub live: bool,
+    /// Loading or error text over the video.
+    pub status: Option<String>,
+    pub status_error: bool,
+    pub opts: Options,
+    /// Chapter starts from the file, when known.
+    chapter_marks: Option<Vec<f64>>,
+    segments: SkipSegments,
+    /// Segments already auto-skipped (by start time), so a seek back into
+    /// one is not skipped again.
+    auto_skipped: Vec<f64>,
     mock_duration: f64,
     next_dismissed: bool,
+    /// Seconds left before auto-play, while the next-episode card shows.
+    next_countdown: Option<f64>,
 }
 
 impl Session {
@@ -182,6 +272,7 @@ impl Session {
             idle: 0.0,
             scrubbing: false,
             seek_hold: 0.0,
+            eof_guard: 0.0,
             position: 0.0,
             duration: mock_duration,
             buffered: 0.0,
@@ -191,11 +282,23 @@ impl Session {
             speed: 2,
             audio: 0,
             subtitles: 1,
+            audio_tracks: mock_audio_tracks(),
+            subtitle_tracks: mock_subtitle_tracks(),
+            sources: Vec::new(),
+            source: 0,
             stats: false,
             fullscreen: false,
             real: false,
+            live: false,
+            status: None,
+            status_error: false,
+            opts: Options::default(),
+            chapter_marks: None,
+            segments: mock_segments(mock_duration),
+            auto_skipped: Vec::new(),
             mock_duration,
             next_dismissed: false,
+            next_countdown: None,
         };
         s.focus.focus_at(LANE_CONTROLS, ctl::PLAY);
         s.refresh_lanes();
@@ -216,20 +319,42 @@ impl Session {
         self.episodes.get(self.episode?)
     }
 
-    pub fn intro_end(&self) -> f64 {
-        (self.duration * 0.15).min(90.0)
-    }
-
-    /// Chapter starts (mock: fixed fractions of the runtime).
+    /// Chapter starts: the file's, else (mock items only) fixed fractions.
     pub fn chapters(&self) -> Vec<f64> {
-        if self.duration <= 0.0 {
+        if let Some(c) = &self.chapter_marks {
+            return c.clone();
+        }
+        if self.duration <= 0.0 || self.live {
             return Vec::new();
         }
-        vec![self.intro_end(), self.duration * 0.38, self.duration * 0.64, self.duration * 0.9]
+        let intro = self.segments.intro().map_or(self.duration * 0.15, |s| s.end);
+        vec![intro, self.duration * 0.38, self.duration * 0.64, self.duration * 0.9]
+    }
+
+    /// The overlay prompt for the current position.
+    fn prompt(&self) -> Option<Prompt> {
+        if self.duration <= 10.0 {
+            return None;
+        }
+        let opts = OverlayOptions { fallback_next_secs: self.opts.countdown.max(NEXT_COUNTDOWN), ..Default::default() };
+        let has_next = self.next_episode().is_some();
+        prompt(&self.segments, self.position, self.duration, has_next, &opts)
+    }
+
+    /// The skip button: its target and label ("Skip intro" / "Skip recap").
+    pub fn skip_button(&self) -> Option<(f64, &'static str)> {
+        if self.next_card_visible() {
+            return None;
+        }
+        match self.prompt()? {
+            Prompt::SkipIntro { to } if self.opts.skip_intro == SkipMode::Ask => Some((to, "Skip intro")),
+            Prompt::SkipRecap { to } if self.opts.skip_recap == SkipMode::Ask => Some((to, "Skip recap")),
+            _ => None,
+        }
     }
 
     pub fn skip_intro_visible(&self) -> bool {
-        self.duration > 10.0 && self.position >= 1.0 && self.position < self.intro_end() - 0.5
+        self.skip_button().is_some()
     }
 
     pub fn remaining(&self) -> f64 {
@@ -237,14 +362,97 @@ impl Session {
     }
 
     pub fn next_card_visible(&self) -> bool {
-        self.next_episode().is_some() && !self.next_dismissed && self.duration > 20.0 && self.remaining() <= NEXT_COUNTDOWN
+        self.opts.next_episode_prompt
+            && self.next_episode().is_some()
+            && !self.next_dismissed
+            && matches!(self.prompt(), Some(Prompt::NextEpisode { .. }))
+    }
+
+    /// Countdown shown on the next-episode card: (fraction left, seconds).
+    pub fn next_countdown(&self) -> (f64, f64) {
+        match self.next_countdown {
+            Some(c) => ((c / self.opts.countdown.max(1.0)).clamp(0.0, 1.0), c.max(0.0)),
+            None => (1.0, self.remaining()),
+        }
+    }
+
+    /// Use the file's chapters: marks on the seek bar, and intro / recap /
+    /// credits segments from their titles.
+    pub fn set_chapters(&mut self, chapters: &[(f64, Option<String>)]) {
+        let marks: Vec<f64> = chapters.iter().map(|c| c.0).filter(|t| *t > 0.5).collect();
+        let list: Vec<mp_core::skip::chapters::Chapter> =
+            chapters.iter().map(|(t, title)| mp_core::skip::chapters::Chapter { time: *t, title: title.clone() }).collect();
+        self.segments = SkipSegments::new(mp_core::skip::chapters::detect(&list, self.duration));
+        self.chapter_marks = Some(marks);
+        self.refresh_lanes();
+    }
+
+    /// Real tracks from the file, with mpv's current selection.
+    pub fn set_tracks(&mut self, audio: Vec<Track>, audio_sel: usize, subs: Vec<Track>, sub_sel: usize) {
+        self.audio = audio_sel.min(audio.len().saturating_sub(1));
+        self.subtitles = sub_sel.min(subs.len().saturating_sub(1));
+        self.audio_tracks = audio;
+        self.subtitle_tracks = subs;
+        if matches!(self.panel, Panel::Audio | Panel::Subtitles) {
+            self.resize_panel();
+        }
+    }
+
+    pub fn set_sources(&mut self, sources: Vec<(String, String)>, selected: usize) {
+        self.sources = sources;
+        self.source = selected;
+        self.refresh_lanes();
+        if self.panel == Panel::Sources {
+            self.resize_panel();
+        }
+    }
+
+    /// Show a loading or error message over the video (`None` hides it).
+    pub fn set_status(&mut self, text: Option<String>, error: bool) {
+        self.status = text;
+        self.status_error = error;
+        if error {
+            self.wake();
+        }
+    }
+
+    /// A new video is about to load: reset what belongs to the old one.
+    pub fn new_video(&mut self) {
+        self.position = 0.0;
+        self.buffered = 0.0;
+        self.real = false;
+        if self.live {
+            self.duration = 0.0;
+        }
+        self.chapter_marks = None;
+        self.segments = if self.live { SkipSegments::default() } else { mock_segments(self.mock_duration) };
+        self.auto_skipped.clear();
+        self.next_dismissed = false;
+        self.next_countdown = None;
+        self.seek_hold = 0.0;
+        self.eof_guard = SEEK_HOLD;
+        self.refresh_lanes();
+    }
+
+    /// Switch to another episode in the list without playing (the caller
+    /// loads it).
+    pub fn set_episodes(&mut self, episodes: Vec<Episode>, index: Option<usize>) {
+        self.episode = index.filter(|&i| i < episodes.len());
+        self.episodes = episodes;
+        self.refresh_lanes();
     }
 
     pub fn panel_items(&self) -> Vec<(String, String, bool)> {
         match self.panel {
             Panel::None => Vec::new(),
-            Panel::Audio => tracks(AUDIO_TRACKS, self.audio),
-            Panel::Subtitles => tracks(SUBTITLE_TRACKS, self.subtitles),
+            Panel::Audio => tracks(&self.audio_tracks, self.audio),
+            Panel::Subtitles => tracks(&self.subtitle_tracks, self.subtitles),
+            Panel::Sources => self
+                .sources
+                .iter()
+                .enumerate()
+                .map(|(i, (l, d))| (l.clone(), d.clone(), i == self.source))
+                .collect(),
             Panel::Speed => SPEEDS
                 .iter()
                 .enumerate()
@@ -254,6 +462,10 @@ impl Session {
     }
 
     fn refresh_lanes(&mut self) {
+        let top = if self.sources.is_empty() { 1 } else { 2 };
+        if self.focus.len(LANE_TOP) != top {
+            self.focus.set_len(LANE_TOP, top);
+        }
         let prompt = if self.next_card_visible() {
             2
         } else if self.skip_intro_visible() {
@@ -346,8 +558,8 @@ impl Session {
 
         if !self.focus_active {
             match cmd {
-                Command::Left => self.seek_by(-SEEK_STEP, &mut fx),
-                Command::Right => self.seek_by(SEEK_STEP, &mut fx),
+                Command::Left => self.seek_by(-self.opts.seek_step, &mut fx),
+                Command::Right => self.seek_by(self.opts.seek_step, &mut fx),
                 Command::Up => self.volume_by(VOLUME_STEP, &mut fx),
                 Command::Down => self.volume_by(-VOLUME_STEP, &mut fx),
                 Command::Activate => {
@@ -370,8 +582,8 @@ impl Session {
         let f = self.focus.focus().unwrap_or_default();
         let on = |lane, col| f == Focus::new(lane, col);
         match cmd {
-            Command::Left if on(LANE_SEEK, 0) => self.seek_by(-SEEK_STEP, &mut fx),
-            Command::Right if on(LANE_SEEK, 0) => self.seek_by(SEEK_STEP, &mut fx),
+            Command::Left if on(LANE_SEEK, 0) => self.seek_by(-self.opts.seek_step, &mut fx),
+            Command::Right if on(LANE_SEEK, 0) => self.seek_by(self.opts.seek_step, &mut fx),
             Command::Up if on(LANE_CONTROLS, ctl::VOLUME) => self.volume_by(VOLUME_STEP, &mut fx),
             Command::Down if on(LANE_CONTROLS, ctl::VOLUME) => self.volume_by(-VOLUME_STEP, &mut fx),
             Command::Up => _ = self.focus.go(Move::Up),
@@ -469,7 +681,10 @@ impl Session {
     pub fn tick(&mut self, dt: f64, reported: Option<Reported>) -> Vec<Effect> {
         let mut fx = Vec::new();
         // Ignore a stale end-of-file right after switching episodes.
-        let eof = reported.is_some_and(|r| r.eof) && self.seek_hold <= 0.0;
+        let eof = reported.is_some_and(|r| r.eof) && self.seek_hold <= 0.0 && self.eof_guard <= 0.0;
+        if reported.is_some() {
+            self.eof_guard -= dt;
+        }
         match reported.filter(|r| r.duration > 0.0) {
             Some(r) => {
                 self.real = true;
@@ -488,6 +703,7 @@ impl Session {
                 self.paused = r.paused;
                 self.buffered = r.buffered.unwrap_or(r.position).clamp(self.position, r.duration);
             }
+            None if self.live => self.real = false,
             None => {
                 self.real = false;
                 self.duration = self.mock_duration;
@@ -505,9 +721,37 @@ impl Session {
             }
         }
 
-        // Auto-advance when the countdown runs out.
-        if self.next_card_visible() && (self.remaining() <= 0.3 || eof) {
-            self.skip_episode(1, &mut fx);
+        // The mock intro follows the test video's real length.
+        if !self.live && self.chapter_marks.is_none() {
+            self.segments = mock_segments(self.duration);
+        }
+
+        // Skip automatically when the user asked for that.
+        if let Some(p) = self.prompt() {
+            let (to, mode, kind) = match p {
+                Prompt::SkipIntro { to } => (to, self.opts.skip_intro, SegmentKind::Intro),
+                Prompt::SkipRecap { to } => (to, self.opts.skip_recap, SegmentKind::Recap),
+                Prompt::NextEpisode { .. } => (0.0, SkipMode::Off, SegmentKind::Credits),
+            };
+            let start = self.segments.get(kind).map_or(to, |s| s.start);
+            if mode == SkipMode::Auto && !self.auto_skipped.contains(&start) && self.seek_hold <= 0.0 {
+                self.auto_skipped.push(start);
+                fx.extend(self.seek_to(to));
+            }
+        }
+
+        // Next-episode countdown, then auto-advance.
+        if self.next_card_visible() {
+            let c = self.next_countdown.get_or_insert(self.opts.countdown);
+            if !self.paused {
+                *c -= dt * SPEEDS[self.speed];
+            }
+            let out_of_time = self.opts.autoplay_next && *c <= 0.0;
+            if out_of_time || self.remaining() <= 0.3 || eof {
+                self.skip_episode(1, &mut fx);
+            }
+        } else {
+            self.next_countdown = None;
         }
         self.refresh_lanes();
         fx
@@ -517,6 +761,7 @@ impl Session {
 
     fn activate(&mut self, f: Focus, fx: &mut Vec<Effect>) {
         match (f.lane, f.col) {
+            (LANE_TOP, 1) => self.toggle_panel(Panel::Sources),
             (LANE_TOP, _) => fx.push(Effect::Leave),
             (LANE_PROMPT, col) => {
                 if self.next_card_visible() {
@@ -526,16 +771,15 @@ impl Session {
                         self.next_dismissed = true;
                         self.refresh_lanes();
                     }
-                } else if self.skip_intro_visible() {
-                    let end = self.intro_end();
-                    fx.extend(self.seek_to(end));
+                } else if let Some((to, _)) = self.skip_button() {
+                    fx.extend(self.seek_to(to));
                 }
             }
             (LANE_SEEK, _) => self.toggle_pause(fx),
             (_, ctl::PREV) => self.skip_episode(-1, fx),
-            (_, ctl::BACK10) => self.seek_by(-SEEK_STEP, fx),
+            (_, ctl::BACK10) => self.seek_by(-self.opts.seek_step, fx),
             (_, ctl::PLAY) => self.toggle_pause(fx),
-            (_, ctl::FWD10) => self.seek_by(SEEK_STEP, fx),
+            (_, ctl::FWD10) => self.seek_by(self.opts.seek_step, fx),
             (_, ctl::NEXT) => self.skip_episode(1, fx),
             (_, ctl::MUTE) | (_, ctl::VOLUME) => self.toggle_mute(fx),
             (_, ctl::SUBTITLES) => self.toggle_panel(Panel::Subtitles),
@@ -579,13 +823,9 @@ impl Session {
         let Some(cur) = self.episode else { return };
         let Some(next) = cur.checked_add_signed(delta).filter(|&n| n < self.episodes.len()) else { return };
         self.episode = Some(next);
-        self.position = 0.0;
-        self.buffered = 0.0;
-        self.next_dismissed = false;
         self.paused = false;
-        self.seek_hold = SEEK_HOLD;
-        self.refresh_lanes();
-        fx.push(Effect::Restart);
+        self.new_video();
+        fx.push(Effect::PlayEpisode(next));
     }
 
     fn toggle_panel(&mut self, p: Panel) {
@@ -603,6 +843,16 @@ impl Session {
         self.panel_focus.focus_at(selected, 0);
     }
 
+    /// The open panel's list changed length: keep focus in range.
+    fn resize_panel(&mut self) {
+        let keep = self.panel_focus.focus().map_or(0, |f| f.lane);
+        let n = self.panel_items().len();
+        self.panel_focus = FocusModel::new(vec![1; n]);
+        if n > 0 {
+            self.panel_focus.focus_at(keep.min(n - 1), 0);
+        }
+    }
+
     fn close_panel(&mut self) {
         self.panel = Panel::None;
         match self.panel_return.take() {
@@ -616,8 +866,20 @@ impl Session {
 
     fn pick(&mut self, item: usize, fx: &mut Vec<Effect>) {
         match self.panel {
-            Panel::Audio if item < AUDIO_TRACKS.len() => self.audio = item,
-            Panel::Subtitles if item < SUBTITLE_TRACKS.len() => self.subtitles = item,
+            Panel::Audio if item < self.audio_tracks.len() => {
+                self.audio = item;
+                fx.push(Effect::SetAudioTrack(self.audio_tracks[item].id));
+            }
+            Panel::Subtitles if item < self.subtitle_tracks.len() => {
+                self.subtitles = item;
+                fx.push(Effect::SetSubtitleTrack(self.subtitle_tracks[item].id));
+            }
+            Panel::Sources if item < self.sources.len() => {
+                if item != self.source {
+                    self.source = item;
+                    fx.push(Effect::PickSource(item));
+                }
+            }
             Panel::Speed if item < SPEEDS.len() => {
                 self.speed = item;
                 fx.push(Effect::SetSpeed(SPEEDS[item]));
@@ -629,7 +891,15 @@ impl Session {
 }
 
 fn tracks(list: &[Track], selected: usize) -> Vec<(String, String, bool)> {
-    list.iter().enumerate().map(|(i, t)| (t.label.to_owned(), t.detail.to_owned(), i == selected)).collect()
+    list.iter().enumerate().map(|(i, t)| (t.label.clone(), t.detail.clone(), i == selected)).collect()
+}
+
+/// The mock catalog's intro: from 1 s to 15% of the runtime (at most 90 s).
+fn mock_segments(duration: f64) -> SkipSegments {
+    if duration <= 10.0 {
+        return SkipSegments::default();
+    }
+    SkipSegments::new(vec![Segment::new(SegmentKind::Intro, 1.0, (duration * 0.15).min(90.0), SkipSource::Manual)])
 }
 
 pub fn speed_label(s: f64) -> String {
@@ -641,7 +911,7 @@ mod tests {
     use super::*;
 
     fn eps(n: u8) -> Vec<Episode> {
-        (1..=n).map(|i| Episode { season: 1, number: i, title: format!("Ep {i}") }).collect()
+        (1..=n).map(|i| Episode { season: 1, number: u32::from(i), title: format!("Ep {i}") }).collect()
     }
 
     fn series() -> Session {
@@ -741,7 +1011,7 @@ mod tests {
         cmd(&mut s, Command::Subtitles);
         assert_eq!(s.panel, Panel::None);
         s.toggle_panel(Panel::Audio);
-        assert_eq!(s.click_panel(3), vec![]);
+        assert_eq!(s.click_panel(3), vec![Effect::SetAudioTrack(Some(4))]);
         assert_eq!(s.audio, 3);
     }
 
@@ -778,7 +1048,7 @@ mod tests {
         let mut s = series();
         s.position = 599.0;
         let fx = s.tick(1.0, None);
-        assert_eq!(fx, vec![Effect::Restart]);
+        assert_eq!(fx, vec![Effect::PlayEpisode(1)]);
         assert_eq!(s.episode, Some(1));
         assert_eq!(s.position, 0.0);
     }
@@ -787,7 +1057,7 @@ mod tests {
     fn end_of_file_advances_even_if_short_of_the_duration() {
         let mut s = series();
         let r = Reported { position: 32.4, duration: 33.0, paused: true, buffered: None, eof: true };
-        assert_eq!(s.tick(0.1, Some(r)), vec![Effect::Restart]);
+        assert_eq!(s.tick(0.1, Some(r)), vec![Effect::PlayEpisode(1)]);
         assert_eq!(s.episode, Some(1));
         // The old file still reports EOF for a moment: no second skip.
         assert!(s.tick(0.1, Some(r)).is_empty());
@@ -839,9 +1109,106 @@ mod tests {
         assert_eq!(cmd(&mut s, Command::Fullscreen), vec![Effect::SetFullscreen(true)]);
         cmd(&mut s, Command::Stats);
         assert!(s.stats);
-        assert_eq!(cmd(&mut s, Command::NextEpisode), vec![Effect::Restart]);
+        assert_eq!(cmd(&mut s, Command::NextEpisode), vec![Effect::PlayEpisode(1)]);
         assert_eq!(s.episode, Some(1));
         // Raising the volume unmutes.
         assert_eq!(s.set_volume(50.0), vec![Effect::SetVolume(50.0), Effect::SetMute(false)]);
+    }
+
+    fn live() -> Session {
+        let mut s = Session::new("Show".into(), String::new(), eps(3), Some(0), 0.0);
+        s.live = true;
+        s.new_video();
+        s
+    }
+
+    fn at(p: f64) -> Option<Reported> {
+        Some(Reported { position: p, duration: 1500.0, paused: false, buffered: None, eof: false })
+    }
+
+    #[test]
+    fn live_items_have_no_mock_clock() {
+        let mut s = live();
+        s.tick(5.0, None);
+        assert_eq!((s.position, s.duration, s.real), (0.0, 0.0, false));
+        assert!(s.chapters().is_empty());
+        assert!(!s.skip_intro_visible());
+    }
+
+    #[test]
+    fn chapters_drive_skip_buttons() {
+        let mut s = live();
+        s.tick(0.1, at(5.0));
+        s.set_chapters(&[
+            (0.0, Some("Previously".into())),
+            (40.0, Some("Opening".into())),
+            (130.0, Some("Chapter 1".into())),
+            (1400.0, Some("End Credits".into())),
+        ]);
+        assert_eq!(s.chapters(), vec![40.0, 130.0, 1400.0]);
+        assert_eq!(s.skip_button(), Some((40.0, "Skip recap")));
+        s.tick(0.1, at(60.0));
+        assert_eq!(s.skip_button(), Some((130.0, "Skip intro")));
+        s.tick(0.1, at(600.0));
+        assert_eq!(s.skip_button(), None);
+        assert!(!s.next_card_visible());
+        s.tick(0.1, at(1410.0));
+        assert!(s.next_card_visible(), "credits offer the next episode");
+        assert_eq!(s.next_countdown().1.ceil(), NEXT_COUNTDOWN);
+    }
+
+    #[test]
+    fn auto_skip_seeks_once() {
+        let mut s = live();
+        s.opts.skip_intro = SkipMode::Auto;
+        s.tick(0.1, at(1.0));
+        s.set_chapters(&[(0.0, Some("Intro".into())), (90.0, Some("Main".into()))]);
+        assert_eq!(s.skip_button(), None, "no button in auto mode");
+        assert_eq!(s.tick(0.1, at(3.0)), vec![Effect::SeekTo(90.0)]);
+        s.tick(2.0, at(90.0));
+        s.tick(0.1, at(10.0)); // user seeks back into the intro
+        assert!(s.tick(0.1, at(10.1)).is_empty(), "skipped only once");
+    }
+
+    #[test]
+    fn countdown_auto_advances() {
+        let mut s = live();
+        s.opts.countdown = 5.0;
+        s.tick(0.1, at(1495.0 - 2.0));
+        assert!(s.next_card_visible());
+        assert!(s.tick(3.0, at(1493.0)).is_empty());
+        assert_eq!(s.tick(3.0, at(1493.0)), vec![Effect::PlayEpisode(1)]);
+        assert_eq!(s.episode, Some(1));
+        assert_eq!(s.duration, 0.0, "the new video starts fresh");
+    }
+
+    #[test]
+    fn sources_panel_picks_a_source() {
+        let mut s = live();
+        s.set_sources(vec![("4K".into(), "Debrid".into()), ("1080p".into(), "Torrent".into())], 0);
+        assert_eq!(s.focus.len(LANE_TOP), 2);
+        s.hover(LANE_TOP, 1);
+        cmd(&mut s, Command::Activate);
+        assert_eq!(s.panel, Panel::Sources);
+        assert_eq!(s.click_panel(0), vec![], "the playing source does nothing");
+        s.toggle_panel(Panel::Sources);
+        assert_eq!(s.click_panel(1), vec![Effect::PickSource(1)]);
+        assert_eq!(s.source, 1);
+    }
+
+    #[test]
+    fn real_tracks_replace_the_mock_ones() {
+        let mut s = live();
+        s.set_tracks(
+            vec![Track::new(Some(1), "English", "5.1"), Track::new(Some(2), "Japanese", "Stereo")],
+            1,
+            vec![Track::off(), Track::new(Some(3), "English", "")],
+            0,
+        );
+        s.toggle_panel(Panel::Subtitles);
+        assert_eq!(s.click_panel(1), vec![Effect::SetSubtitleTrack(Some(3))]);
+        s.toggle_panel(Panel::Audio);
+        assert_eq!(s.panel_items()[1].2, true);
+        assert_eq!(s.click_panel(0), vec![Effect::SetAudioTrack(Some(1))]);
     }
 }

@@ -67,6 +67,7 @@ export struct PlayerView {
     muted: bool,
     speed: float,
     show-skip-intro: bool,
+    skip-label: string,     // "Skip intro" / "Skip recap"
     show-next-card: bool,
     next-title: string,
     next-line: string,
@@ -77,12 +78,16 @@ export struct PlayerView {
     stats: [StatLine],
     overlay-visible: bool,
     fullscreen: bool,
-    panel: int,             // 0 none, 1 audio, 2 subtitles, 3 speed
+    panel: int,             // 0 none, 1 audio, 2 subtitles, 3 speed, 4 sources
     panel-title: string,
     panel-items: [PanelItem],
     subtitle-label: string,
     audio-label: string,
     preview-art: image,
+    has-sources: bool,
+    source-label: string,   // the source playing, e.g. "1080p · HEVC"
+    status: string,         // loading or error text over the video ("" for none)
+    status-error: bool,
 }
 
 // Focus scopes: one shared focus model, three scopes.

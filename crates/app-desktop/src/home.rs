@@ -112,7 +112,7 @@ impl ArtSet {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HomeAction {
     None,
-    Play { item: u32, episode: Option<(u8, u8)> },
+    Play { item: u32, episode: Option<(u32, u32)> },
     /// Install the add-on whose manifest URL is in the field.
     Install,
 }
@@ -123,7 +123,7 @@ pub struct Home {
     pub focus: FocusModel,
     pub mode: Mode,
     hero_item: u32,
-    hero_episode: Option<(u8, u8)>,
+    hero_episode: Option<(u32, u32)>,
     hero_progress: Option<f32>,
     backdrop_item: u32,
     backdrop_b: bool,
@@ -270,6 +270,9 @@ impl Home {
         let art = if landscape { &self.art.thumb } else { &self.art.poster };
         let subtitle = if landscape {
             let left = e.progress.map(|p| {
+                if item.runtime_min == 0 {
+                    return format!("{}% watched", (p * 100.0).round());
+                }
                 let min = ((1.0 - p) * f32::from(item.runtime_min)).round().max(1.0) as u16;
                 format!("{} left", crate::catalog::fmt_runtime(min))
             });

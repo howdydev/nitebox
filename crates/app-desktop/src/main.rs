@@ -11,13 +11,18 @@ mod focus;
 mod home;
 mod input;
 mod perf;
+mod playback;
+mod services;
 mod session;
 mod sources;
 
 use home::{Home, HomeAction, Mode};
 use sources::{Event, Request};
 use input::Command;
-use mp_core::player::{GlRenderer, Player};
+use mp_core::player::{GlRenderer, LoadOptions, Player, TrackInfo, TrackKind};
+use mp_core::subtitles::Language;
+use playback::EpisodePick;
+use services::Services;
 use session::{Effect, Panel, Reported, Session};
 use slint::{ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
@@ -52,6 +57,19 @@ struct App {
     last_tick: Instant,
     /// Network worker (none when running on the mock catalog).
     requests: Option<std::sync::mpsc::Sender<Request>>,
+    services: Services,
+    /// Playback worker.
+    play: std::sync::mpsc::Sender<playback::Request>,
+    /// Current play request; older events are ignored.
+    play_gen: u64,
+    /// Subtitles to add once the loaded file reports in.
+    pending_subs: Vec<playback::SubtitleFile>,
+    /// mpv reported the file loaded since the last `load`.
+    loaded: bool,
+    last_progress: Instant,
+    last_tracks: Instant,
+    /// Track and chapter counts last seen, to refresh on change.
+    track_sig: (usize, usize),
 }
 
 impl App {
@@ -122,9 +140,8 @@ impl App {
             HomeAction::Play { item, episode } => (item, episode),
         };
         let Some(it) = self.home.item(item).cloned() else { return };
-        if let Some((type_, id)) = &it.source {
-            // Stream resolving comes next; until then every item plays the test video.
-            tracing::info!(%type_, %id, "play (stream resolving not wired yet: playing the test video)");
+        if let Some((type_, id)) = it.source.clone() {
+            return self.open_live(ui, item, &it, type_, id, episode);
         }
         let episodes = catalog::episodes(&it);
         let index = episode
@@ -132,7 +149,9 @@ impl App {
             .or((!episodes.is_empty()).then_some(0));
         let movie_line = format!("Film · {} · {}", it.year, catalog::fmt_runtime(it.runtime_min));
         let mock_duration = f64::from(it.runtime_min) * 60.0;
-        self.session = Some(Session::new(it.title.to_owned(), movie_line, episodes, index, mock_duration));
+        let mut session = Session::new(it.title.to_owned(), movie_line, episodes, index, mock_duration);
+        session.opts = self.session_options();
+        self.session = Some(session);
         self.playing_item = item;
         self.last_tick = Instant::now();
         ui.set_player_open(true);
@@ -141,24 +160,181 @@ impl App {
         ui.window().request_redraw();
     }
 
-    fn load_video(&self) {
+    /// Play an add-on item: the playback worker finds and resolves a source.
+    fn open_live(&mut self, ui: &AppWindow, item: u32, it: &catalog::Item, type_: String, id: String, episode: Option<(u32, u32)>) {
+        let line = match it.kind {
+            catalog::Kind::Movie => it.meta_line(),
+            catalog::Kind::Series { .. } => "Series".to_owned(),
+        };
+        let mut session = Session::new(it.title.to_owned(), line, Vec::new(), None, 0.0);
+        session.live = true;
+        session.duration = 0.0;
+        session.opts = self.session_options();
+        session.set_status(Some("Finding sources…".into()), false);
+        self.session = Some(session);
+        self.playing_item = item;
+        self.last_tick = Instant::now();
+        self.play_gen += 1;
+        let _ = self.play.send(playback::Request::Open {
+            seq: self.play_gen,
+            item: playback::OpenItem {
+                type_,
+                id,
+                name: it.title.clone(),
+                poster: it.poster_url.clone(),
+                background: it.backdrop_url.clone(),
+                year: (it.year > 0).then(|| it.year.to_string()),
+                episode: match episode {
+                    Some((s, e)) => EpisodePick::Exact(s, e),
+                    None => EpisodePick::Resume,
+                },
+            },
+        });
+        ui.set_player_open(true);
+        self.render_player(ui);
+        ui.window().request_redraw();
+    }
+
+    /// Session behaviour from the settings.
+    fn session_options(&self) -> session::Options {
+        use mp_core::settings::settings::SkipMode as S;
+        let p = self.services.settings().playback;
+        let mode = |m: S| match m {
+            S::Ask => session::SkipMode::Ask,
+            S::Auto => session::SkipMode::Auto,
+            S::Off => session::SkipMode::Off,
+        };
+        session::Options {
+            seek_step: f64::from(p.seek_step_secs),
+            skip_intro: mode(p.skip_intro),
+            skip_recap: mode(p.skip_recap),
+            next_episode_prompt: p.next_episode_prompt,
+            autoplay_next: p.autoplay_next,
+            countdown: f64::from(p.autoplay_countdown_secs),
+        }
+    }
+
+    fn load_video(&mut self) {
+        let url = self.video_url.clone();
+        self.load_url(&url, LoadOptions::default());
+    }
+
+    fn load_url(&mut self, url: &str, opts: LoadOptions) {
+        self.loaded = false;
+        self.track_sig = (usize::MAX, usize::MAX);
         if self.renderer_ready.get() {
-            if let Err(e) = self.player.load(&self.video_url) {
-                tracing::error!("load {}: {e}", self.video_url);
+            if let Err(e) = self.player.load_with(url, &opts) {
+                tracing::error!("load {url}: {e}");
             }
         } else {
-            *self.pending_url.borrow_mut() = Some(self.video_url.clone());
+            // vo=libmpv needs the render context first; set the options now.
+            let _ = self.player.set_string("start", opts.start.as_deref().unwrap_or("none"));
+            let _ = self.player.set_string("http-header-fields", &opts.http_headers);
+            *self.pending_url.borrow_mut() = Some(url.to_owned());
         }
     }
 
     fn leave_player(&mut self, ui: &AppWindow) {
+        if let Some(s) = &self.session
+            && s.live
+        {
+            if s.real {
+                let _ = self.play.send(playback::Request::Progress { position: s.position, duration: s.duration });
+            }
+            let _ = self.play.send(playback::Request::Stop);
+            self.play_gen += 1;
+        }
         self.session = None;
+        self.pending_subs.clear();
         if let Err(e) = self.player.stop() {
             tracing::warn!("stop: {e}");
         }
         self.pending_url.borrow_mut().take();
         ui.set_player_open(false);
         self.home.sync(ui);
+    }
+
+    /// Apply one event from the playback worker.
+    fn playback_event(&mut self, ui: &AppWindow, ev: playback::Event) {
+        use playback::Event as E;
+        if let E::LibraryChanged = ev {
+            // Rebuild the home rows so "continue watching" is current.
+            if self.session.is_none()
+                && let Some(tx) = &self.requests
+            {
+                let _ = tx.send(Request::LoadHome);
+            }
+            return;
+        }
+        let seq = match &ev {
+            E::Episodes { seq, .. } | E::Status { seq, .. } | E::Sources { seq, .. } | E::Ready { seq, .. } | E::Failed { seq, .. } => *seq,
+            E::LibraryChanged => return,
+        };
+        if seq != self.play_gen {
+            return;
+        }
+        let Some(s) = self.session.as_mut() else { return };
+        match ev {
+            E::Episodes { episodes, index, .. } => s.set_episodes(episodes, index),
+            E::Status { text, .. } => s.set_status(Some(text), false),
+            E::Sources { list, .. } => s.set_sources(list.into_iter().map(|r| (r.label, r.detail)).collect(), 0),
+            E::Failed { message, .. } => s.set_status(Some(message), true),
+            E::Ready { url, headers, start, subtitles, source, .. } => {
+                s.source = source;
+                s.set_status(None, false);
+                s.new_video();
+                self.pending_subs = subtitles;
+                self.load_url(&url, LoadOptions { start, http_headers: headers });
+            }
+            E::LibraryChanged => {}
+        }
+        self.render_player(ui);
+    }
+
+    /// Once a file is loaded: add external subtitles, read tracks and
+    /// chapters (again whenever their count changes).
+    fn sync_file_info(&mut self) {
+        let Some(s) = self.session.as_mut() else { return };
+        if !s.real {
+            return;
+        }
+        if !self.loaded {
+            self.loaded = true;
+            for sub in self.pending_subs.drain(..) {
+                if let Err(e) = self.player.add_subtitle(&sub.url, &sub.title, &sub.lang) {
+                    tracing::debug!("sub-add {}: {e}", sub.url);
+                }
+            }
+        }
+        if self.last_tracks.elapsed() < Duration::from_millis(900) {
+            return;
+        }
+        self.last_tracks = Instant::now();
+        let tracks = self.player.tracks();
+        let chapters = self.player.chapters();
+        let sig = (tracks.len(), chapters.len());
+        if sig == self.track_sig {
+            // Same lists; only the selection may have changed.
+            let a = tracks.iter().filter(|t| t.kind == TrackKind::Audio).position(|t| t.selected);
+            let sub = tracks.iter().filter(|t| t.kind == TrackKind::Subtitle).position(|t| t.selected).map_or(0, |i| i + 1);
+            if let Some(a) = a {
+                s.audio = a;
+            }
+            s.subtitles = sub;
+            return;
+        }
+        self.track_sig = sig;
+        let audio: Vec<&TrackInfo> = tracks.iter().filter(|t| t.kind == TrackKind::Audio).collect();
+        let subs: Vec<&TrackInfo> = tracks.iter().filter(|t| t.kind == TrackKind::Subtitle).collect();
+        let audio_sel = audio.iter().position(|t| t.selected).unwrap_or(0);
+        let sub_sel = subs.iter().position(|t| t.selected).map_or(0, |i| i + 1);
+        let audio_list = audio.iter().map(|t| track_choice(t)).collect();
+        let mut sub_list = vec![session::Track::off()];
+        sub_list.extend(subs.iter().map(|t| track_choice(t)));
+        s.set_tracks(audio_list, audio_sel, sub_list, sub_sel);
+        if !chapters.is_empty() {
+            s.set_chapters(&chapters);
+        }
     }
 
     fn apply(&mut self, ui: &AppWindow, fx: Vec<Effect>) {
@@ -173,10 +349,37 @@ impl App {
                     ui.window().set_fullscreen(f);
                     Ok(())
                 }
-                Effect::Restart => {
-                    // Mock "next episode": the same trailer again.
-                    self.load_video();
-                    Ok(())
+                Effect::PlayEpisode(i) => {
+                    let live = self.session.as_ref().is_some_and(|s| s.live);
+                    if live {
+                        let ep = self.session.as_ref().and_then(|s| s.episodes.get(i)).map(|e| (e.season, e.number));
+                        if let (Some((season, number)), Some(s)) = (ep, self.session.as_mut()) {
+                            if s.real {
+                                let _ = self.play.send(playback::Request::Progress { position: s.position, duration: s.duration });
+                            }
+                            s.set_status(Some("Loading the next episode…".into()), false);
+                            s.set_sources(Vec::new(), 0);
+                            self.pending_subs.clear();
+                            self.play_gen += 1;
+                            let _ = self.play.send(playback::Request::Episode { seq: self.play_gen, season, number });
+                        }
+                        self.player.stop()
+                    } else {
+                        // Mock "next episode": the same trailer again.
+                        self.load_video();
+                        Ok(())
+                    }
+                }
+                Effect::SetAudioTrack(id) => self.player.set_audio_track(id),
+                Effect::SetSubtitleTrack(id) => self.player.set_subtitle_track(id),
+                Effect::PickSource(i) => {
+                    if let Some(s) = self.session.as_mut() {
+                        let position = s.position;
+                        s.set_status(Some("Switching source…".into()), false);
+                        self.play_gen += 1;
+                        let _ = self.play.send(playback::Request::Pick { seq: self.play_gen, index: i, position });
+                    }
+                    self.player.stop()
                 }
                 Effect::Leave => {
                     self.leave_player(ui);
@@ -209,6 +412,16 @@ impl App {
         if let Some(s) = self.session.as_mut() {
             let fx = s.tick(dt, reported);
             self.apply(&ui, fx);
+        }
+        self.sync_file_info();
+        // Save the resume point every 10 s while a real item plays.
+        if let Some(s) = self.session.as_ref()
+            && s.live
+            && s.real
+            && self.last_progress.elapsed() >= Duration::from_secs(10)
+        {
+            self.last_progress = Instant::now();
+            let _ = self.play.send(playback::Request::Progress { position: s.position, duration: s.duration });
         }
         self.render_player(&ui);
     }
@@ -282,7 +495,7 @@ impl App {
         let bitrate = get("video-bitrate")
             .and_then(|b| b.parse::<f64>().ok())
             .map_or_else(|| "18.4 Mb/s (mock)".into(), |b| format!("{:.1} Mb/s", b / 1e6));
-        let audio = &session::AUDIO_TRACKS[s.audio];
+        let audio = s.audio_tracks.get(s.audio).cloned().unwrap_or_else(session::Track::off);
         [
             ("Resolution", res),
             ("Frame rate", fps),
@@ -315,6 +528,7 @@ impl App {
             Panel::Audio => "Audio",
             Panel::Subtitles => "Subtitles",
             Panel::Speed => "Playback speed",
+            Panel::Sources => "Sources",
         };
         let panel_items: Vec<PanelItem> = s
             .panel_items()
@@ -324,8 +538,10 @@ impl App {
         let chapters: Vec<f32> = s.chapters().into_iter().map(|c| c as f32).collect();
         // Next-episode art: a neighbouring seed so it differs from the current one.
         let next_art = art.thumb.get(&(self.playing_item % 36 + 1)).cloned().unwrap_or_default();
-        let sub = &session::SUBTITLE_TRACKS[s.subtitles];
-        let audio = &session::AUDIO_TRACKS[s.audio];
+        let sub = s.subtitle_tracks.get(s.subtitles).map_or("Off".to_owned(), |t| t.label.clone());
+        let audio = s.audio_tracks.get(s.audio).map_or(String::new(), |t| t.label.clone());
+        let (next_remaining, next_seconds) = s.next_countdown();
+        let skip = s.skip_button();
 
         ui.set_player(PlayerView {
             title: s.title.clone().into(),
@@ -339,13 +555,14 @@ impl App {
             volume: s.volume as f32,
             muted: s.muted,
             speed: session::SPEEDS[s.speed] as f32,
-            show_skip_intro: s.skip_intro_visible(),
+            show_skip_intro: skip.is_some(),
+            skip_label: skip.map_or("", |b| b.1).into(),
             show_next_card: s.next_card_visible(),
             next_title: next_title.into(),
             next_line: next_line.into(),
             next_art,
-            next_remaining: (s.remaining() / session::NEXT_COUNTDOWN) as f32,
-            next_seconds: s.remaining().ceil() as i32,
+            next_remaining: next_remaining as f32,
+            next_seconds: next_seconds.ceil() as i32,
             stats_visible: s.stats,
             stats: ModelRc::new(VecModel::from(self.stats(s))),
             overlay_visible: s.overlay,
@@ -355,12 +572,17 @@ impl App {
                 Panel::Audio => 1,
                 Panel::Subtitles => 2,
                 Panel::Speed => 3,
+                Panel::Sources => 4,
             },
             panel_title: panel_title.into(),
             panel_items: ModelRc::new(VecModel::from(panel_items)),
-            subtitle_label: SharedString::from(sub.label),
-            audio_label: SharedString::from(audio.label),
+            subtitle_label: sub.into(),
+            audio_label: audio.into(),
             preview_art: thumb,
+            has_sources: !s.sources.is_empty(),
+            source_label: s.sources.get(s.source).map_or(String::new(), |x| x.0.clone()).into(),
+            status: s.status.clone().unwrap_or_default().into(),
+            status_error: s.status_error,
         });
 
         if s.panel != Panel::None {
@@ -385,8 +607,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .select()?;
 
     let _core = mp_core::Core::new();
+    let services = Services::open();
     let ui = AppWindow::new()?;
     let player = Player::new()?;
+    apply_player_settings(&player, &services.settings());
+    let (play_tx, play_rx) = playback::spawn(services.clone());
     let renderer: Rc<RefCell<Option<GlRenderer>>> = Rc::default();
     let pending_url: Rc<RefCell<Option<String>>> = Rc::default();
     let renderer_ready: Rc<Cell<bool>> = Rc::default();
@@ -415,7 +640,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (home, None, None, Some(backdrops))
     } else {
         tracing::info!(data_dir = %sources::data_dir().display(), "loading add-ons");
-        let (tx, rx) = sources::spawn(|| {});
+        let (tx, rx) = sources::spawn(services.library.clone(), || {});
         let _ = tx.send(Request::LoadHome);
         (Home::placeholder(Mode::Loading, tx.clone()), Some(tx), Some(rx), None)
     };
@@ -436,6 +661,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         playing_item: 0,
         last_tick: Instant::now(),
         requests,
+        services: services.clone(),
+        play: play_tx,
+        play_gen: 0,
+        pending_subs: Vec::new(),
+        loaded: false,
+        last_progress: Instant::now(),
+        last_tracks: Instant::now(),
+        track_sig: (usize::MAX, usize::MAX),
     }));
 
     {
@@ -619,10 +852,79 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     a.source_event(&ui, ev);
                 }
             }
+            for ev in play_rx.try_iter().take(8) {
+                a.playback_event(&ui, ev);
+            }
         });
     }
 
     let _perf_timer = perf::init();
     ui.run()?;
     Ok(())
+}
+
+/// A track for the audio / subtitle panels: language as the label, the
+/// rest as detail ("5.1 · EAC3 · Commentary").
+fn track_choice(t: &TrackInfo) -> session::Track {
+    let lang = t.lang.as_deref().map(|l| Language::parse(l).name());
+    let label = lang.clone().or_else(|| t.title.clone()).unwrap_or_else(|| format!("Track {}", t.id));
+    let mut detail = Vec::new();
+    if let Some(ch) = t.channels {
+        detail.push(match ch {
+            1 => "Mono".to_owned(),
+            2 => "Stereo".to_owned(),
+            6 => "5.1".to_owned(),
+            8 => "7.1".to_owned(),
+            n => format!("{n} ch"),
+        });
+    }
+    if let Some(c) = &t.codec {
+        detail.push(c.to_uppercase());
+    }
+    if let Some(title) = &t.title
+        && lang.is_some()
+    {
+        detail.push(title.clone());
+    }
+    if t.forced {
+        detail.push("Forced".into());
+    }
+    if t.external {
+        detail.push("Online".into());
+    }
+    session::Track::new(Some(t.id), label, detail.join(" · "))
+}
+
+/// Subtitle style and language preferences, as mpv options.
+fn apply_player_settings(player: &Player, settings: &mp_core::settings::Settings) {
+    use mp_core::settings::settings::SubtitleBorder;
+    let st = &settings.subtitles.style;
+    let mut opts: Vec<(&str, String)> = vec![
+        ("sub-font-size", st.font_size.to_string()),
+        ("sub-color", st.color.clone()),
+        ("sub-border-color", st.border_color.clone()),
+        ("sub-border-size", st.border_size.to_string()),
+        ("sub-margin-y", st.margin_y.to_string()),
+        ("sub-ass-override", if st.override_ass { "force".into() } else { "yes".into() }),
+        ("sub-border-style", match st.border {
+            SubtitleBorder::Outline => "outline-and-shadow".into(),
+            SubtitleBorder::Box => "opaque-box".into(),
+        }),
+    ];
+    if let Some(f) = &st.font {
+        opts.push(("sub-font", f.clone()));
+    }
+    let langs = &settings.languages;
+    if !langs.audio.is_empty() {
+        opts.push(("alang", langs.audio.join(",")));
+    }
+    if !langs.subtitles.is_empty() {
+        opts.push(("slang", langs.subtitles.join(",")));
+    }
+    opts.push(("sid", if settings.subtitles.auto_enable { "auto".into() } else { "no".into() }));
+    for (k, v) in opts {
+        if let Err(e) = player.set_string(k, &v) {
+            tracing::debug!("mpv {k}={v}: {e}");
+        }
+    }
 }
