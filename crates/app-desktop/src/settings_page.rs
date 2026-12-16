@@ -1130,6 +1130,7 @@ mod tests {
     fn code_sign_in_flow() {
         let mut p = page();
         let rd = Target::Debrid(DebridService::RealDebrid);
+        row(&mut p, RowId::Debrid(DebridService::RealDebrid));
         assert_eq!(
             p.command(Command::Activate).1,
             vec![Action::Account(AccountAction::Start(rd))]
