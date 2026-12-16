@@ -16,6 +16,13 @@ at them with the `MPV_DIR` environment variable (default:
 
 ### Setup
 
+Shortcut: from a "Developer PowerShell for VS" (needs 7-Zip on PATH), run
+`.github/scripts/fetch-libmpv.ps1 -Dest <folder>`. It does steps 1 and 2
+below, including the hash check. CI uses the same script.
+
+Manual steps:
+
+
 1. Download the archive above into a new, empty folder, e.g.
    `F:\Dev\Rust\media-player-deps\mpv\`, check the hash, extract it there
    (Windows 11 `tar -xf <archive>.7z` works; 7-Zip also does).
