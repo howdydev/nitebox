@@ -5,6 +5,7 @@
 //!
 //!   app-desktop [video-url-or-path]
 
+mod accounts;
 mod art;
 mod catalog;
 mod focus;
@@ -14,6 +15,7 @@ mod perf;
 mod playback;
 mod services;
 mod session;
+mod settings_page;
 mod sources;
 
 use home::{Home, HomeAction, Mode};
@@ -70,6 +72,9 @@ struct App {
     last_tracks: Instant,
     /// Track and chapter counts last seen, to refresh on change.
     track_sig: (usize, usize),
+    /// The settings screen, while open.
+    settings: Option<settings_page::SettingsPage>,
+    accounts: std::sync::mpsc::Sender<accounts::Request>,
 }
 
 impl App {
@@ -79,6 +84,11 @@ impl App {
 
     fn command(&mut self, cmd: Command) -> bool {
         let Some(ui) = self.ui() else { return false };
+        if let Some(p) = self.settings.as_mut() {
+            let (handled, actions) = p.command(cmd);
+            self.settings_actions(&ui, actions);
+            return handled;
+        }
         if let Some(s) = self.session.as_mut() {
             let (handled, fx) = s.command(cmd);
             self.apply(&ui, fx);
@@ -92,6 +102,13 @@ impl App {
 
     fn hover(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
+        if let Some(p) = self.settings.as_mut() {
+            if scope == FocusScopeId::Settings {
+                p.hover(lane);
+                self.render_settings(&ui);
+            }
+            return;
+        }
         match (scope, self.session.as_mut()) {
             (FocusScopeId::Home, None) => self.home.hover(&ui, lane, col),
             (FocusScopeId::Player, Some(s)) => s.hover(lane, col),
@@ -105,6 +122,13 @@ impl App {
 
     fn click(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
+        if let Some(p) = self.settings.as_mut() {
+            if scope == FocusScopeId::Settings {
+                let actions = p.click(lane);
+                self.settings_actions(&ui, actions);
+            }
+            return;
+        }
         match (scope, self.session.as_mut()) {
             (FocusScopeId::Home, None) => {
                 let action = self.home.click(&ui, lane, col);
@@ -137,6 +161,7 @@ impl App {
         let (item, episode) = match action {
             HomeAction::None => return,
             HomeAction::Install => return self.install(ui),
+            HomeAction::Settings => return self.open_settings(ui),
             HomeAction::Play { item, episode } => (item, episode),
         };
         let Some(it) = self.home.item(item).cloned() else { return };
@@ -193,6 +218,114 @@ impl App {
         ui.set_player_open(true);
         self.render_player(ui);
         ui.window().request_redraw();
+    }
+
+    fn open_settings(&mut self, ui: &AppWindow) {
+        use mp_core::settings::secrets::DebridService;
+        let svc = &self.services;
+        let mut signed_in = std::collections::HashMap::new();
+        let targets = DebridService::ALL.into_iter().map(accounts::Target::Debrid).chain([accounts::Target::Trakt]);
+        for t in targets {
+            if svc.accounts.is_signed_in(t.account()).unwrap_or(false) {
+                signed_in.insert(t, None);
+            }
+        }
+        let mut page = settings_page::SettingsPage::new(svc.settings(), signed_in);
+        page.trakt_available = svc.config.trakt().is_some();
+        page.persistent = svc.accounts_persistent;
+        page.torrent_compiled_in = mp_core::torrent::TorrentEngine::is_compiled_in();
+        self.settings = Some(page);
+        ui.set_settings_open(true);
+        self.render_settings(ui);
+    }
+
+    fn close_settings(&mut self, ui: &AppWindow) {
+        if self.settings.take().is_some_and(|p| p.dialog.is_some()) {
+            let _ = self.accounts.send(accounts::Request::Cancel);
+        }
+        ui.set_settings_open(false);
+        ui.set_settings_key(SharedString::new());
+        self.home.sync(ui);
+    }
+
+    fn settings_actions(&mut self, ui: &AppWindow, actions: Vec<settings_page::Action>) {
+        use settings_page::{AccountAction as A, Action};
+        for a in actions {
+            match a {
+                Action::Close => return self.close_settings(ui),
+                Action::Save { engine } => {
+                    let Some(p) = self.settings.as_ref() else { continue };
+                    let new = p.settings.clone();
+                    self.services.update_settings(|s| *s = new.clone());
+                    apply_player_settings(&self.player, &new);
+                    if engine {
+                        let _ = self.play.send(playback::Request::Reconfigure);
+                    }
+                }
+                Action::Account(a) => {
+                    let r = match a {
+                        A::Start(t) => accounts::Request::Start(t),
+                        A::ApiKey(t, k) => accounts::Request::ApiKey(t, k),
+                        A::SignOut(t) => accounts::Request::SignOut(t),
+                        A::Cancel => accounts::Request::Cancel,
+                    };
+                    let _ = self.accounts.send(r);
+                }
+            }
+        }
+        self.render_settings(ui);
+    }
+
+    fn account_event(&mut self, ui: &AppWindow, ev: accounts::Event) {
+        use accounts::Event as E;
+        let changed = matches!(ev, E::SignedIn { .. } | E::SignedOut { .. });
+        if let Some(p) = self.settings.as_mut() {
+            match ev {
+                E::Code { target, url, code } => p.show_code(target, url, code),
+                E::NeedsKey { target, url } => {
+                    ui.set_settings_key(SharedString::new());
+                    p.ask_key(target, url);
+                }
+                E::SignedIn { target, who } => p.signed_in(target, who),
+                E::SignedOut { target } => tracing::info!("signed out of {}", target.name()),
+                E::Failed { target, message } => p.failed(target, message),
+            }
+            self.render_settings(ui);
+        }
+        if changed {
+            let _ = self.play.send(playback::Request::Reconfigure);
+        }
+    }
+
+    fn render_settings(&self, ui: &AppWindow) {
+        let Some(p) = self.settings.as_ref() else { return };
+        let rows: Vec<SettingRow> = p
+            .views()
+            .into_iter()
+            .map(|r| SettingRow {
+                section: r.section.into(),
+                label: r.label.into(),
+                value: r.value.into(),
+                detail: r.detail.into(),
+                kind: r.kind,
+                on: r.on,
+            })
+            .collect();
+        ui.set_setting_rows(ModelRc::new(VecModel::from(rows)));
+        ui.set_settings_focus(p.focus as i32);
+        let d = p.dialog.clone().unwrap_or_default();
+        ui.set_settings_dialog(SettingsDialog {
+            open: p.dialog.is_some(),
+            title: d.title.into(),
+            body: d.body.into(),
+            code: d.code.into(),
+            url: d.url.into(),
+            key_entry: d.key_entry,
+            busy: d.busy,
+            error: d.error,
+        });
+        ui.set_settings_persistent(p.persistent);
+        set_focus(ui, FocusScopeId::Settings, focus::Focus::new(p.focus, 0), p.dialog.is_none());
     }
 
     /// Session behaviour from the settings.
@@ -622,6 +755,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let player = Player::new()?;
     apply_player_settings(&player, &services.settings());
     let (play_tx, play_rx) = playback::spawn(services.clone());
+    let (accounts_tx, accounts_rx) = accounts::spawn(services.clone());
     let renderer: Rc<RefCell<Option<GlRenderer>>> = Rc::default();
     let pending_url: Rc<RefCell<Option<String>>> = Rc::default();
     let renderer_ready: Rc<Cell<bool>> = Rc::default();
@@ -679,6 +813,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         last_progress: Instant::now(),
         last_tracks: Instant::now(),
         track_sig: (usize::MAX, usize::MAX),
+        settings: None,
+        accounts: accounts_tx,
     }));
 
     {
@@ -776,6 +912,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
+        let sb = ui.global::<SettingsBridge>();
+        let a = app.clone();
+        sb.on_submit_key(move |key| {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(p) = a.settings.as_mut()
+            {
+                let actions = p.submit_key(&key);
+                a.settings_actions(&ui, actions);
+            }
+        });
+        let a = app.clone();
+        sb.on_close_dialog(move || {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(p) = a.settings.as_mut()
+            {
+                let actions = p.cancel_dialog();
+                a.settings_actions(&ui, actions);
+            }
+        });
+        let a = app.clone();
+        sb.on_close_screen(move || {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+            {
+                a.close_settings(&ui);
+            }
+        });
+    }
+    {
         let a = app.clone();
         let steps = RefCell::new(home::WheelSteps::default());
         ui.global::<HomeBridge>().on_wheel(move |delta| {
@@ -864,6 +1031,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             for ev in play_rx.try_iter().take(8) {
                 a.playback_event(&ui, ev);
+            }
+            for ev in accounts_rx.try_iter() {
+                a.account_event(&ui, ev);
             }
         });
     }

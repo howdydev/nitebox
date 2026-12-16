@@ -1,0 +1,295 @@
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing } from "../theme/tokens.slint";
+import { SettingRow, SettingsDialog, FocusState, FocusScopeId, SettingsBridge, HomeBridge } from "../theme/types.slint";
+import { Button, IconButton } from "../components/buttons.slint";
+import { Icon } from "../components/icons.slint";
+
+// One settings row: label and detail on the left, the value on the right.
+component Row inherits Rectangle {
+    in property <SettingRow> data;
+    in property <int> index;
+    property <bool> focused: FocusState.is(FocusScopeId.settings, root.index, 0);
+
+    height: 88px * Theme.s;
+    border-radius: Radius.md;
+    background: root.focused ? Palette.surface-hi : (touch.has-hover ? Palette.surface : transparent);
+    border-width: root.focused ? FocusRing.width : 0;
+    border-color: FocusRing.color;
+    animate background { duration: Motion.fast; }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) {
+                FocusState.hover(FocusScopeId.settings, root.index, 0);
+            }
+        }
+        clicked => { FocusState.activate(FocusScopeId.settings, root.index, 0); }
+    }
+
+    HorizontalLayout {
+        padding-left: Space.lg;
+        padding-right: Space.lg;
+        spacing: Space.lg;
+        VerticalLayout {
+            alignment: center;
+            spacing: Space.xxs;
+            Text {
+                text: root.data.label;
+                font-size: Type.body-lg;
+                font-weight: Type.semibold;
+                color: Palette.text;
+                overflow: elide;
+            }
+            if root.data.detail != "": Text {
+                text: root.data.detail;
+                font-size: Type.label;
+                color: Palette.text-dim;
+                overflow: elide;
+            }
+        }
+        // Value.
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            if root.data.kind == 0: HorizontalLayout {
+                spacing: Space.sm;
+                Icon { name: "chevron-right"; size: Sizes.icon-sm; color: root.focused ? Palette.text : Palette.text-mute; transform-rotation: 180deg; }
+                Text {
+                    text: root.data.value;
+                    width: 280px * Theme.s;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    font-size: Type.body;
+                    font-weight: Type.semibold;
+                    color: root.focused ? Palette.accent : Palette.text;
+                }
+                Icon { name: "chevron-right"; size: Sizes.icon-sm; color: root.focused ? Palette.text : Palette.text-mute; }
+            }
+            if root.data.kind == 1: Rectangle {
+                width: 64px * Theme.s;
+                height: 36px * Theme.s;
+                border-radius: self.height / 2;
+                background: root.data.on ? Palette.accent : Palette.track;
+                animate background { duration: Motion.fast; }
+                Rectangle {
+                    width: parent.height - 8px * Theme.s;
+                    height: self.width;
+                    y: 4px * Theme.s;
+                    x: root.data.on ? parent.width - self.width - 4px * Theme.s : 4px * Theme.s;
+                    animate x { duration: Motion.base; easing: Motion.emphasized; }
+                    border-radius: self.width / 2;
+                    background: root.data.on ? Palette.on-accent : Palette.text;
+                }
+            }
+            if root.data.kind == 2: Rectangle {
+                height: Sizes.control-sm;
+                width: btn-text.preferred-width + Space.xl * 2;
+                border-radius: self.height / 2;
+                background: root.data.on ? #ffffff1f : (root.focused ? Palette.accent : #ffffff1f);
+                btn-text := Text {
+                    text: root.data.value;
+                    font-size: Type.label;
+                    font-weight: Type.semibold;
+                    color: !root.data.on && root.focused ? Palette.on-accent : Palette.text;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component SettingsScreen inherits Rectangle {
+    in property <[SettingRow]> rows;
+    in property <int> focus-row;
+    in property <SettingsDialog> dialog;
+    in property <bool> persistent;
+    in-out property <string> key-text;
+
+    background: Palette.base;
+
+    // Row positions: fixed heights, plus a title above each section.
+    property <length> row-h: 88px * Theme.s;
+    property <length> section-h: Type.title * 2.4;
+    pure function row-top(i: int) -> length {
+        // Sections start at rows 0, 5 and 10 (see settings_page.rs).
+        return i * (root.row-h + Space.xs) + (i >= 10 ? 3 : i >= 5 ? 2 : 1) * root.section-h;
+    }
+
+    // Header.
+    HorizontalLayout {
+        y: Space.xl;
+        height: Sizes.control;
+        padding-left: Space.page;
+        padding-right: Space.page;
+        spacing: Space.lg;
+        alignment: start;
+        IconButton {
+            icon: "back";
+            clicked => { SettingsBridge.close-screen(); }
+        }
+        Text {
+            text: "Settings";
+            font-family: Type.family-display;
+            font-size: Type.headline;
+            font-weight: Type.heavy;
+            letter-spacing: Type.tracking-tight;
+            color: Palette.text;
+            vertical-alignment: center;
+        }
+    }
+
+    // Wheel steps between rows.
+    TouchArea {
+        scroll-event(e) => {
+            if (root.dialog.open || e.delta-y == 0) { return reject; }
+            HomeBridge.wheel(-e.delta-y / 1px);
+            accept
+        }
+    }
+
+    property <length> list-top: Space.xl + Sizes.control + Space.lg;
+    property <length> list-h: root.height - root.list-top;
+    property <length> content-h: root.row-top(root.rows.length) + Space.xxl;
+    // Keep the focused row near the middle.
+    property <length> scroll: max(0px, min(root.row-top(root.focus-row) + root.row-h / 2 - root.list-h / 2, root.content-h - root.list-h));
+
+    Rectangle {
+        x: Space.page;
+        y: root.list-top;
+        width: min(root.width - Space.page * 2, 1100px * Theme.s);
+        height: root.list-h;
+        clip: true;
+
+        Rectangle {
+            y: -root.scroll;
+            animate y { duration: Motion.base; easing: Motion.emphasized; }
+            height: root.content-h;
+
+            for row[i] in root.rows: Rectangle {
+                y: root.row-top(i) - (row.section != "" ? root.section-h : 0);
+                height: (row.section != "" ? root.section-h : 0) + root.row-h;
+                if row.section != "": Text {
+                    x: Space.lg;
+                    y: root.section-h - Type.title * 1.6;
+                    text: row.section;
+                    font-size: Type.title;
+                    font-weight: Type.bold;
+                    color: Palette.text;
+                }
+                Row {
+                    y: row.section != "" ? root.section-h : 0;
+                    width: parent.width;
+                    data: row;
+                    index: i;
+                }
+            }
+
+            if !root.persistent: Text {
+                x: Space.lg;
+                y: root.row-top(root.rows.length);
+                text: "No system credential store was found: sign-ins last until the app closes.";
+                font-size: Type.label;
+                color: Palette.text-mute;
+            }
+        }
+    }
+
+    // Sign-in dialog.
+    if root.dialog.open: Rectangle {
+        background: #000000b3;
+        TouchArea { clicked => { } }
+        card := Rectangle {
+            width: min(root.width - Space.page * 2, 760px * Theme.s);
+            height: content.preferred-height;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            border-radius: Radius.lg;
+            background: Palette.raised;
+            drop-shadow-blur: 40px * Theme.s;
+            drop-shadow-color: #00000099;
+
+            content := VerticalLayout {
+                padding: Space.xl;
+                spacing: Space.md;
+                Text {
+                    text: root.dialog.title;
+                    font-family: Type.family-display;
+                    font-size: Type.title;
+                    font-weight: Type.heavy;
+                    color: Palette.text;
+                }
+                Text {
+                    text: root.dialog.body;
+                    wrap: word-wrap;
+                    font-size: Type.body;
+                    color: root.dialog.error ? Palette.danger : Palette.text-dim;
+                }
+                if root.dialog.url != "": Text {
+                    text: root.dialog.url;
+                    font-size: Type.body-lg;
+                    font-weight: Type.semibold;
+                    color: Palette.text;
+                    wrap: word-wrap;
+                }
+                if root.dialog.code != "": Text {
+                    text: root.dialog.code;
+                    horizontal-alignment: center;
+                    font-family: Type.family-display;
+                    font-size: Type.display;
+                    font-weight: Type.heavy;
+                    letter-spacing: 8px * Theme.s;
+                    color: Palette.accent;
+                }
+                if root.dialog.key-entry: Rectangle {
+                    height: Sizes.control;
+                    border-radius: self.height / 2;
+                    background: Palette.surface-hi;
+                    border-width: key-input.has-focus ? FocusRing.width : 1px;
+                    border-color: key-input.has-focus ? FocusRing.color : Palette.outline-strong;
+                    FocusScope {
+                        x: Space.lg;
+                        width: parent.width - Space.lg * 2;
+                        capture-key-pressed(event) => {
+                            if (event.text == Key.Escape) { SettingsBridge.close-dialog(); return accept; }
+                            reject
+                        }
+                        key-input := TextInput {
+                            y: (parent.height - self.height) / 2;
+                            width: parent.width;
+                            text <=> root.key-text;
+                            single-line: true;
+                            enabled: !root.dialog.busy;
+                            input-type: InputType.password;
+                            font-size: Type.label;
+                            color: Palette.text;
+                            accepted => { SettingsBridge.submit-key(self.text); }
+                            init => { self.focus(); }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Space.md;
+                    if root.dialog.busy: Text {
+                        text: "Waiting…";
+                        font-size: Type.label;
+                        color: Palette.text-mute;
+                        vertical-alignment: center;
+                    }
+                    if root.dialog.key-entry && !root.dialog.busy: Button {
+                        text: "Save";
+                        kind: "primary";
+                        clicked => { SettingsBridge.submit-key(root.key-text); }
+                    }
+                    Button {
+                        text: root.dialog.busy || root.dialog.key-entry ? "Cancel" : "Close";
+                        kind: root.dialog.busy || root.dialog.key-entry ? "secondary" : "primary";
+                        focused: !root.dialog.key-entry;
+                        clicked => { SettingsBridge.close-dialog(); }
+                    }
+                }
+            }
+        }
+    }
+}

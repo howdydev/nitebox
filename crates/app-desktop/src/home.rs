@@ -115,6 +115,7 @@ pub enum HomeAction {
     Play { item: u32, episode: Option<(u32, u32)> },
     /// Install the add-on whose manifest URL is in the field.
     Install,
+    Settings,
 }
 
 pub struct Home {
@@ -359,8 +360,9 @@ impl Home {
                 ui.set_active_tab(f.col as i32);
                 HomeAction::None
             }
+            NAV_LANE if f.col == TABS.len() + 1 => HomeAction::Settings,
             NAV_LANE => {
-                tracing::info!("{} is not implemented yet", if f.col == TABS.len() { "search" } else { "settings" });
+                tracing::info!("search is not implemented yet");
                 HomeAction::None
             }
             EMPTY_LANE if self.mode == Mode::Empty => {

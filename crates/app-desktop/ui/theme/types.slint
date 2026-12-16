@@ -91,7 +91,7 @@ export struct PlayerView {
 }
 
 // Focus scopes: one shared focus model, three scopes.
-export enum FocusScopeId { home, player, panel }
+export enum FocusScopeId { home, player, panel, settings }
 
 // The single focus state, owned by Rust (src/focus.rs). Components read it to
 // draw focus and report hover / click back through the callbacks.
@@ -147,4 +147,35 @@ export global HomeBridge {
     callback field-key(NavKey) -> bool;
     // Install the add-on in the URL field (Enter in the field).
     callback install();
+}
+
+// One row of the settings screen.
+export struct SettingRow {
+    section: string,        // section title shown above the row ("" for none)
+    label: string,
+    value: string,
+    detail: string,
+    kind: int,              // 0 choice (left / right), 1 switch, 2 button
+    on: bool,
+}
+
+// The sign-in dialog of the settings screen.
+export struct SettingsDialog {
+    open: bool,
+    title: string,
+    body: string,
+    code: string,           // code to enter on the website
+    url: string,
+    key-entry: bool,        // show the API key field
+    busy: bool,
+    error: bool,
+}
+
+export global SettingsBridge {
+    // The API key field was submitted.
+    callback submit-key(string);
+    // Close / cancel the dialog.
+    callback close-dialog();
+    // Leave the settings screen.
+    callback close-screen();
 }

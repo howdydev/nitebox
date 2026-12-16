@@ -4,11 +4,12 @@
 // transparent apart from its overlay.
 
 import { Theme, Palette } from "theme/tokens.slint";
-import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge } from "theme/types.slint";
+import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SettingRow, SettingsDialog, SettingsBridge } from "theme/types.slint";
 import { HomeScreen } from "screens/home.slint";
 import { PlayerScreen } from "screens/player.slint";
+import { SettingsScreen } from "screens/settings.slint";
 
-export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, Theme }
+export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SettingRow, SettingsDialog, SettingsBridge, Theme }
 
 export component AppWindow inherits Window {
     title: "media player";
@@ -32,6 +33,14 @@ export component AppWindow inherits Window {
     in property <bool> install-error;
     in-out property <string> install-url;
 
+    // Settings.
+    in property <bool> settings-open;
+    in property <[SettingRow]> setting-rows;
+    in property <int> settings-focus;
+    in property <SettingsDialog> settings-dialog;
+    in property <bool> settings-persistent: true;
+    in-out property <string> settings-key;
+
     // Player.
     in property <bool> player-open;
     in property <PlayerView> player;
@@ -39,6 +48,9 @@ export component AppWindow inherits Window {
     // Every key press goes to Rust as a NavKey (see src/input.rs).
     callback key(NavKey) -> bool;
 
+    // Give keys back to the window once the sign-in dialog's field closes.
+    changed settings-dialog => { if (!self.settings-dialog.key-entry) { keys.focus(); } }
+    changed settings-open => { keys.focus(); }
     changed width => { Theme.window-width = self.width; }
     changed height => { Theme.window-height = self.height; }
     init => {
@@ -86,6 +98,14 @@ export component AppWindow inherits Window {
 
         if root.player-open: PlayerScreen {
             view: root.player;
+        }
+
+        if root.settings-open && !root.player-open: SettingsScreen {
+            rows: root.setting-rows;
+            focus-row: root.settings-focus;
+            dialog: root.settings-dialog;
+            persistent: root.settings-persistent;
+            key-text <=> root.settings-key;
         }
     }
 }
