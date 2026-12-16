@@ -46,7 +46,11 @@ impl FocusModel {
     /// item of the first non-empty lane.
     pub fn new(lens: Vec<usize>) -> Self {
         let memory = vec![0; lens.len()];
-        let mut m = Self { lens, memory, focus: Focus::default() };
+        let mut m = Self {
+            lens,
+            memory,
+            focus: Focus::default(),
+        };
         if let Some(lane) = (0..m.lens.len()).find(|&l| m.lens[l] > 0) {
             m.focus = Focus::new(lane, 0);
         }
@@ -88,7 +92,10 @@ impl FocusModel {
         if self.focus.lane == lane {
             if len > 0 {
                 self.focus.col = self.focus.col.min(len - 1);
-            } else if let Some(l) = self.nearest(lane, true).or_else(|| self.nearest(lane, false)) {
+            } else if let Some(l) = self
+                .nearest(lane, true)
+                .or_else(|| self.nearest(lane, false))
+            {
                 self.enter(l);
             }
         } else if self.len(self.focus.lane) == 0 && len > 0 {
@@ -112,11 +119,15 @@ impl FocusModel {
 
     /// Apply a movement. Returns whether focus changed.
     pub fn go(&mut self, m: Move) -> bool {
-        let Some(cur) = self.focus() else { return false };
+        let Some(cur) = self.focus() else {
+            return false;
+        };
         let before = cur;
         match m {
             Move::Left if cur.col > 0 => self.set(Focus::new(cur.lane, cur.col - 1)),
-            Move::Right if cur.col + 1 < self.len(cur.lane) => self.set(Focus::new(cur.lane, cur.col + 1)),
+            Move::Right if cur.col + 1 < self.len(cur.lane) => {
+                self.set(Focus::new(cur.lane, cur.col + 1))
+            }
             Move::Up => {
                 if let Some(l) = self.nearest(cur.lane, false) {
                     self.enter(l);
@@ -162,14 +173,22 @@ impl FocusModel {
         if down {
             (from + 1..self.lens.len()).find(|&l| self.lens[l] > 0)
         } else {
-            (0..from.min(self.lens.len())).rev().find(|&l| self.lens[l] > 0)
+            (0..from.min(self.lens.len()))
+                .rev()
+                .find(|&l| self.lens[l] > 0)
         }
     }
 
     fn nearest_wrapping(&self, from: usize, down: bool) -> Option<usize> {
         let n = self.lens.len();
         (1..=n)
-            .map(|i| if down { (from + i) % n } else { (from + n - i) % n })
+            .map(|i| {
+                if down {
+                    (from + i) % n
+                } else {
+                    (from + n - i) % n
+                }
+            })
             .find(|&l| self.lens[l] > 0)
     }
 }
@@ -185,7 +204,10 @@ mod tests {
 
     #[test]
     fn starts_on_first_non_empty_lane() {
-        assert_eq!(FocusModel::new(vec![0, 0, 3]).focus(), Some(Focus::new(2, 0)));
+        assert_eq!(
+            FocusModel::new(vec![0, 0, 3]).focus(),
+            Some(Focus::new(2, 0))
+        );
         assert_eq!(FocusModel::new(vec![0, 0]).focus(), None);
         assert_eq!(FocusModel::new(vec![]).focus(), None);
     }
@@ -244,7 +266,15 @@ mod tests {
             m.go(Move::Next);
             seen.push(m.focus().unwrap());
         }
-        assert_eq!(seen, vec![Focus::new(0, 0), Focus::new(0, 1), Focus::new(2, 0), Focus::new(0, 0)]);
+        assert_eq!(
+            seen,
+            vec![
+                Focus::new(0, 0),
+                Focus::new(0, 1),
+                Focus::new(2, 0),
+                Focus::new(0, 0)
+            ]
+        );
         m.go(Move::Prev);
         assert_eq!(m.focus(), Some(Focus::new(2, 0)));
         m.go(Move::Prev);

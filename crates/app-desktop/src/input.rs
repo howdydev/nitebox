@@ -104,7 +104,11 @@ pub fn stick_direction(x: f32, y: f32, dead_zone: f32) -> Option<Command> {
         return None;
     }
     Some(if x.abs() > y.abs() {
-        if x > 0.0 { Command::Right } else { Command::Left }
+        if x > 0.0 {
+            Command::Right
+        } else {
+            Command::Left
+        }
     } else if y > 0.0 {
         Command::Down
     } else {
@@ -118,11 +122,26 @@ mod tests {
 
     #[test]
     fn gamepad_maps_to_the_same_commands_as_the_keyboard() {
-        assert_eq!(gamepad_command(GamepadButton::DPadUp), Some(Command::from(NavKey::Up)));
-        assert_eq!(gamepad_command(GamepadButton::DPadLeft), Some(Command::from(NavKey::Left)));
-        assert_eq!(gamepad_command(GamepadButton::South), Some(Command::from(NavKey::Activate)));
-        assert_eq!(gamepad_command(GamepadButton::East), Some(Command::from(NavKey::Back)));
-        assert_eq!(gamepad_command(GamepadButton::RightShoulder), Some(Command::from(NavKey::Next)));
+        assert_eq!(
+            gamepad_command(GamepadButton::DPadUp),
+            Some(Command::from(NavKey::Up))
+        );
+        assert_eq!(
+            gamepad_command(GamepadButton::DPadLeft),
+            Some(Command::from(NavKey::Left))
+        );
+        assert_eq!(
+            gamepad_command(GamepadButton::South),
+            Some(Command::from(NavKey::Activate))
+        );
+        assert_eq!(
+            gamepad_command(GamepadButton::East),
+            Some(Command::from(NavKey::Back))
+        );
+        assert_eq!(
+            gamepad_command(GamepadButton::RightShoulder),
+            Some(Command::from(NavKey::Next))
+        );
     }
 
     #[test]

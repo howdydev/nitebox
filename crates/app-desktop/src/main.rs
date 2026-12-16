@@ -15,11 +15,11 @@ mod session;
 mod sources;
 
 use home::{Home, HomeAction, Mode};
-use sources::{Event, Request};
 use input::Command;
 use mp_core::player::{GlRenderer, Player};
 use session::{Effect, Panel, Reported, Session};
 use slint::{ModelRc, SharedString, VecModel};
+use sources::{Event, Request};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -109,7 +109,9 @@ impl App {
     /// Run a closure on the session, apply its effects and re-render.
     fn with_session(&mut self, f: impl FnOnce(&mut Session) -> Vec<Effect>) {
         let Some(ui) = self.ui() else { return };
-        let Some(s) = self.session.as_mut() else { return };
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
         let fx = f(s);
         self.apply(&ui, fx);
         self.render_player(&ui);
@@ -121,7 +123,9 @@ impl App {
             HomeAction::Install => return self.install(ui),
             HomeAction::Play { item, episode } => (item, episode),
         };
-        let Some(it) = self.home.item(item).cloned() else { return };
+        let Some(it) = self.home.item(item).cloned() else {
+            return;
+        };
         if let Some((type_, id)) = &it.source {
             // Stream resolving comes next; until then every item plays the test video.
             tracing::info!(%type_, %id, "play (stream resolving not wired yet: playing the test video)");
@@ -130,9 +134,19 @@ impl App {
         let index = episode
             .and_then(|(s, n)| episodes.iter().position(|e| e.season == s && e.number == n))
             .or((!episodes.is_empty()).then_some(0));
-        let movie_line = format!("Film · {} · {}", it.year, catalog::fmt_runtime(it.runtime_min));
+        let movie_line = format!(
+            "Film · {} · {}",
+            it.year,
+            catalog::fmt_runtime(it.runtime_min)
+        );
         let mock_duration = f64::from(it.runtime_min) * 60.0;
-        self.session = Some(Session::new(it.title.to_owned(), movie_line, episodes, index, mock_duration));
+        self.session = Some(Session::new(
+            it.title.to_owned(),
+            movie_line,
+            episodes,
+            index,
+            mock_duration,
+        ));
         self.playing_item = item;
         self.last_tick = Instant::now();
         ui.set_player_open(true);
@@ -223,7 +237,9 @@ impl App {
         let looks_ok = url.starts_with("https://") || url.starts_with("http://");
         if !looks_ok {
             ui.set_install_error(true);
-            ui.set_install_message("Enter the add-on's manifest URL, starting with https://".into());
+            ui.set_install_message(
+                "Enter the add-on's manifest URL, starting with https://".into(),
+            );
             return;
         }
         ui.set_install_error(false);
@@ -277,11 +293,20 @@ impl App {
             .and_then(|f| f.parse::<f64>().ok())
             .map_or_else(|| "23.976 (mock)".into(), |f| format!("{f:.3}"));
         let codec = get("video-codec").unwrap_or_else(|| "HEVC Main 10 (mock)".into());
-        let hwdec = get("hwdec-current").unwrap_or_else(|| if real { "no".into() } else { "d3d11va (mock)".into() });
+        let hwdec = get("hwdec-current").unwrap_or_else(|| {
+            if real {
+                "no".into()
+            } else {
+                "d3d11va (mock)".into()
+            }
+        });
         let dropped = get("frame-drop-count").unwrap_or_else(|| "0 (mock)".into());
         let bitrate = get("video-bitrate")
             .and_then(|b| b.parse::<f64>().ok())
-            .map_or_else(|| "18.4 Mb/s (mock)".into(), |b| format!("{:.1} Mb/s", b / 1e6));
+            .map_or_else(
+                || "18.4 Mb/s (mock)".into(),
+                |b| format!("{:.1} Mb/s", b / 1e6),
+            );
         let audio = &session::AUDIO_TRACKS[s.audio];
         [
             ("Resolution", res),
@@ -294,20 +319,32 @@ impl App {
             ("Speed", session::speed_label(session::SPEEDS[s.speed])),
         ]
         .into_iter()
-        .map(|(l, v)| StatLine { label: l.into(), value: v.into() })
+        .map(|(l, v)| StatLine {
+            label: l.into(),
+            value: v.into(),
+        })
         .collect()
     }
 
     fn render_player(&self, ui: &AppWindow) {
-        let Some(s) = self.session.as_ref() else { return };
+        let Some(s) = self.session.as_ref() else {
+            return;
+        };
         let art = &self.home.art;
-        let thumb = art.thumb.get(&self.playing_item).cloned().unwrap_or_default();
+        let thumb = art
+            .thumb
+            .get(&self.playing_item)
+            .cloned()
+            .unwrap_or_default();
         let episode_line = match s.current_episode() {
             Some(e) => format!("S{} · E{} · {}", e.season, e.number, e.title),
             None => s.movie_line.clone(),
         };
         let (next_title, next_line) = match s.next_episode() {
-            Some(e) => (e.title.clone(), format!("S{} · E{} · {}", e.season, e.number, s.title)),
+            Some(e) => (
+                e.title.clone(),
+                format!("S{} · E{} · {}", e.season, e.number, s.title),
+            ),
             None => (String::new(), String::new()),
         };
         let panel_title = match s.panel {
@@ -319,11 +356,19 @@ impl App {
         let panel_items: Vec<PanelItem> = s
             .panel_items()
             .into_iter()
-            .map(|(label, detail, selected)| PanelItem { label: label.into(), detail: detail.into(), selected })
+            .map(|(label, detail, selected)| PanelItem {
+                label: label.into(),
+                detail: detail.into(),
+                selected,
+            })
             .collect();
         let chapters: Vec<f32> = s.chapters().into_iter().map(|c| c as f32).collect();
         // Next-episode art: a neighbouring seed so it differs from the current one.
-        let next_art = art.thumb.get(&(self.playing_item % 36 + 1)).cloned().unwrap_or_default();
+        let next_art = art
+            .thumb
+            .get(&(self.playing_item % 36 + 1))
+            .cloned()
+            .unwrap_or_default();
         let sub = &session::SUBTITLE_TRACKS[s.subtitles];
         let audio = &session::AUDIO_TRACKS[s.audio];
 
@@ -364,9 +409,19 @@ impl App {
         });
 
         if s.panel != Panel::None {
-            set_focus(ui, FocusScopeId::Panel, s.panel_focus.focus().unwrap_or_default(), true);
+            set_focus(
+                ui,
+                FocusScopeId::Panel,
+                s.panel_focus.focus().unwrap_or_default(),
+                true,
+            );
         } else {
-            set_focus(ui, FocusScopeId::Player, s.focus.focus().unwrap_or_default(), s.focus_active && s.overlay);
+            set_focus(
+                ui,
+                FocusScopeId::Player,
+                s.focus.focus().unwrap_or_default(),
+                s.focus_active && s.overlay,
+            );
         }
     }
 }
@@ -394,8 +449,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `--mock` (or MP_MOCK_CATALOG=1) shows the built-in mock catalog with
     // generated art instead of add-on catalogs: a development fallback.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mock = args.iter().any(|a| a == "--mock") || std::env::var("MP_MOCK_CATALOG").is_ok_and(|v| v == "1");
-    let video_url = args.iter().find(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| DEFAULT_VIDEO.to_owned());
+    let mock = args.iter().any(|a| a == "--mock")
+        || std::env::var("MP_MOCK_CATALOG").is_ok_and(|v| v == "1");
+    let video_url = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_VIDEO.to_owned());
 
     // Dev aid for screenshots and testing: MP_WINDOW_SIZE=1920x1080.
     if let Some((w, h)) = std::env::var("MP_WINDOW_SIZE").ok().and_then(|v| {
@@ -417,7 +477,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!(data_dir = %sources::data_dir().display(), "loading add-ons");
         let (tx, rx) = sources::spawn(|| {});
         let _ = tx.send(Request::LoadHome);
-        (Home::placeholder(Mode::Loading, tx.clone()), Some(tx), Some(rx), None)
+        (
+            Home::placeholder(Mode::Loading, tx.clone()),
+            Some(tx),
+            Some(rx),
+            None,
+        )
     };
     home.install(&ui);
     // Dev aid for automated UI tests: pre-fill the add-on URL field.
@@ -442,67 +507,71 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let weak = ui.as_weak();
         let player = player.clone();
         let renderer = renderer.clone();
-        ui.window().set_rendering_notifier(move |state, api| match state {
-            slint::RenderingState::RenderingSetup => {
-                let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
-                    tracing::error!("renderer is not OpenGL; video disabled");
-                    return;
-                };
-                let weak = weak.clone();
-                let on_update = move || {
+        ui.window()
+            .set_rendering_notifier(move |state, api| match state {
+                slint::RenderingState::RenderingSetup => {
+                    let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
+                        tracing::error!("renderer is not OpenGL; video disabled");
+                        return;
+                    };
                     let weak = weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = weak.upgrade()
-                            && ui.get_player_open()
-                        {
-                            ui.window().request_redraw();
+                    let on_update = move || {
+                        let weak = weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak.upgrade()
+                                && ui.get_player_open()
+                            {
+                                ui.window().request_redraw();
+                            }
+                        });
+                    };
+                    match player.create_gl_renderer(get_proc_address, on_update) {
+                        Ok(r) => {
+                            *renderer.borrow_mut() = Some(r);
+                            renderer_ready.set(true);
+                            if let Some(url) = pending_url.borrow_mut().take()
+                                && let Err(e) = player.load(&url)
+                            {
+                                tracing::error!("load {url}: {e}");
+                            }
                         }
-                    });
-                };
-                match player.create_gl_renderer(get_proc_address, on_update) {
-                    Ok(r) => {
-                        *renderer.borrow_mut() = Some(r);
-                        renderer_ready.set(true);
-                        if let Some(url) = pending_url.borrow_mut().take()
-                            && let Err(e) = player.load(&url)
-                        {
-                            tracing::error!("load {url}: {e}");
-                        }
-                    }
-                    Err(e) => tracing::error!("mpv render context: {e}"),
-                }
-            }
-            slint::RenderingState::BeforeRendering => {
-                perf::frame_begin();
-                // Only draw video while the player is open; the home screen
-                // is opaque and would cover it anyway.
-                if let (Some(r), Some(ui)) = (renderer.borrow().as_ref(), weak.upgrade())
-                    && ui.get_player_open()
-                {
-                    let size = ui.window().size();
-                    if let Err(e) = r.render(size.width, size.height) {
-                        tracing::warn!("render: {e}");
+                        Err(e) => tracing::error!("mpv render context: {e}"),
                     }
                 }
-            }
-            slint::RenderingState::AfterRendering => {
-                perf::frame_end();
-                if let Some(r) = renderer.borrow().as_ref() {
-                    r.report_swap();
+                slint::RenderingState::BeforeRendering => {
+                    perf::frame_begin();
+                    // Only draw video while the player is open; the home screen
+                    // is opaque and would cover it anyway.
+                    if let (Some(r), Some(ui)) = (renderer.borrow().as_ref(), weak.upgrade())
+                        && ui.get_player_open()
+                    {
+                        let size = ui.window().size();
+                        if let Err(e) = r.render(size.width, size.height) {
+                            tracing::warn!("render: {e}");
+                        }
+                    }
                 }
-            }
-            slint::RenderingState::RenderingTeardown => {
-                renderer.borrow_mut().take();
-                renderer_ready.set(false);
-            }
-            _ => {}
-        })?;
+                slint::RenderingState::AfterRendering => {
+                    perf::frame_end();
+                    if let Some(r) = renderer.borrow().as_ref() {
+                        r.report_swap();
+                    }
+                }
+                slint::RenderingState::RenderingTeardown => {
+                    renderer.borrow_mut().take();
+                    renderer_ready.set(false);
+                }
+                _ => {}
+            })?;
     }
 
     // Input: keyboard (and, later, gamepad) commands, hover and click.
     {
         let a = app.clone();
-        ui.on_key(move |k| a.try_borrow_mut().is_ok_and(|mut a| a.command(Command::from(k))));
+        ui.on_key(move |k| {
+            a.try_borrow_mut()
+                .is_ok_and(|mut a| a.command(Command::from(k)))
+        });
     }
     {
         let focus = ui.global::<FocusState>();
@@ -522,7 +591,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let hb = ui.global::<HomeBridge>();
         let a = app.clone();
-        hb.on_field_key(move |k| a.try_borrow_mut().is_ok_and(|mut a| a.command(Command::from(k))));
+        hb.on_field_key(move |k| {
+            a.try_borrow_mut()
+                .is_ok_and(|mut a| a.command(Command::from(k)))
+        });
         let a = app.clone();
         hb.on_install(move || {
             if let Ok(mut a) = a.try_borrow_mut()
@@ -594,32 +666,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tick_timer = slint::Timer::default();
     {
         let a = app.clone();
-        tick_timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
-            if let Ok(mut a) = a.try_borrow_mut() {
-                a.tick();
-            }
-        });
+        tick_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(100),
+            move || {
+                if let Ok(mut a) = a.try_borrow_mut() {
+                    a.tick();
+                }
+            },
+        );
     }
 
     // Artwork and catalogs arrive from worker threads.
     let worker_timer = slint::Timer::default();
     {
         let a = app.clone();
-        worker_timer.start(slint::TimerMode::Repeated, Duration::from_millis(40), move || {
-            let Ok(mut a) = a.try_borrow_mut() else { return };
-            let Some(ui) = a.ui() else { return };
-            if let Some(rx) = &backdrops {
-                while let Ok((id, buf)) = rx.try_recv() {
-                    a.home.add_backdrop(&ui, id, buf);
+        worker_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(40),
+            move || {
+                let Ok(mut a) = a.try_borrow_mut() else {
+                    return;
+                };
+                let Some(ui) = a.ui() else { return };
+                if let Some(rx) = &backdrops {
+                    while let Ok((id, buf)) = rx.try_recv() {
+                        a.home.add_backdrop(&ui, id, buf);
+                    }
                 }
-            }
-            if let Some(rx) = &events {
-                // Bounded per tick so a burst of posters never stalls a frame.
-                for ev in rx.try_iter().take(24) {
-                    a.source_event(&ui, ev);
+                if let Some(rx) = &events {
+                    // Bounded per tick so a burst of posters never stalls a frame.
+                    for ev in rx.try_iter().take(24) {
+                        a.source_event(&ui, ev);
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     let _perf_timer = perf::init();
