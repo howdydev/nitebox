@@ -31,6 +31,12 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 dirs = "6"
 ndk-context = "0.1"
 
+# libmpv2-sys ships bindings generated for 64-bit targets only; regenerate
+# them for 32-bit ARM (armeabi-v7a). Needs libclang (cargo-ndk passes the
+# NDK sysroot to bindgen).
+[target.'cfg(target_pointer_width = "32")'.dependencies]
+libmpv2-sys = { version = "4.0.1", features = ["use-bindgen"] }
+
 [build-dependencies]
 slint-build = "1.19"
 
