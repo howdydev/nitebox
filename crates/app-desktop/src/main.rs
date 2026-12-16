@@ -8,6 +8,7 @@
 mod accounts;
 mod art;
 mod catalog;
+mod devices;
 mod focus;
 mod home;
 mod input;
@@ -80,6 +81,10 @@ struct App {
     /// Pause state last reported to the playback worker.
     last_paused: Option<bool>,
     accounts: std::sync::mpsc::Sender<accounts::Request>,
+    devices: std::sync::mpsc::Sender<devices::Request>,
+    devices_state: devices::State,
+    /// The QR code shown in the pairing dialog (its text and image).
+    qr: Option<(String, slint::Image)>,
 }
 
 impl App {
@@ -264,6 +269,8 @@ impl App {
         page.trakt_available = svc.config.trakt().is_some();
         page.persistent = svc.accounts_persistent;
         page.torrent_compiled_in = mp_core::torrent::TorrentEngine::is_compiled_in();
+        page.devices = self.devices_state.clone();
+        let _ = self.devices.send(devices::Request::Refresh);
         self.settings = Some(page);
         ui.set_settings_open(true);
         self.render_settings(ui);
@@ -303,7 +310,55 @@ impl App {
                     };
                     let _ = self.accounts.send(r);
                 }
+                Action::Device(r) => {
+                    let _ = self.devices.send(r);
+                }
             }
+        }
+        self.render_settings(ui);
+    }
+
+    fn device_event(&mut self, ui: &AppWindow, ev: devices::Event) {
+        use devices::Event as E;
+        let reload = matches!(ev, E::Paired { .. } | E::Synced { .. });
+        if reload {
+            // Settings and add-ons may have changed on disk.
+            self.services.reload_settings();
+            apply_player_settings(&self.player, &self.services.settings());
+            let _ = self.play.send(playback::Request::Reconfigure);
+            if self.session.is_none()
+                && let Some(tx) = &self.requests
+            {
+                let _ = tx.send(Request::LoadHome);
+            }
+        }
+        if let E::State(st) = &ev {
+            self.devices_state = st.clone();
+        }
+        let Some(p) = self.settings.as_mut() else {
+            return;
+        };
+        if reload {
+            p.settings = self.services.settings();
+        }
+        match ev {
+            E::State(st) => p.set_devices(st),
+            E::Invite { code, link } => p.show_invite(code, link),
+            E::InviteClosed(reason) => {
+                p.device_done("Pairing code closed".into(), capitalise_first(&reason))
+            }
+            E::Paired { name, summary } => p.device_done(format!("Paired with {name}"), summary),
+            E::Synced {
+                name,
+                summary,
+                incoming,
+            } => {
+                let waiting = p.dialog.as_ref().is_some_and(|d| d.busy);
+                if !incoming || waiting {
+                    p.device_done(format!("Synced with {name}"), summary);
+                }
+            }
+            E::Failed(message) => p.device_failed(message),
         }
         self.render_settings(ui);
     }
@@ -329,14 +384,58 @@ impl App {
         }
     }
 
-    fn render_settings(&self, ui: &AppWindow) {
+    /// The pairing QR code as an image (one pixel per module, drawn
+    /// pixelated), cached by its text.
+    fn qr_image(&self, text: &str) -> slint::Image {
+        if text.is_empty() {
+            return slint::Image::default();
+        }
+        if let Some((t, img)) = &self.qr
+            && t == text
+        {
+            return img.clone();
+        }
+        let m = mp_pairing::QrMatrix::encode(text);
+        let quiet = 2;
+        let n = m.width + quiet * 2;
+        let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(n as u32, n as u32);
+        for (i, px) in buf.make_mut_slice().iter_mut().enumerate() {
+            let (x, y) = (i % n, i / n);
+            let dark = x >= quiet
+                && y >= quiet
+                && x - quiet < m.width
+                && y - quiet < m.width
+                && m.is_dark(x - quiet, y - quiet);
+            let v = if dark { 0 } else { 255 };
+            *px = slint::Rgb8Pixel { r: v, g: v, b: v };
+        }
+        slint::Image::from_rgb8(buf)
+    }
+
+    fn render_settings(&mut self, ui: &AppWindow) {
+        if let Some(t) = self
+            .settings
+            .as_ref()
+            .and_then(|p| p.dialog.as_ref())
+            .map(|d| d.qr_text.clone())
+            .filter(|t| !t.is_empty())
+            && self.qr.as_ref().is_none_or(|(old, _)| *old != t)
+        {
+            let img = self.qr_image(&t);
+            self.qr = Some((t, img));
+        }
         let Some(p) = self.settings.as_ref() else {
             return;
         };
+        let mut sections = 0;
         let rows: Vec<SettingRow> = p
             .views()
             .into_iter()
             .map(|r| SettingRow {
+                sections: {
+                    sections += i32::from(!r.section.is_empty());
+                    sections
+                },
                 section: r.section.into(),
                 label: r.label.into(),
                 value: r.value.into(),
@@ -357,6 +456,13 @@ impl App {
             key_entry: d.key_entry,
             busy: d.busy,
             error: d.error,
+            plain_entry: d.plain_entry,
+            has_qr: !d.qr_text.is_empty(),
+            qr: self.qr_image(&d.qr_text),
+            buttons: ModelRc::new(VecModel::from(
+                d.buttons.iter().map(SharedString::from).collect::<Vec<_>>(),
+            )),
+            button: d.button as i32,
         });
         ui.set_settings_persistent(p.persistent);
         set_focus(
@@ -949,6 +1055,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     apply_player_settings(&player, &services.settings());
     let (play_tx, play_rx) = playback::spawn(services.clone());
     let (accounts_tx, accounts_rx) = accounts::spawn(services.clone());
+    let (devices_tx, devices_rx) = devices::spawn(services.clone());
     let renderer: Rc<RefCell<Option<GlRenderer>>> = Rc::default();
     let pending_url: Rc<RefCell<Option<String>>> = Rc::default();
     let renderer_ready: Rc<Cell<bool>> = Rc::default();
@@ -1020,6 +1127,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         subs_searched: false,
         last_paused: None,
         accounts: accounts_tx,
+        devices: devices_tx,
+        devices_state: devices::State::default(),
+        qr: None,
     }));
 
     {
@@ -1132,6 +1242,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 && let Some(p) = a.settings.as_mut()
             {
                 let actions = p.submit_key(&key);
+                a.settings_actions(&ui, actions);
+            }
+        });
+        let a = app.clone();
+        sb.on_dialog_button(move |i| {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(p) = a.settings.as_mut()
+            {
+                let actions = p.press(i.max(0) as usize);
                 a.settings_actions(&ui, actions);
             }
         });
@@ -1256,6 +1376,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 for ev in accounts_rx.try_iter() {
                     a.account_event(&ui, ev);
                 }
+                for ev in devices_rx.try_iter() {
+                    a.device_event(&ui, ev);
+                }
             },
         );
     }
@@ -1263,6 +1386,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _perf_timer = perf::init();
     ui.run()?;
     Ok(())
+}
+
+fn capitalise_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
 }
 
 /// A track for the audio / subtitle panels: language as the label, the

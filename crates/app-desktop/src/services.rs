@@ -4,7 +4,7 @@
 
 use mp_core::debrid::{DebridProvider, ProviderKind, alldebrid, premiumize, realdebrid, torbox};
 use mp_core::library::Library;
-use mp_core::settings::secrets::{Account, DebridService, default_store};
+use mp_core::settings::secrets::{Account, DebridService, SecretStore, default_store};
 use mp_core::settings::{Accounts, AppConfig, Paths, Settings, SettingsStore};
 use std::sync::{Arc, Mutex};
 
@@ -13,6 +13,8 @@ pub struct Services {
     pub paths: Paths,
     pub settings: Arc<Mutex<SettingsStore>>,
     pub accounts: Accounts,
+    /// The credential store behind `accounts` (also holds the pairing key).
+    pub store: Arc<dyn SecretStore>,
     /// Whether sign-ins are kept in the OS credential store (false: memory).
     pub accounts_persistent: bool,
     pub config: AppConfig,
@@ -50,7 +52,8 @@ impl Services {
         Self {
             paths,
             settings: Arc::new(Mutex::new(settings)),
-            accounts: Accounts::new(store),
+            accounts: Accounts::new(store.clone()),
+            store,
             accounts_persistent,
             config,
             library,
@@ -62,6 +65,18 @@ impl Services {
             .lock()
             .map(|s| s.get().clone())
             .unwrap_or_default()
+    }
+
+    /// Read the settings file again (another device synced it).
+    pub fn reload_settings(&self) {
+        match SettingsStore::open(self.paths.settings_file()) {
+            Ok(fresh) => {
+                if let Ok(mut s) = self.settings.lock() {
+                    *s = fresh;
+                }
+            }
+            Err(e) => tracing::warn!("reload settings: {e}"),
+        }
     }
 
     pub fn update_settings(&self, f: impl FnOnce(&mut Settings)) {

@@ -112,8 +112,8 @@ export component SettingsScreen inherits Rectangle {
     property <length> row-h: 88px * Theme.s;
     property <length> section-h: Type.title * 2.4;
     pure function row-top(i: int) -> length {
-        // Sections start at rows 0, 5 and 10 (see settings_page.rs).
-        return i * (root.row-h + Space.xs) + (i >= 10 ? 3 : i >= 5 ? 2 : 1) * root.section-h;
+        // Section headers at or above row i.
+        return i * (root.row-h + Space.xs) + (i < root.rows.length ? root.rows[i].sections : root.rows[root.rows.length - 1].sections) * root.section-h;
     }
 
     // Header.
@@ -241,6 +241,21 @@ export component SettingsScreen inherits Rectangle {
                     letter-spacing: 8px * Theme.s;
                     color: Palette.accent;
                 }
+                if root.dialog.has-qr: HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 260px * Theme.s;
+                        height: self.width;
+                        border-radius: Radius.md;
+                        background: #ffffff;
+                        Image {
+                            width: parent.width - 24px * Theme.s;
+                            height: self.width;
+                            source: root.dialog.qr;
+                            image-rendering: pixelated;
+                        }
+                    }
+                }
                 if root.dialog.key-entry: Rectangle {
                     height: Sizes.control;
                     border-radius: self.height / 2;
@@ -260,7 +275,7 @@ export component SettingsScreen inherits Rectangle {
                             text <=> root.key-text;
                             single-line: true;
                             enabled: !root.dialog.busy;
-                            input-type: InputType.password;
+                            input-type: root.dialog.plain-entry ? InputType.text : InputType.password;
                             font-size: Type.label;
                             color: Palette.text;
                             accepted => { SettingsBridge.submit-key(self.text); }
@@ -277,12 +292,18 @@ export component SettingsScreen inherits Rectangle {
                         color: Palette.text-mute;
                         vertical-alignment: center;
                     }
+                    for label[i] in root.dialog.buttons: Button {
+                        text: label;
+                        kind: i == 0 ? "primary" : "secondary";
+                        focused: i == root.dialog.button;
+                        clicked => { SettingsBridge.dialog-button(i); }
+                    }
                     if root.dialog.key-entry && !root.dialog.busy: Button {
-                        text: "Save";
+                        text: root.dialog.plain-entry ? "Pair" : "Save";
                         kind: "primary";
                         clicked => { SettingsBridge.submit-key(root.key-text); }
                     }
-                    Button {
+                    if root.dialog.buttons.length == 0: Button {
                         text: root.dialog.busy || root.dialog.key-entry ? "Cancel" : "Close";
                         kind: root.dialog.busy || root.dialog.key-entry ? "secondary" : "primary";
                         focused: !root.dialog.key-entry;

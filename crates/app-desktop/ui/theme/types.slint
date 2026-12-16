@@ -157,6 +157,7 @@ export struct SettingRow {
     detail: string,
     kind: int,              // 0 choice (left / right), 1 switch, 2 button
     on: bool,
+    sections: int,          // section headers at or above this row
 }
 
 // The sign-in dialog of the settings screen.
@@ -169,6 +170,11 @@ export struct SettingsDialog {
     key-entry: bool,        // show the API key field
     busy: bool,
     error: bool,
+    plain-entry: bool,      // the field shows what is typed (pairing code)
+    has-qr: bool,
+    qr: image,              // QR code for pairing
+    buttons: [string],      // custom buttons (device dialogs)
+    button: int,            // the focused custom button
 }
 
 export global SettingsBridge {
@@ -176,6 +182,8 @@ export global SettingsBridge {
     callback submit-key(string);
     // Close / cancel the dialog.
     callback close-dialog();
+    // A custom dialog button was pressed.
+    callback dialog-button(int);
     // Leave the settings screen.
     callback close-screen();
 }
