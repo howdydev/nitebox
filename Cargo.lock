@@ -3747,6 +3747,7 @@ dependencies = [
  "mp-net",
  "mp-player",
  "mp-streams",
+ "mp-subtitles",
  "mp-sync",
  "mp-torrent",
  "reqwest 0.13.5",
@@ -3797,6 +3798,20 @@ dependencies = [
 [[package]]
 name = "mp-streams"
 version = "0.1.0"
+
+[[package]]
+name = "mp-subtitles"
+version = "0.1.0"
+dependencies = [
+ "mp-addons",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wiremock",
+]
 
 [[package]]
 name = "mp-sync"
