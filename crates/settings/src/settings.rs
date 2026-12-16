@@ -1,0 +1,497 @@
+//! Typed user settings in a versioned JSON file.
+//!
+//! The file carries a `version`. On load, older files are brought up to
+//! [`CURRENT_VERSION`] by the steps in [`MIGRATIONS`], working on raw JSON
+//! so a step can rename or reshape fields the current types no longer
+//! have. Missing fields take their defaults, so adding a field needs no
+//! migration; renaming, moving or changing the meaning of one does.
+//!
+//! A file written by a newer version of the app is never overwritten in
+//! place: it is copied aside first. An unreadable file is moved aside and
+//! defaults are used.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The version this build writes.
+pub const CURRENT_VERSION: u32 = 2;
+
+/// A migration step: rewrites a version-`n` document into version `n + 1`.
+pub type Migration = fn(&mut Value);
+
+/// `MIGRATIONS[n - 1]` turns version `n` into `n + 1`.
+pub const MIGRATIONS: &[Migration] = &[v1_to_v2];
+const _: () = assert!(MIGRATIONS.len() as u32 + 1 == CURRENT_VERSION);
+
+/// Version 1 kept the torrent cache limit in whole gigabytes
+/// (`torrent.max_cache_gb`) and had a single `skip_intro` flag.
+fn v1_to_v2(doc: &mut Value) {
+    if let Some(t) = doc.get_mut("torrent").and_then(Value::as_object_mut)
+        && let Some(gb) = t.remove("max_cache_gb")
+    {
+        let bytes = gb
+            .as_f64()
+            .map(|g| (g * GIB as f64) as u64)
+            .unwrap_or(DEFAULT_CACHE_BYTES);
+        t.insert("max_cache_bytes".into(), bytes.into());
+    }
+    if let Some(p) = doc.get_mut("playback").and_then(Value::as_object_mut)
+        && let Some(flag) = p.remove("skip_intro")
+    {
+        let mode = if flag.as_bool() == Some(true) {
+            "auto"
+        } else {
+            "ask"
+        };
+        p.insert("skip_intro".into(), Value::String(mode.into()));
+        p.entry("skip_recap").or_insert(Value::String(mode.into()));
+    }
+}
+
+const GIB: u64 = 1 << 30;
+const DEFAULT_CACHE_BYTES: u64 = 10 * GIB;
+/// Smallest torrent cache allowed: enough for one high-bitrate film.
+pub const MIN_CACHE_BYTES: u64 = 2 * GIB;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub version: u32,
+    pub playback: Playback,
+    pub torrent: Torrent,
+    pub subtitles: Subtitles,
+    pub languages: Languages,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: CURRENT_VERSION,
+            playback: Playback::default(),
+            torrent: Torrent::default(),
+            subtitles: Subtitles::default(),
+            languages: Languages::default(),
+        }
+    }
+}
+
+/// What to do when a skippable segment starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SkipMode {
+    /// Show a "Skip" button.
+    #[default]
+    Ask,
+    /// Skip without asking.
+    Auto,
+    /// Neither.
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Playback {
+    pub skip_intro: SkipMode,
+    pub skip_recap: SkipMode,
+    /// Offer the next episode when the credits start.
+    pub next_episode_prompt: bool,
+    /// Play the next episode by itself when the countdown ends.
+    pub autoplay_next: bool,
+    pub autoplay_countdown_secs: u32,
+    /// Look up skip times on AniSkip for anime.
+    pub use_aniskip: bool,
+    /// Detect intros by comparing episodes' audio (uses CPU once per
+    /// episode, results cached).
+    pub detect_intros_locally: bool,
+    /// Seek step for the left/right keys, seconds.
+    pub seek_step_secs: u32,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            skip_intro: SkipMode::Ask,
+            skip_recap: SkipMode::Ask,
+            next_episode_prompt: true,
+            autoplay_next: true,
+            autoplay_countdown_secs: 10,
+            use_aniskip: true,
+            detect_intros_locally: true,
+            seek_step_secs: 10,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Torrent {
+    /// The built-in torrent engine's off switch.
+    pub enabled: bool,
+    pub max_cache_bytes: u64,
+    /// `None` uses the default cache folder.
+    pub cache_dir: Option<PathBuf>,
+    /// Delete a torrent's pieces once it is no longer being played,
+    /// instead of keeping them until the cache is full.
+    pub clear_on_exit: bool,
+}
+
+impl Default for Torrent {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_cache_bytes: DEFAULT_CACHE_BYTES,
+            cache_dir: None,
+            clear_on_exit: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Subtitles {
+    /// Turn subtitles on automatically when one in a preferred language exists.
+    pub auto_enable: bool,
+    /// Also search OpenSubtitles when the stream has none in a preferred language.
+    pub search_online: bool,
+    pub style: SubtitleStyle,
+}
+
+impl Default for Subtitles {
+    fn default() -> Self {
+        Self {
+            auto_enable: false,
+            search_online: true,
+            style: SubtitleStyle::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleBorder {
+    #[default]
+    Outline,
+    /// An opaque box behind the text.
+    Box,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtitleStyle {
+    /// mpv `sub-font-size` (at 720p scale).
+    pub font_size: u32,
+    pub font: Option<String>,
+    /// `#RRGGBB` or `#RRGGBBAA`.
+    pub color: String,
+    pub border: SubtitleBorder,
+    pub border_color: String,
+    pub border_size: f32,
+    /// Lift from the bottom edge, mpv `sub-margin-y`.
+    pub margin_y: u32,
+    /// Restyle ASS subtitles too (mpv `sub-ass-override=force`).
+    pub override_ass: bool,
+}
+
+impl Default for SubtitleStyle {
+    fn default() -> Self {
+        Self {
+            font_size: 46,
+            font: None,
+            color: "#FFFFFF".into(),
+            border: SubtitleBorder::Outline,
+            border_color: "#000000".into(),
+            border_size: 2.5,
+            margin_y: 34,
+            override_ass: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Languages {
+    /// Interface language, BCP 47 (`en`, `pt-BR`); `None` follows the OS.
+    pub ui: Option<String>,
+    /// Audio track preference, ISO 639 codes, most wanted first.
+    pub audio: Vec<String>,
+    /// Subtitle preference, most wanted first.
+    pub subtitles: Vec<String>,
+}
+
+impl Default for Languages {
+    fn default() -> Self {
+        Self {
+            ui: None,
+            audio: Vec::new(),
+            subtitles: vec!["en".into()],
+        }
+    }
+}
+
+impl Settings {
+    /// Pull out-of-range values back into range.
+    pub fn sanitize(&mut self) {
+        self.version = CURRENT_VERSION;
+        let p = &mut self.playback;
+        p.autoplay_countdown_secs = p.autoplay_countdown_secs.clamp(3, 60);
+        p.seek_step_secs = p.seek_step_secs.clamp(1, 120);
+        self.torrent.max_cache_bytes = self.torrent.max_cache_bytes.max(MIN_CACHE_BYTES);
+        let s = &mut self.subtitles.style;
+        s.font_size = s.font_size.clamp(16, 120);
+        s.border_size = if s.border_size.is_finite() {
+            s.border_size.clamp(0.0, 10.0)
+        } else {
+            2.5
+        };
+        s.margin_y = s.margin_y.min(300);
+        if !is_hex_color(&s.color) {
+            s.color = "#FFFFFF".into();
+        }
+        if !is_hex_color(&s.border_color) {
+            s.border_color = "#000000".into();
+        }
+        for list in [&mut self.languages.audio, &mut self.languages.subtitles] {
+            for l in list.iter_mut() {
+                *l = l.trim().to_ascii_lowercase();
+            }
+            list.retain(|l| !l.is_empty());
+            let mut seen = std::collections::HashSet::new();
+            list.retain(|l| seen.insert(l.clone()));
+        }
+    }
+}
+
+fn is_hex_color(s: &str) -> bool {
+    s.strip_prefix('#')
+        .is_some_and(|h| matches!(h.len(), 6 | 8) && h.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error("settings file: {0}")]
+    Io(#[from] io::Error),
+    #[error("settings could not be encoded: {0}")]
+    Encode(#[from] serde_json::Error),
+}
+
+/// Bring a document up to `migrations.len() + 1`. Returns the version it
+/// had. Documents without a `version` are version 1.
+pub fn migrate(doc: &mut Value, migrations: &[Migration]) -> u32 {
+    let from = doc
+        .get("version")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32)
+        .unwrap_or(1)
+        .max(1);
+    let target = migrations.len() as u32 + 1;
+    for v in from..target {
+        migrations[(v - 1) as usize](doc);
+        if let Some(o) = doc.as_object_mut() {
+            o.insert("version".into(), (v + 1).into());
+        }
+    }
+    from
+}
+
+/// How the last load went, for logging or telling the user.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoadOutcome {
+    /// No file yet: defaults.
+    Fresh,
+    Loaded,
+    /// Migrated from this version.
+    Migrated(u32),
+    /// Written by a newer app (this version); a copy was kept at the path.
+    Newer(u32, PathBuf),
+    /// Unreadable; moved to the path, defaults used.
+    Corrupt(PathBuf),
+}
+
+/// Settings loaded from, and saved to, one file.
+#[derive(Debug)]
+pub struct SettingsStore {
+    path: PathBuf,
+    settings: Settings,
+    outcome: LoadOutcome,
+}
+
+impl SettingsStore {
+    /// Load `path`, migrating, repairing or defaulting as needed. Only
+    /// fails when the file exists but cannot be read or moved aside.
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self, SettingsError> {
+        let path = path.into();
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    path,
+                    settings: Settings::default(),
+                    outcome: LoadOutcome::Fresh,
+                });
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let parsed = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .filter(Value::is_object);
+        let Some(mut doc) = parsed else {
+            let aside = side_path(&path, "corrupt");
+            std::fs::rename(&path, &aside)?;
+            tracing::warn!(path = %aside.display(), "settings unreadable; moved aside, using defaults");
+            return Ok(Self {
+                path,
+                settings: Settings::default(),
+                outcome: LoadOutcome::Corrupt(aside),
+            });
+        };
+
+        let found = doc.get("version").and_then(Value::as_u64).unwrap_or(1) as u32;
+        let outcome = if found > CURRENT_VERSION {
+            let aside = side_path(&path, &format!("v{found}"));
+            std::fs::copy(&path, &aside)?;
+            tracing::warn!(found, "settings from a newer app version; kept a copy");
+            LoadOutcome::Newer(found, aside)
+        } else {
+            match migrate(&mut doc, MIGRATIONS) {
+                v if v < CURRENT_VERSION => LoadOutcome::Migrated(v),
+                _ => LoadOutcome::Loaded,
+            }
+        };
+        // Field by field, so one bad value doesn't lose the rest.
+        let mut settings = from_value_lenient(doc);
+        settings.sanitize();
+        let store = Self {
+            path,
+            settings,
+            outcome,
+        };
+        if matches!(store.outcome, LoadOutcome::Migrated(_)) {
+            store.save()?;
+        }
+        Ok(store)
+    }
+
+    pub fn get(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn outcome(&self) -> &LoadOutcome {
+        &self.outcome
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Change settings and save them.
+    pub fn update(&mut self, f: impl FnOnce(&mut Settings)) -> Result<(), SettingsError> {
+        let mut next = self.settings.clone();
+        f(&mut next);
+        next.sanitize();
+        if next != self.settings {
+            self.settings = next;
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Back to defaults, saved.
+    pub fn reset(&mut self) -> Result<(), SettingsError> {
+        self.settings = Settings::default();
+        self.save()
+    }
+
+    fn save(&self) -> Result<(), SettingsError> {
+        let json = serde_json::to_vec_pretty(&self.settings)?;
+        write_atomic(&self.path, &json)?;
+        Ok(())
+    }
+}
+
+/// Deserialize section by section, so a malformed section falls back to
+/// its defaults without taking the others with it.
+fn from_value_lenient(doc: Value) -> Settings {
+    if let Ok(s) = serde_json::from_value::<Settings>(doc.clone()) {
+        return s;
+    }
+    fn section<T: serde::de::DeserializeOwned + Default>(doc: &Value, key: &str) -> T {
+        doc.get(key)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default()
+    }
+    tracing::warn!("some settings were invalid and were reset");
+    Settings {
+        version: CURRENT_VERSION,
+        playback: section(&doc, "playback"),
+        torrent: section(&doc, "torrent"),
+        subtitles: section(&doc, "subtitles"),
+        languages: section(&doc, "languages"),
+    }
+}
+
+fn side_path(path: &Path, tag: &str) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "settings.json".into());
+    path.with_file_name(format!("{name}.{tag}.bak"))
+}
+
+/// Write to a temporary file next to `path`, then rename over it.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn hex_colors() {
+        assert!(is_hex_color("#a0B1c2"));
+        assert!(is_hex_color("#a0B1c2FF"));
+        assert!(!is_hex_color("a0b1c2"));
+        assert!(!is_hex_color("#xyzxyz"));
+    }
+
+    #[test]
+    fn migrate_runs_each_step_once() {
+        fn add_one(d: &mut Value) {
+            let n = d["n"].as_u64().unwrap_or(0);
+            d["n"] = (n + 1).into();
+        }
+        let steps: &[Migration] = &[add_one, add_one, add_one];
+        let mut doc = json!({ "version": 2, "n": 0 });
+        assert_eq!(migrate(&mut doc, steps), 2);
+        assert_eq!(doc, json!({ "version": 4, "n": 2 }));
+        let mut unversioned = json!({});
+        assert_eq!(migrate(&mut unversioned, steps), 1);
+        assert_eq!(unversioned["n"], 3);
+    }
+
+    #[test]
+    fn sanitize_fixes_bad_values() {
+        let mut s = Settings::default();
+        s.torrent.max_cache_bytes = 1;
+        s.subtitles.style.font_size = 1000;
+        s.subtitles.style.color = "red".into();
+        s.subtitles.style.border_size = f32::NAN;
+        s.languages.subtitles = vec![" EN".into(), "en".into(), "".into(), "pt-br".into()];
+        s.sanitize();
+        assert_eq!(s.torrent.max_cache_bytes, MIN_CACHE_BYTES);
+        assert_eq!(s.subtitles.style.font_size, 120);
+        assert_eq!(s.subtitles.style.color, "#FFFFFF");
+        assert_eq!(s.subtitles.style.border_color, "#000000");
+        assert_eq!(s.subtitles.style.border_size, 2.5);
+        assert_eq!(s.languages.subtitles, ["en", "pt-br"]);
+    }
+}

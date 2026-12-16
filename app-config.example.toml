@@ -1,0 +1,19 @@
+# App-level API credentials. These identify the app, not a user.
+#
+# Copy this file to app-config.toml in the app's config folder
+# (%APPDATA%\MediaPlayer on Windows), or point MP_APP_CONFIG at it.
+# Environment variables override it: MP_TRAKT_CLIENT_ID,
+# MP_TRAKT_CLIENT_SECRET, MP_OPENSUBTITLES_API_KEY.
+#
+# Never commit the real file. A missing value just turns that feature off.
+
+[trakt]
+# Create an app at https://trakt.tv/oauth/applications
+# (redirect URI: urn:ietf:wg:oauth:2.0:oob).
+client_id = "<your Trakt client id>"
+client_secret = "<your Trakt client secret>"
+
+[opensubtitles]
+# Create a consumer at https://www.opensubtitles.com/en/consumers
+api_key = "<your OpenSubtitles API key>"
+# user_agent = "MediaPlayer v0.1.0"

@@ -1,0 +1,362 @@
+//! Account tokens in the OS credential store.
+//!
+//! [`SecretStore`] is the seam: [`KeyringStore`] uses any `keyring-core`
+//! store (Windows Credential Manager via [`KeyringStore::os`] today; the
+//! Android Keystore-backed store, or a Kotlin bridge implementing this
+//! trait, later), and [`MemoryStore`] is for tests and for running with no
+//! credential store at all. [`Accounts`] puts typed accounts on top.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+/// Prefix of every entry, so the app's entries group together in
+/// Credential Manager ("MediaPlayer/trakt").
+pub const SERVICE: &str = "MediaPlayer";
+
+/// Windows limits a credential blob to 2560 bytes; stay under it everywhere
+/// so behaviour doesn't differ by platform.
+pub const MAX_SECRET_BYTES: usize = 2560;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SecretError {
+    /// The store is locked, missing or refused access.
+    #[error("credential store unavailable: {0}")]
+    Unavailable(String),
+    #[error("secret too large ({0} bytes, max {MAX_SECRET_BYTES})")]
+    TooLarge(usize),
+    #[error("stored secret is not valid: {0}")]
+    Corrupt(String),
+    #[error("credential store error: {0}")]
+    Backend(String),
+}
+
+/// A place to keep small secrets by name.
+pub trait SecretStore: Send + Sync {
+    /// `None` when nothing is stored under `key`.
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError>;
+    fn set(&self, key: &str, secret: &str) -> Result<(), SecretError>;
+    /// Removing a missing key is not an error.
+    fn delete(&self, key: &str) -> Result<(), SecretError>;
+}
+
+/// Secrets in memory only, gone when the app exits.
+#[derive(Debug, Default, Clone)]
+pub struct MemoryStore {
+    map: Arc<Mutex<HashMap<String, String>>>,
+}
+
+impl MemoryStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl SecretStore for MemoryStore {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        Ok(self
+            .map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned())
+    }
+    fn set(&self, key: &str, secret: &str) -> Result<(), SecretError> {
+        check_size(secret)?;
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.into(), secret.into());
+        Ok(())
+    }
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+        Ok(())
+    }
+}
+
+fn check_size(secret: &str) -> Result<(), SecretError> {
+    if secret.len() > MAX_SECRET_BYTES {
+        Err(SecretError::TooLarge(secret.len()))
+    } else {
+        Ok(())
+    }
+}
+
+/// Secrets in a `keyring-core` credential store.
+pub struct KeyringStore {
+    store: Arc<keyring_core::CredentialStore>,
+    service: String,
+}
+
+impl std::fmt::Debug for KeyringStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyringStore")
+            .field("service", &self.service)
+            .finish_non_exhaustive()
+    }
+}
+
+impl KeyringStore {
+    pub fn new(store: Arc<keyring_core::CredentialStore>, service: impl Into<String>) -> Self {
+        Self {
+            store,
+            service: service.into(),
+        }
+    }
+
+    /// The operating system's store: Windows Credential Manager.
+    #[cfg(windows)]
+    pub fn os() -> Result<Self, SecretError> {
+        let store = windows_native_keyring_store::Store::new().map_err(map_err)?;
+        Ok(Self::new(store, SERVICE))
+    }
+
+    /// No OS store is wired up on this platform yet.
+    #[cfg(not(windows))]
+    pub fn os() -> Result<Self, SecretError> {
+        Err(SecretError::Unavailable(
+            "no credential store for this platform".into(),
+        ))
+    }
+
+    fn entry(&self, key: &str) -> Result<keyring_core::Entry, SecretError> {
+        keyring_core::Entry::new_in_store(&self.store, &format!("{}/{key}", self.service), key)
+            .map_err(map_err)
+    }
+}
+
+fn map_err(e: keyring_core::Error) -> SecretError {
+    use keyring_core::Error as E;
+    match e {
+        E::NoStorageAccess(p) => SecretError::Unavailable(p.to_string()),
+        E::TooLong(_, max) => SecretError::TooLarge(max as usize + 1),
+        E::BadEncoding(_) => SecretError::Corrupt("not UTF-8".into()),
+        other => SecretError::Backend(other.to_string()),
+    }
+}
+
+impl SecretStore for KeyringStore {
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        match self.entry(key)?.get_password() {
+            Ok(s) => Ok(Some(s)),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(e) => Err(map_err(e)),
+        }
+    }
+    fn set(&self, key: &str, secret: &str) -> Result<(), SecretError> {
+        check_size(secret)?;
+        self.entry(key)?.set_password(secret).map_err(map_err)
+    }
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        match self.entry(key)?.delete_credential() {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(e) => Err(map_err(e)),
+        }
+    }
+}
+
+/// The OS store if it works, else memory (sign-ins then last only until
+/// exit). The flag says which one you got.
+pub fn default_store() -> (Arc<dyn SecretStore>, bool) {
+    match KeyringStore::os() {
+        Ok(s) => (Arc::new(s), true),
+        Err(e) => {
+            tracing::warn!(error = %e, "no OS credential store; sign-ins won't be remembered");
+            (Arc::new(MemoryStore::new()), false)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DebridService {
+    RealDebrid,
+    AllDebrid,
+    Premiumize,
+    TorBox,
+}
+
+impl DebridService {
+    pub const ALL: [Self; 4] = [
+        Self::RealDebrid,
+        Self::AllDebrid,
+        Self::Premiumize,
+        Self::TorBox,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::RealDebrid => "realdebrid",
+            Self::AllDebrid => "alldebrid",
+            Self::Premiumize => "premiumize",
+            Self::TorBox => "torbox",
+        }
+    }
+}
+
+/// An account the app can sign in to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Account {
+    Debrid(DebridService),
+    Trakt,
+    OpenSubtitles,
+}
+
+impl Account {
+    pub fn all() -> impl Iterator<Item = Account> {
+        DebridService::ALL
+            .into_iter()
+            .map(Account::Debrid)
+            .chain([Account::Trakt, Account::OpenSubtitles])
+    }
+
+    /// Name of the entry in the store.
+    pub fn key(self) -> String {
+        match self {
+            Account::Debrid(s) => format!("debrid.{}", s.id()),
+            Account::Trakt => "trakt".into(),
+            Account::OpenSubtitles => "opensubtitles".into(),
+        }
+    }
+}
+
+/// Typed access to account credentials. What is stored is up to the
+/// owning crate: a bare API key, or a JSON token with a refresh token.
+#[derive(Clone)]
+pub struct Accounts {
+    store: Arc<dyn SecretStore>,
+}
+
+impl std::fmt::Debug for Accounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Accounts { .. }")
+    }
+}
+
+impl Accounts {
+    pub fn new(store: Arc<dyn SecretStore>) -> Self {
+        Self { store }
+    }
+
+    pub fn token(&self, account: Account) -> Result<Option<String>, SecretError> {
+        self.store.get(&account.key())
+    }
+
+    pub fn set_token(&self, account: Account, token: &str) -> Result<(), SecretError> {
+        self.store.set(&account.key(), token)
+    }
+
+    /// A stored JSON value, e.g. an OAuth token with expiry.
+    pub fn get_json<T: DeserializeOwned>(
+        &self,
+        account: Account,
+    ) -> Result<Option<T>, SecretError> {
+        match self.token(account)? {
+            None => Ok(None),
+            Some(s) => serde_json::from_str(&s)
+                .map(Some)
+                .map_err(|e| SecretError::Corrupt(e.to_string())),
+        }
+    }
+
+    pub fn set_json<T: Serialize>(&self, account: Account, value: &T) -> Result<(), SecretError> {
+        let s = serde_json::to_string(value).map_err(|e| SecretError::Corrupt(e.to_string()))?;
+        self.set_token(account, &s)
+    }
+
+    pub fn is_signed_in(&self, account: Account) -> Result<bool, SecretError> {
+        Ok(self.token(account)?.is_some())
+    }
+
+    pub fn sign_out(&self, account: Account) -> Result<(), SecretError> {
+        self.store.delete(&account.key())
+    }
+
+    /// Remove every account's credentials (the "sign out everywhere" and
+    /// uninstall path).
+    pub fn sign_out_all(&self) -> Result<(), SecretError> {
+        for a in Account::all() {
+            self.sign_out(a)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Deserialize;
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Token {
+        access: String,
+        expires: u64,
+    }
+
+    fn exercise(store: Arc<dyn SecretStore>) {
+        let acc = Accounts::new(store);
+        let rd = Account::Debrid(DebridService::RealDebrid);
+        assert!(!acc.is_signed_in(rd).unwrap());
+        acc.set_token(rd, "key-1").unwrap();
+        assert_eq!(acc.token(rd).unwrap().as_deref(), Some("key-1"));
+        assert!(
+            acc.token(Account::Debrid(DebridService::TorBox))
+                .unwrap()
+                .is_none()
+        );
+
+        let t = Token {
+            access: "abc".into(),
+            expires: 99,
+        };
+        acc.set_json(Account::Trakt, &t).unwrap();
+        assert_eq!(acc.get_json::<Token>(Account::Trakt).unwrap(), Some(t));
+        acc.set_token(Account::OpenSubtitles, "not json").unwrap();
+        assert!(matches!(
+            acc.get_json::<Token>(Account::OpenSubtitles),
+            Err(SecretError::Corrupt(_))
+        ));
+
+        assert!(matches!(
+            acc.set_token(rd, &"x".repeat(MAX_SECRET_BYTES + 1)),
+            Err(SecretError::TooLarge(_))
+        ));
+        acc.sign_out(rd).unwrap();
+        acc.sign_out(rd).unwrap(); // twice is fine
+        assert!(!acc.is_signed_in(rd).unwrap());
+        acc.sign_out_all().unwrap();
+        assert!(!acc.is_signed_in(Account::Trakt).unwrap());
+    }
+
+    #[test]
+    fn memory_store() {
+        exercise(Arc::new(MemoryStore::new()));
+    }
+
+    #[test]
+    fn keyring_store_with_mock_backend() {
+        let store = keyring_core::mock::Store::new().unwrap();
+        exercise(Arc::new(KeyringStore::new(store, "MediaPlayerTest")));
+    }
+
+    #[test]
+    fn keys_are_distinct() {
+        let keys: std::collections::HashSet<_> = Account::all().map(Account::key).collect();
+        assert_eq!(keys.len(), Account::all().count());
+    }
+
+    /// Writes to the real Windows Credential Manager under a test name and
+    /// removes it again. `cargo test -p mp-settings -- --ignored`
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn windows_credential_manager() {
+        let store = windows_native_keyring_store::Store::new().unwrap();
+        exercise(Arc::new(KeyringStore::new(store, "MediaPlayerTest")));
+    }
+}

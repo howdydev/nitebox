@@ -17,3 +17,4 @@ mp-library.workspace = true
 mp-net.workspace = true
 mp-sync.workspace = true
 mp-torrent.workspace = true
+mp-settings.workspace = true

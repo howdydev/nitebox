@@ -7,6 +7,7 @@ pub use mp_net as net;
 pub use mp_player as player;
 pub use mp_streams as streams;
 pub use mp_sync as sync;
+pub use mp_settings as settings;
 pub use mp_torrent as torrent;
 
 use mp_addons::{AddonClient, AddonError, Manifest};

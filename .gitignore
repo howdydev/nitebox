@@ -2,3 +2,4 @@ target/
 *.dll
 *.lib
 /.env
+app-config.toml
