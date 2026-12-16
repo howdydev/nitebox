@@ -1,0 +1,490 @@
+// Title detail page: backdrop, description and actions, then (series)
+// seasons and episodes, then the streams list. One focus scope (detail);
+// lanes are documented in src/detail.rs.
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing, Elevation } from "../theme/tokens.slint";
+import { DetailView, StreamData, FocusState, FocusScopeId, HomeBridge } from "../theme/types.slint";
+import { Button, IconButton } from "../components/buttons.slint";
+import { ContentRow, RowMetrics } from "../components/content-row.slint";
+import { Tag } from "../components/backdrop.slint";
+import { Icon } from "../components/icons.slint";
+import { FocusRingFrame } from "../components/focus-ring.slint";
+
+// Three softly pulsing dots.
+component LoadingDots {
+    in property <length> dot: max(6px, 10px * Theme.s);
+    height: self.dot;
+    width: self.dot * 5;
+    for i in 3: Rectangle {
+        x: i * root.dot * 2;
+        width: root.dot;
+        height: root.dot;
+        border-radius: root.dot / 2;
+        background: Palette.text-dim;
+        opacity: 0.25 + 0.75 * max(0, sin((animation-tick() / 1ms / 1200 - i * 0.18) * 360deg));
+    }
+}
+
+// Season selector chip. Focused: light pill. Shown season: accent text.
+component SeasonChip {
+    in property <string> text;
+    in property <bool> focused;
+    in property <bool> current;
+    callback clicked();
+    callback hovered();
+    height: Sizes.control-sm;
+    min-width: label.preferred-width + Space.lg * 2;
+
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.focused ? Palette.text : (root.current ? #ffffff24 : (touch.has-hover ? #ffffff1a : #ffffff0d));
+        border-width: root.current && !root.focused ? 1px : 0;
+        border-color: Palette.outline-strong;
+        transform-scale: root.focused ? FocusRing.control-scale : 1.0;
+        animate background { duration: Motion.fast; }
+        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+        label := Text {
+            text: root.text;
+            font-family: Type.family-text;
+            font-size: Type.label;
+            font-weight: root.current || root.focused ? Type.semibold : Type.medium;
+            color: root.focused ? Palette.on-light : (root.current ? Palette.text : Palette.text-dim);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
+            }
+        }
+    }
+}
+
+// Small quality / format chip on a stream row.
+component Badge inherits Rectangle {
+    in property <string> text;
+    in property <bool> strong;
+    width: t.preferred-width + Space.sm * 2;
+    height: t.preferred-height + Space.xxs * 2;
+    border-radius: Radius.xs;
+    background: root.strong ? Palette.accent-soft : #ffffff14;
+    t := Text {
+        text: root.text;
+        font-size: Type.micro;
+        font-weight: Type.bold;
+        color: root.strong ? Palette.accent : Palette.text-dim;
+    }
+}
+
+export global StreamMetrics {
+    out property <length> row-h: max(58px, 100px * Theme.s);
+    out property <length> gap: Space.sm;
+}
+
+// One stream: add-on and short name, description, badges.
+component StreamRow {
+    in property <StreamData> data;
+    in property <bool> focused;
+    callback clicked();
+    callback hovered();
+    height: StreamMetrics.row-h;
+
+    body := Rectangle {
+        border-radius: Radius.md;
+        background: root.focused ? Palette.surface-hi : (touch.has-hover ? #ffffff17 : #ffffff0b);
+        border-width: 1px;
+        border-color: root.focused ? #ffffff33 : Palette.outline;
+        transform-scale: root.focused ? 1.012 : 1.0;
+        drop-shadow-blur: root.focused ? Elevation.e2-blur : 0;
+        drop-shadow-offset-y: root.focused ? Elevation.e2-y : 0;
+        drop-shadow-color: Elevation.e2-color;
+        animate background, border-color { duration: Motion.fast; }
+        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+
+        HorizontalLayout {
+            padding-left: Space.lg;
+            padding-right: Space.lg;
+            spacing: Space.lg;
+
+            VerticalLayout {
+                alignment: center;
+                spacing: Space.xxs;
+                width: max(150px, 300px * Theme.s);
+                Text {
+                    text: root.data.name;
+                    font-family: Type.family-display;
+                    font-size: Type.label;
+                    font-weight: Type.bold;
+                    color: Palette.text;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.data.addon;
+                    font-size: Type.caption;
+                    font-weight: Type.medium;
+                    color: root.focused ? Palette.accent : Palette.text-mute;
+                    overflow: elide;
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.data.detail;
+                font-size: Type.caption;
+                color: Palette.text-dim;
+                wrap: word-wrap;
+                max-lines: 2;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            HorizontalLayout {
+                spacing: Space.xs;
+                alignment: end;
+                for b[i] in root.data.badges: VerticalLayout {
+                    alignment: center;
+                    Badge { text: b; strong: b == "Cached" || b == "4K"; }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Sizes.control-sm * 0.8;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: root.focused ? Palette.accent : #ffffff14;
+                    animate background { duration: Motion.fast; }
+                    Icon {
+                        x: (parent.width - self.width) / 2 + parent.width * 0.03;
+                        y: (parent.height - self.height) / 2;
+                        name: "play";
+                        size: parent.width * 0.5;
+                        color: root.focused ? Palette.on-accent : Palette.text-dim;
+                    }
+                }
+            }
+        }
+
+        FocusRingFrame {
+            shown: root.focused;
+            target-width: parent.width;
+            target-height: parent.height;
+            radius: parent.border-radius;
+        }
+
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
+            }
+        }
+    }
+}
+
+export component DetailScreen inherits Rectangle {
+    in property <DetailView> view;
+    out property <int> top-lane: 0;
+    out property <int> actions-lane: 1;
+    out property <int> seasons-lane: 2;
+    out property <int> episodes-lane: 3;
+    out property <int> streams-lane: 4;
+
+    background: Palette.base;
+    opacity: root.view.open ? 1 : 0;
+    visible: self.opacity > 0.001;
+    animate opacity { duration: Motion.base; easing: Motion.standard; }
+
+    property <int> lane: FocusState.base-scope == FocusScopeId.detail ? FocusState.base-lane : 0;
+    property <length> content-h: col-end.y;
+    property <length> max-scroll: max(0px, root.content-h - root.height);
+    property <length> stream-stride: StreamMetrics.row-h + StreamMetrics.gap;
+    property <length> scroll: root.lane <= root.actions-lane ? 0
+        : root.lane < root.streams-lane ? min(root.max-scroll, episodes.y - Sizes.nav-height - Space.md)
+        : min(root.max-scroll, max(streams.y - Sizes.nav-height - Space.md,
+            streams.y + list.y + (root.lane - root.streams-lane) * root.stream-stride - root.height * 0.5));
+
+    // Backdrop with a gentle parallax.
+    Rectangle {
+        y: -root.scroll * 0.35;
+        height: root.height;
+        animate y { duration: Motion.slow; easing: Motion.emphasized; }
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.view.backdrop;
+            image-fit: cover;
+            opacity: self.source.width > 0 ? 1 : 0;
+            animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
+        }
+        Rectangle { background: @linear-gradient(90deg, #0e1015f7 0%, #0e1015d0 34%, #0e101560 64%, #0e101510 88%); }
+        Rectangle { background: @linear-gradient(180deg, #0e101500 0%, #0e101500 40%, #0e1015e0 78%, #0e1015 100%); }
+    }
+
+    // Pointer: wheel steps through lanes; nothing reaches the page below.
+    TouchArea {
+        scroll-event(e) => {
+            if (e.delta-y == 0 || e.modifiers.shift) { return reject; }
+            HomeBridge.wheel(-e.delta-y / 1px);
+            accept
+        }
+    }
+
+    // Content rises into place as the page opens.
+    property <length> rise: root.view.open ? 0 : 36px * Theme.s;
+    animate rise { duration: Motion.slow; easing: Motion.emphasized; }
+
+    content := Rectangle {
+        y: -root.scroll + root.rise;
+        height: root.content-h;
+        animate y { duration: Motion.slow; easing: Motion.emphasized; }
+
+        header := VerticalLayout {
+            x: Space.page;
+            y: Sizes.nav-height + Space.xl;
+            width: root.width - Space.page * 2;
+            height: self.preferred-height;
+            spacing: Space.sm;
+            alignment: start;
+
+            Text {
+                text: root.view.eyebrow;
+                font-size: Type.caption;
+                font-weight: Type.bold;
+                letter-spacing: Type.tracking-wide;
+                color: Palette.accent;
+            }
+            Text {
+                text: root.view.title;
+                font-family: Type.family-display;
+                font-size: Type.display;
+                font-weight: Type.heavy;
+                letter-spacing: Type.tracking-tight;
+                color: Palette.text;
+                wrap: word-wrap;
+                max-lines: 2;
+                overflow: elide;
+                max-width: max(Theme.window-width * 0.6, 560px * Theme.s);
+            }
+            HorizontalLayout {
+                spacing: Space.md;
+                alignment: start;
+                Text {
+                    text: root.view.meta;
+                    font-size: Type.body;
+                    font-weight: Type.medium;
+                    color: Palette.text-dim;
+                    vertical-alignment: center;
+                }
+                if root.view.rating != "": VerticalLayout {
+                    alignment: center;
+                    Tag { text: root.view.rating; }
+                }
+                if root.view.watched: VerticalLayout {
+                    alignment: center;
+                    Tag { text: "Watched"; }
+                }
+            }
+            Text {
+                text: root.view.description;
+                font-family: Type.family-text;
+                font-size: Type.body;
+                color: Palette.text-dim;
+                wrap: word-wrap;
+                max-lines: 4;
+                overflow: elide;
+                max-width: max(Theme.window-width * 0.48, 520px * Theme.s);
+            }
+            HorizontalLayout {
+                padding-top: Space.lg;
+                spacing: Space.md;
+                alignment: start;
+                Button {
+                    text: root.view.play-label;
+                    icon: "play";
+                    kind: "primary";
+                    focused: FocusState.is(FocusScopeId.detail, root.actions-lane, 0);
+                    hovered => { FocusState.hover(FocusScopeId.detail, root.actions-lane, 0); }
+                    clicked => { FocusState.activate(FocusScopeId.detail, root.actions-lane, 0); }
+                }
+                Button {
+                    text: root.view.in-list ? "In My List" : "My List";
+                    icon: root.view.in-list ? "check" : "plus";
+                    kind: "secondary";
+                    focused: FocusState.is(FocusScopeId.detail, root.actions-lane, 1);
+                    hovered => { FocusState.hover(FocusScopeId.detail, root.actions-lane, 1); }
+                    clicked => { FocusState.activate(FocusScopeId.detail, root.actions-lane, 1); }
+                }
+                Button {
+                    text: root.view.watched ? "Watched" : "Mark watched";
+                    icon: root.view.watched ? "check" : "eye";
+                    kind: "secondary";
+                    focused: FocusState.is(FocusScopeId.detail, root.actions-lane, 2);
+                    hovered => { FocusState.hover(FocusScopeId.detail, root.actions-lane, 2); }
+                    clicked => { FocusState.activate(FocusScopeId.detail, root.actions-lane, 2); }
+                }
+            }
+        }
+
+        // Seasons and episodes (series only; zero height otherwise).
+        episodes := Rectangle {
+            y: header.y + header.height + Space.xxl;
+            height: root.view.is-series ? eps-col.preferred-height : 0;
+            visible: root.view.is-series;
+            eps-col := VerticalLayout {
+                spacing: Space.md;
+                HorizontalLayout {
+                    padding-left: Space.page;
+                    padding-right: Space.page;
+                    spacing: Space.sm;
+                    alignment: start;
+                    Text {
+                        text: "Episodes";
+                        font-family: Type.family-display;
+                        font-size: Type.row-title;
+                        font-weight: Type.semibold;
+                        color: root.lane == root.seasons-lane || root.lane == root.episodes-lane ? Palette.text : Palette.text-dim;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { width: Space.lg; }
+                    for s[i] in root.view.seasons: VerticalLayout {
+                        alignment: center;
+                        SeasonChip {
+                            text: s;
+                            current: i == root.view.season;
+                            focused: FocusState.is(FocusScopeId.detail, root.seasons-lane, i);
+                            hovered => { FocusState.hover(FocusScopeId.detail, root.seasons-lane, i); }
+                            clicked => { FocusState.activate(FocusScopeId.detail, root.seasons-lane, i); }
+                        }
+                    }
+                    if root.view.episodes-loading: VerticalLayout {
+                        alignment: center;
+                        LoadingDots { }
+                    }
+                }
+                ContentRow {
+                    width: root.width;
+                    show-title: false;
+                    scope: FocusScopeId.detail;
+                    lane: root.episodes-lane;
+                    row-active: root.lane == root.episodes-lane;
+                    data: { title: "", landscape: true, items: root.view.episodes, posters-before: 0, landscapes-before: 0 };
+                }
+            }
+        }
+
+        streams := VerticalLayout {
+            x: Space.page;
+            y: episodes.y + episodes.height + (root.view.is-series ? Space.lg : 0);
+            width: min(root.width - Space.page * 2, 1500px * Theme.s);
+            height: self.preferred-height;
+            spacing: Space.md;
+            alignment: start;
+
+            VerticalLayout {
+                spacing: Space.xxs;
+                Text {
+                    text: root.view.streams-heading;
+                    font-family: Type.family-display;
+                    font-size: Type.row-title;
+                    font-weight: Type.semibold;
+                    color: root.lane >= root.streams-lane ? Palette.text : Palette.text-dim;
+                    overflow: elide;
+                }
+                if root.view.episode-overview != "": Text {
+                    text: root.view.episode-overview;
+                    font-size: Type.caption;
+                    color: Palette.text-mute;
+                    wrap: word-wrap;
+                    max-lines: 2;
+                    overflow: elide;
+                }
+            }
+            if root.view.streams-state == 1: HorizontalLayout {
+                spacing: Space.md;
+                alignment: start;
+                padding-top: Space.sm;
+                VerticalLayout { alignment: center; LoadingDots { } }
+                Text {
+                    text: "Finding streams…";
+                    font-size: Type.label;
+                    color: Palette.text-dim;
+                }
+            }
+            if root.view.streams-state == 2: Rectangle {
+                height: msg.preferred-height + Space.lg * 2;
+                border-radius: Radius.md;
+                background: #ffffff0b;
+                border-width: 1px;
+                border-color: Palette.outline;
+                msg := Text {
+                    x: Space.lg;
+                    width: parent.width - Space.lg * 2;
+                    text: root.view.streams-message;
+                    font-size: Type.label;
+                    color: Palette.text-dim;
+                    wrap: word-wrap;
+                }
+            }
+            list := VerticalLayout {
+                spacing: StreamMetrics.gap;
+                for s[i] in root.view.streams: StreamRow {
+                    data: s;
+                    focused: FocusState.is(FocusScopeId.detail, root.streams-lane + i, 0);
+                    hovered => { FocusState.hover(FocusScopeId.detail, root.streams-lane + i, 0); }
+                    clicked => { FocusState.activate(FocusScopeId.detail, root.streams-lane + i, 0); }
+                }
+            }
+        }
+
+        col-end := Rectangle {
+            y: streams.y + streams.height + Space.huge;
+            height: 0;
+        }
+    }
+
+    // Fixed top bar: back button over a scrim, so scrolled content passes
+    // under it cleanly.
+    top-bar := Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: Sizes.nav-height + Space.xl;
+        opacity: root.scroll > 0 ? 1 : 0;
+        animate opacity { duration: Motion.base; }
+        Rectangle {
+            y: 0;
+            height: Sizes.nav-height;
+            background: #0e1015fa;
+        }
+        Rectangle {
+            y: Sizes.nav-height;
+            height: Space.xl;
+            background: @linear-gradient(180deg, #0e1015fa 0%, #0e101500 100%);
+        }
+    }
+    HorizontalLayout {
+        x: Space.page - Space.xs;
+        y: (Sizes.nav-height - Sizes.control-sm) / 2;
+        height: Sizes.control-sm;
+        spacing: Space.md;
+        IconButton {
+            icon: "back";
+            diameter: Sizes.control-sm;
+            icon-size: Sizes.icon-sm;
+            focused: FocusState.is(FocusScopeId.detail, root.top-lane, 0);
+            hovered => { FocusState.hover(FocusScopeId.detail, root.top-lane, 0); }
+            clicked => { FocusState.activate(FocusScopeId.detail, root.top-lane, 0); }
+        }
+        Text {
+            text: root.view.title;
+            font-family: Type.family-display;
+            font-size: Type.body;
+            font-weight: Type.semibold;
+            color: Palette.text;
+            vertical-alignment: center;
+            opacity: root.scroll > 0 ? 1 : 0;
+            animate opacity { duration: Motion.base; }
+        }
+    }
+}

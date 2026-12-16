@@ -16,14 +16,18 @@ export component ContentRow {
     in property <int> lane;               // focus lane of this row
     in property <bool> row-active;        // the row holding focus
     in property <length> page-margin: Space.page;
+    in property <FocusScopeId> scope: FocusScopeId.home;
+    // Hide the row title (the detail page draws its own heading).
+    in property <bool> show-title: true;
 
-    property <int> focused-index: FocusState.active && FocusState.scope == FocusScopeId.home && FocusState.lane == root.lane ? FocusState.col : -1;
+    property <int> focused-index: FocusState.active && FocusState.base-scope == root.scope && FocusState.base-lane == root.lane ? FocusState.base-col : -1;
     property <length> card-w: root.data.landscape ? Sizes.landscape-w : Sizes.poster-w;
     property <length> card-h: root.data.landscape ? Sizes.landscape-h + Type.label * 1.4 + Type.caption * 1.4 + Space.lg : Sizes.poster-h;
     property <length> stride: self.card-w + Sizes.card-gap;
     property <length> content-w: self.page-margin * 2 + self.data.items.length * self.stride - Sizes.card-gap;
 
-    height: root.data.landscape ? RowMetrics.landscape-row-height : RowMetrics.poster-row-height;
+    height: (root.data.landscape ? RowMetrics.landscape-row-height : RowMetrics.poster-row-height)
+        - (root.show-title ? 0 : RowMetrics.title-height + Space.lg);
 
     // Keep the focused card visible: the smallest scroll that brings it
     // inside the margins, clamped to the content.
@@ -40,6 +44,7 @@ export component ContentRow {
     changed width => { root.keep-focus-visible(); }
 
     title := Text {
+        visible: root.show-title;
         x: root.page-margin;
         y: 0;
         height: RowMetrics.title-height;
@@ -73,7 +78,7 @@ export component ContentRow {
         // Wheel and drag are handled above, so the row never steals the
         // page's vertical wheel.
         interactive: false;
-        y: RowMetrics.title-height + Space.lg - Sizes.card-bleed;
+        y: (root.show-title ? RowMetrics.title-height + Space.lg : 0) - Sizes.card-bleed;
         height: root.card-h + Sizes.card-bleed * 2;
         content-width: root.content-w;
         content-height: self.height;
@@ -87,14 +92,16 @@ export component ContentRow {
             if !root.data.landscape: PosterCard {
                 data: item;
                 focused: i == root.focused-index;
-                hovered => { FocusState.hover(FocusScopeId.home, root.lane, i); }
-                clicked => { FocusState.activate(FocusScopeId.home, root.lane, i); }
+                hovered => { FocusState.hover(root.scope, root.lane, i); }
+                clicked => { FocusState.activate(root.scope, root.lane, i); }
+                context => { FocusState.context(root.scope, root.lane, i); }
             }
             if root.data.landscape: LandscapeCard {
                 data: item;
                 focused: i == root.focused-index;
-                hovered => { FocusState.hover(FocusScopeId.home, root.lane, i); }
-                clicked => { FocusState.activate(FocusScopeId.home, root.lane, i); }
+                hovered => { FocusState.hover(root.scope, root.lane, i); }
+                clicked => { FocusState.activate(root.scope, root.lane, i); }
+                context => { FocusState.context(root.scope, root.lane, i); }
             }
         }
     }

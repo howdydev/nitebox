@@ -4,11 +4,13 @@
 // transparent apart from its overlay.
 
 import { Theme, Palette } from "theme/tokens.slint";
-import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge } from "theme/types.slint";
+import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView } from "theme/types.slint";
+import { DetailScreen } from "screens/detail.slint";
+import { ContextMenu } from "components/context-menu.slint";
 import { HomeScreen } from "screens/home.slint";
 import { PlayerScreen } from "screens/player.slint";
 
-export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, Theme }
+export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, Theme }
 
 export component AppWindow inherits Window {
     title: "media player";
@@ -31,6 +33,10 @@ export component AppWindow inherits Window {
     in property <string> install-message;
     in property <bool> install-error;
     in-out property <string> install-url;
+
+    // Detail page and context menu (over the home screen).
+    in property <DetailView> detail;
+    in property <MenuView> menu;
 
     // Player.
     in property <bool> player-open;
@@ -66,6 +72,7 @@ export component AppWindow inherits Window {
             if (event.text == "a" || event.text == "A") { return root.key(NavKey.audio) ? accept : reject; }
             if (event.text == "n" || event.text == "N") { return root.key(NavKey.next-episode) ? accept : reject; }
             if (event.text == "i" || event.text == "I") { return root.key(NavKey.stats) ? accept : reject; }
+            if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) { return root.key(NavKey.menu) ? accept : reject; }
             reject
         }
 
@@ -85,8 +92,20 @@ export component AppWindow inherits Window {
             release-focus => { keys.focus(); }
         }
 
+        if !root.player-open: DetailScreen {
+            width: root.width;
+            height: root.height;
+            view: root.detail;
+        }
+
         if root.player-open: PlayerScreen {
             view: root.player;
+        }
+
+        ContextMenu {
+            width: root.width;
+            height: root.height;
+            view: root.menu;
         }
     }
 }

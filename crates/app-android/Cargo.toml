@@ -29,6 +29,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 dirs = "6"
+gilrs = "0.11"
 ndk-context = "0.1"
 
 # libmpv2-sys ships bindings generated for 64-bit targets only; regenerate

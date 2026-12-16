@@ -7,9 +7,12 @@
 
 mod art;
 mod catalog;
+mod detail;
 mod focus;
+mod gamepad;
 mod home;
 mod input;
+mod menu;
 mod perf;
 mod session;
 mod sources;
@@ -19,13 +22,16 @@ mod sources;
 #[path = "../../app-android/src/android.rs"]
 mod android;
 
+use detail::{Detail, DetailAction, Load};
 use home::{Home, HomeAction, Mode};
 use input::Command;
+use menu::{Menu, MenuAction, MenuOutcome, MenuState};
 use mp_core::player::{GlRenderer, Player};
 use session::{Effect, Panel, Reported, Session};
 use slint::{ModelRc, SharedString, VecModel};
 use sources::{Event, Request};
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -41,13 +47,21 @@ pub(crate) fn set_focus(ui: &AppWindow, scope: FocusScopeId, f: focus::Focus, ac
     g.set_lane(f.lane as i32);
     g.set_col(f.col as i32);
     g.set_active(active);
+    if scope != FocusScopeId::Menu {
+        g.set_base_scope(scope);
+        g.set_base_lane(f.lane as i32);
+        g.set_base_col(f.col as i32);
+    }
 }
 
 struct App {
     ui: slint::Weak<AppWindow>,
     home: Home,
     player: Player,
+    /// Played when a title has no playable stream yet (test video).
     video_url: String,
+    /// What the player is showing now.
+    current_url: String,
     /// The URL waiting for mpv's render context (vo=libmpv needs it first).
     pending_url: Rc<RefCell<Option<String>>>,
     renderer_ready: Rc<Cell<bool>>,
@@ -57,6 +71,13 @@ struct App {
     last_tick: Instant,
     /// Network worker (none when running on the mock catalog).
     requests: Option<std::sync::mpsc::Sender<Request>>,
+    /// The detail page, over the home screen.
+    detail: Option<Detail>,
+    /// Episode thumbnails for the detail page, by episode index.
+    detail_thumbs: HashMap<usize, slint::Image>,
+    thumbs_requested: HashSet<usize>,
+    /// The context menu, over everything but the player.
+    menu: Option<Menu>,
 }
 
 impl App {
@@ -72,6 +93,17 @@ impl App {
             self.render_player(&ui);
             return handled;
         }
+        if let Some(m) = self.menu.as_mut() {
+            let out = m.command(cmd);
+            self.menu_outcome(&ui, out);
+            return true;
+        }
+        if let Some(d) = self.detail.as_mut() {
+            let (handled, action) = d.command(cmd);
+            self.detail_action(&ui, action);
+            self.render_detail(&ui);
+            return handled;
+        }
         let (handled, action) = self.home.command(&ui, cmd);
         self.home_action(&ui, action);
         handled
@@ -79,8 +111,27 @@ impl App {
 
     fn hover(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
+        if self.session.is_none() {
+            match scope {
+                FocusScopeId::Menu => {
+                    if let Some(m) = self.menu.as_mut() {
+                        m.hover(lane);
+                        self.render_menu(&ui);
+                    }
+                }
+                _ if self.menu.is_some() => {}
+                FocusScopeId::Detail => {
+                    if let Some(d) = self.detail.as_mut() {
+                        d.hover(lane, col);
+                        self.render_detail(&ui);
+                    }
+                }
+                FocusScopeId::Home if self.detail.is_none() => self.home.hover(&ui, lane, col),
+                _ => {}
+            }
+            return;
+        }
         match (scope, self.session.as_mut()) {
-            (FocusScopeId::Home, None) => self.home.hover(&ui, lane, col),
             (FocusScopeId::Player, Some(s)) => s.hover(lane, col),
             (FocusScopeId::Panel, Some(s)) => s.hover_panel(lane),
             _ => return,
@@ -92,11 +143,32 @@ impl App {
 
     fn click(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
-        match (scope, self.session.as_mut()) {
-            (FocusScopeId::Home, None) => {
-                let action = self.home.click(&ui, lane, col);
-                self.home_action(&ui, action);
+        if self.session.is_none() {
+            match scope {
+                FocusScopeId::Menu => {
+                    if let Some(m) = self.menu.as_mut() {
+                        let out = m.click(lane);
+                        self.menu_outcome(&ui, out);
+                    }
+                }
+                // A click outside the menu only closes it.
+                _ if self.menu.is_some() => self.close_menu(&ui),
+                FocusScopeId::Detail => {
+                    if let Some(d) = self.detail.as_mut() {
+                        let action = d.click(lane, col);
+                        self.detail_action(&ui, action);
+                        self.render_detail(&ui);
+                    }
+                }
+                FocusScopeId::Home if self.detail.is_none() => {
+                    let action = self.home.click(&ui, lane, col);
+                    self.home_action(&ui, action);
+                }
+                _ => {}
             }
+            return;
+        }
+        match (scope, self.session.as_mut()) {
             (FocusScopeId::Player, Some(s)) => {
                 let fx = s.click(lane, col);
                 self.apply(&ui, fx);
@@ -108,6 +180,21 @@ impl App {
                 self.render_player(&ui);
             }
             _ => {}
+        }
+    }
+
+    /// Right-click on an element.
+    fn context(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
+        let Some(ui) = self.ui() else { return };
+        if self.session.is_some() {
+            return;
+        }
+        if self.menu.is_some() {
+            self.close_menu(&ui);
+        }
+        if scope == FocusScopeId::Home && self.detail.is_none() {
+            let action = self.home.context(&ui, lane, col);
+            self.home_action(&ui, action);
         }
     }
 
@@ -123,19 +210,47 @@ impl App {
     }
 
     fn home_action(&mut self, ui: &AppWindow, action: HomeAction) {
-        let (item, episode) = match action {
-            HomeAction::None => return,
-            HomeAction::Install => return self.install(ui),
-            HomeAction::Play { item, episode } => (item, episode),
-        };
+        match action {
+            HomeAction::None => {}
+            HomeAction::Install => self.install(ui),
+            HomeAction::Play { item, episode } => self.play(ui, item, episode, None, None),
+            HomeAction::Details {
+                item,
+                episode,
+                progress,
+            } => self.open_detail(ui, item, episode, progress),
+            HomeAction::Menu {
+                item,
+                episode,
+                progress,
+                at_pointer,
+            } => self.open_menu(ui, item, episode, progress, at_pointer),
+        }
+    }
+
+    /// Start playback. `url`: a resolved stream; otherwise the test video.
+    /// `episodes`: the episode list when the detail page has a real one.
+    fn play(
+        &mut self,
+        ui: &AppWindow,
+        item: u32,
+        episode: Option<(u8, u8)>,
+        url: Option<String>,
+        episodes: Option<Vec<catalog::Episode>>,
+    ) {
         let Some(it) = self.home.item(item).cloned() else {
             return;
         };
-        if let Some((type_, id)) = &it.source {
-            // Stream resolving comes next; until then every item plays the test video.
-            tracing::info!(%type_, %id, "play (stream resolving not wired yet: playing the test video)");
-        }
-        let episodes = catalog::episodes(&it);
+        self.current_url = match url {
+            Some(u) => u,
+            None => {
+                if let Some((type_, id)) = &it.source {
+                    tracing::info!(%type_, %id, "no direct stream picked: playing the test video");
+                }
+                self.video_url.clone()
+            }
+        };
+        let episodes = episodes.unwrap_or_else(|| catalog::episodes(&it));
         let index = episode
             .and_then(|(s, n)| episodes.iter().position(|e| e.season == s && e.number == n))
             .or((!episodes.is_empty()).then_some(0));
@@ -162,11 +277,11 @@ impl App {
 
     fn load_video(&self) {
         if self.renderer_ready.get() {
-            if let Err(e) = self.player.load(&self.video_url) {
-                tracing::error!("load {}: {e}", self.video_url);
+            if let Err(e) = self.player.load(&self.current_url) {
+                tracing::error!("load {}: {e}", self.current_url);
             }
         } else {
-            *self.pending_url.borrow_mut() = Some(self.video_url.clone());
+            *self.pending_url.borrow_mut() = Some(self.current_url.clone());
         }
     }
 
@@ -178,6 +293,393 @@ impl App {
         self.pending_url.borrow_mut().take();
         ui.set_player_open(false);
         self.home.sync(ui);
+        if self.detail.is_some() {
+            self.render_detail(ui);
+        }
+    }
+
+    // ---- detail page -------------------------------------------------------
+
+    fn open_detail(
+        &mut self,
+        ui: &AppWindow,
+        item: u32,
+        episode: Option<(u8, u8)>,
+        progress: Option<f32>,
+    ) {
+        let Some(it) = self.home.item(item).cloned() else {
+            return;
+        };
+        let mut d = Detail::new(&it, episode, progress);
+        self.detail_thumbs.clear();
+        self.thumbs_requested.clear();
+        self.home.request_backdrop(item);
+        match (&it.source, &self.requests) {
+            (Some((type_, id)), Some(tx)) => {
+                let _ = tx.send(Request::Meta {
+                    item,
+                    type_: type_.clone(),
+                    id: id.clone(),
+                });
+                if matches!(it.kind, catalog::Kind::Movie) {
+                    let _ = tx.send(Request::Streams {
+                        item,
+                        key: None,
+                        type_: type_.clone(),
+                        id: id.clone(),
+                    });
+                }
+            }
+            _ => {
+                // Mock catalog: sample episodes and streams, right away.
+                d.set_episodes(detail::sample_episodes(&it));
+                let ep = d.selected_episode().map(|e| (e.season, e.number));
+                d.set_streams(Ok(detail::sample_streams(item, ep)));
+            }
+        }
+        self.detail = Some(d);
+        self.render_detail(ui);
+    }
+
+    fn close_detail(&mut self, ui: &AppWindow) {
+        self.detail = None;
+        let mut v = ui.get_detail();
+        v.open = false;
+        ui.set_detail(v);
+        self.home.sync(ui);
+    }
+
+    fn detail_action(&mut self, ui: &AppWindow, action: DetailAction) {
+        let Some(d) = self.detail.as_ref() else {
+            return;
+        };
+        let item = d.item;
+        match action {
+            DetailAction::None => {}
+            DetailAction::Close => self.close_detail(ui),
+            DetailAction::Play { episode, stream } => {
+                let url = stream
+                    .and_then(|i| d.streams.get(i))
+                    .and_then(|s| s.url.clone());
+                let episodes = (!d.episodes.is_empty())
+                    .then(|| d.episodes.iter().map(|e| e.as_episode()).collect());
+                self.play(ui, item, episode, url, episodes);
+            }
+            DetailAction::ToggleList => self.home.toggle_list(ui, item),
+            DetailAction::ToggleWatched => self.home.toggle_watched(item),
+            DetailAction::LoadStreams => self.request_streams(),
+        }
+    }
+
+    /// Ask for the streams of the detail page's current selection.
+    fn request_streams(&mut self) {
+        let Some(d) = self.detail.as_mut() else {
+            return;
+        };
+        let ep = d.selected_episode().cloned();
+        match (&d.source, &self.requests) {
+            (Some((type_, id)), Some(tx)) => {
+                let key = ep.as_ref().and_then(|e| e.video_id.clone());
+                let id = key.clone().unwrap_or_else(|| id.clone());
+                let _ = tx.send(Request::Streams {
+                    item: d.item,
+                    key,
+                    type_: type_.clone(),
+                    id,
+                });
+            }
+            _ => {
+                let item = d.item;
+                d.set_streams(Ok(detail::sample_streams(
+                    item,
+                    ep.map(|e| (e.season, e.number)),
+                )));
+            }
+        }
+    }
+
+    fn detail_event(&mut self, ui: &AppWindow, ev: Event) {
+        let Some(d) = self.detail.as_mut() else {
+            return;
+        };
+        match ev {
+            Event::Meta { item, result } if item == d.item => match result {
+                Ok(m) => {
+                    if let Some(desc) = m.description.as_ref().filter(|t| !t.trim().is_empty()) {
+                        d.description = desc.clone();
+                    }
+                    let backdrop = m.background.clone().filter(|u| u.starts_with("http"));
+                    d.set_episodes(detail::episodes_from_meta(&m));
+                    if d.kind_series {
+                        self.request_streams();
+                    }
+                    if let (Some(url), Some(tx)) = (backdrop, &self.requests)
+                        && !self.home.art.backdrop.contains_key(&item)
+                    {
+                        let _ = tx.send(Request::Backdrop { item, url });
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("meta: {e}");
+                    d.meta_failed(e);
+                    if d.kind_series {
+                        d.set_streams(Err("This add-on didn't list the episodes.".into()));
+                    }
+                }
+            },
+            Event::Streams { item, key, result } if item == d.item => {
+                let current = d.selected_episode().and_then(|e| e.video_id.clone());
+                if key == current {
+                    d.set_streams(result);
+                }
+            }
+            Event::Thumb { item, index, image } if item == d.item => {
+                self.detail_thumbs
+                    .insert(index, slint::Image::from_rgba8(image));
+            }
+            _ => return,
+        }
+        self.render_detail(ui);
+    }
+
+    fn render_detail(&mut self, ui: &AppWindow) {
+        let Some(d) = self.detail.as_ref() else {
+            return;
+        };
+        let Some(it) = self.home.item(d.item) else {
+            return;
+        };
+        let art = &self.home.art;
+        let eyebrow = match (d.progress, d.kind_series) {
+            (Some(p), false) => format!("CONTINUE  ·  {}% WATCHED", (p * 100.0).round()),
+            (Some(_), true) => "CONTINUE WATCHING".to_owned(),
+            (None, true) => "SERIES".to_owned(),
+            (None, false) => "FILM".to_owned(),
+        };
+        let mut meta = it.meta_line();
+        if matches!(it.kind, catalog::Kind::Series { seasons: 0 }) && !d.seasons.is_empty() {
+            let n = d.seasons.iter().filter(|&&s| s > 0).count();
+            meta = format!("{meta} · {n} season{}", if n == 1 { "" } else { "s" });
+        }
+        let season_eps = d.season_episodes();
+        // Ask for this season's thumbnails.
+        if let Some(tx) = &self.requests {
+            for &i in &season_eps {
+                if let Some(url) = d.episodes[i].thumb_url.clone()
+                    && self.thumbs_requested.insert(i)
+                {
+                    let _ = tx.send(Request::Thumb {
+                        item: d.item,
+                        index: i,
+                        url,
+                    });
+                }
+            }
+        }
+        let fallback = art
+            .backdrop
+            .get(&d.item)
+            .or_else(|| art.thumb.get(&d.item))
+            .cloned()
+            .unwrap_or_default();
+        let episodes: Vec<CardData> = season_eps
+            .iter()
+            .map(|&i| {
+                let e = &d.episodes[i];
+                let img = self
+                    .detail_thumbs
+                    .get(&i)
+                    .cloned()
+                    .or_else(|| {
+                        (d.source.is_none())
+                            .then(|| art.thumb.get(&((d.item * 7 + i as u32) % 36 + 1)).cloned())
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| fallback.clone());
+                let selected = d.selected == Some(i);
+                CardData {
+                    title: format!("{}. {}", e.number, e.title).into(),
+                    subtitle: e
+                        .released
+                        .clone()
+                        .unwrap_or_else(|| {
+                            if it.runtime_min > 0 {
+                                catalog::fmt_runtime(it.runtime_min)
+                            } else {
+                                String::new()
+                            }
+                        })
+                        .into(),
+                    badge: if selected {
+                        "SELECTED".into()
+                    } else {
+                        SharedString::new()
+                    },
+                    art: img,
+                    progress: if selected {
+                        d.progress.unwrap_or(-1.0)
+                    } else {
+                        -1.0
+                    },
+                }
+            })
+            .collect();
+        let selected_in_season = d
+            .selected
+            .and_then(|s| season_eps.iter().position(|&i| i == s))
+            .map_or(-1, |p| p as i32);
+        let (streams_heading, overview) = match d.selected_episode() {
+            Some(e) => (
+                format!("Streams  ·  S{} E{}  ·  {}", e.season, e.number, e.title),
+                e.overview.clone(),
+            ),
+            None => ("Streams".to_owned(), String::new()),
+        };
+        let (streams_state, streams_message) = match &d.streams_load {
+            Load::Loading => (1, String::new()),
+            Load::Ready if d.streams.is_empty() => (
+                2,
+                "No streams found. Add-ons that provide streams will list them here.".to_owned(),
+            ),
+            Load::Ready => (0, String::new()),
+            Load::Failed(e) => (2, format!("Couldn't load streams: {e}")),
+        };
+        let streams: Vec<StreamData> = d
+            .streams
+            .iter()
+            .map(|s| StreamData {
+                addon: s.addon.as_str().into(),
+                name: s.name.as_str().into(),
+                detail: s.detail.as_str().into(),
+                badges: ModelRc::new(VecModel::from(
+                    s.badges.iter().map(SharedString::from).collect::<Vec<_>>(),
+                )),
+            })
+            .collect();
+        let seasons: Vec<SharedString> = d
+            .seasons
+            .iter()
+            .map(|&s| {
+                if s == 0 {
+                    "Specials".into()
+                } else {
+                    format!("Season {s}").into()
+                }
+            })
+            .collect();
+        ui.set_detail(DetailView {
+            open: true,
+            eyebrow: eyebrow.into(),
+            title: it.title.as_str().into(),
+            meta: meta.into(),
+            rating: it.rating.as_str().into(),
+            description: d.description.as_str().into(),
+            backdrop: art.backdrop.get(&d.item).cloned().unwrap_or_default(),
+            play_label: d.play_label().into(),
+            in_list: self.home.in_list(d.item),
+            watched: self.home.watched(d.item),
+            is_series: d.kind_series,
+            seasons: ModelRc::new(VecModel::from(seasons)),
+            season: d.season as i32,
+            episodes: ModelRc::new(VecModel::from(episodes)),
+            selected_episode: selected_in_season,
+            episode_heading: SharedString::new(),
+            episode_overview: overview.into(),
+            episodes_loading: d.meta == Load::Loading && d.kind_series,
+            streams_heading: streams_heading.into(),
+            streams: ModelRc::new(VecModel::from(streams)),
+            streams_state,
+            streams_message: streams_message.into(),
+        });
+        if self.menu.is_none() {
+            set_focus(ui, FocusScopeId::Detail, d.focused(), true);
+        }
+    }
+
+    // ---- context menu ------------------------------------------------------
+
+    fn open_menu(
+        &mut self,
+        ui: &AppWindow,
+        item: u32,
+        episode: Option<(u8, u8)>,
+        progress: Option<f32>,
+        at_pointer: bool,
+    ) {
+        let Some(it) = self.home.item(item) else {
+            return;
+        };
+        let state = MenuState {
+            resume: progress.is_some(),
+            in_list: self.home.in_list(item),
+            watched: self.home.watched(item),
+        };
+        self.menu = Some(Menu::new(
+            item,
+            episode,
+            it.title.clone(),
+            it.meta_line(),
+            state,
+            at_pointer,
+        ));
+        self.render_menu(ui);
+    }
+
+    fn render_menu(&self, ui: &AppWindow) {
+        let Some(m) = self.menu.as_ref() else { return };
+        let items: Vec<MenuItemData> = m
+            .entries
+            .iter()
+            .map(|e| MenuItemData {
+                label: e.label.as_str().into(),
+                icon: e.icon.into(),
+            })
+            .collect();
+        ui.set_menu(MenuView {
+            open: true,
+            at_pointer: m.at_pointer,
+            title: m.title.as_str().into(),
+            subtitle: m.subtitle.as_str().into(),
+            items: ModelRc::new(VecModel::from(items)),
+        });
+        set_focus(
+            ui,
+            FocusScopeId::Menu,
+            focus::Focus::new(m.focused(), 0),
+            true,
+        );
+    }
+
+    fn close_menu(&mut self, ui: &AppWindow) {
+        if self.menu.take().is_none() {
+            return;
+        }
+        let mut v = ui.get_menu();
+        v.open = false;
+        ui.set_menu(v);
+        if self.detail.is_some() {
+            self.render_detail(ui);
+        } else {
+            self.home.sync(ui);
+        }
+    }
+
+    fn menu_outcome(&mut self, ui: &AppWindow, out: MenuOutcome) {
+        match out {
+            MenuOutcome::Stay => self.render_menu(ui),
+            MenuOutcome::Close => self.close_menu(ui),
+            MenuOutcome::Pick(action) => {
+                let Some(m) = self.menu.clone() else { return };
+                self.close_menu(ui);
+                let progress = self.home.progress_of(m.item, m.episode);
+                match action {
+                    MenuAction::Play => self.play(ui, m.item, m.episode, None, None),
+                    MenuAction::Details => self.open_detail(ui, m.item, m.episode, progress),
+                    MenuAction::ToggleList => self.home.toggle_list(ui, m.item),
+                    MenuAction::ToggleWatched => self.home.toggle_watched(m.item),
+                }
+            }
+        }
     }
 
     fn apply(&mut self, ui: &AppWindow, fx: Vec<Effect>) {
@@ -193,7 +695,7 @@ impl App {
                     Ok(())
                 }
                 Effect::Restart => {
-                    // Mock "next episode": the same trailer again.
+                    // Mock "next episode": the same stream again.
                     self.load_video();
                     Ok(())
                 }
@@ -282,7 +784,15 @@ impl App {
                 ui.set_install_message(format!("Couldn't install that add-on: {why}").into());
             }
             Event::Poster { item, image } => self.home.add_poster(item, image),
-            Event::Backdrop { item, image } => self.home.add_backdrop(ui, item, image),
+            Event::Backdrop { item, image } => {
+                self.home.add_backdrop(ui, item, image);
+                if self.detail.as_ref().is_some_and(|d| d.item == item) {
+                    self.render_detail(ui);
+                }
+            }
+            ev @ (Event::Meta { .. } | Event::Streams { .. } | Event::Thumb { .. }) => {
+                self.detail_event(ui, ev)
+            }
         }
     }
 
@@ -504,6 +1014,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui: ui.as_weak(),
         home,
         player: player.clone(),
+        current_url: video_url.clone(),
         video_url,
         pending_url: pending_url.clone(),
         renderer_ready: renderer_ready.clone(),
@@ -511,6 +1022,10 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         playing_item: 0,
         last_tick: Instant::now(),
         requests,
+        detail: None,
+        detail_thumbs: HashMap::new(),
+        thumbs_requested: HashSet::new(),
+        menu: None,
     }));
 
     {
@@ -597,6 +1112,12 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                 a.click(scope, lane.max(0) as usize, col.max(0) as usize);
             }
         });
+        let a = app.clone();
+        focus.on_context(move |scope, lane, col| {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                a.context(scope, lane.max(0) as usize, col.max(0) as usize);
+            }
+        });
     }
     {
         let hb = ui.global::<HomeBridge>();
@@ -604,6 +1125,14 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         hb.on_field_key(move |k| {
             a.try_borrow_mut()
                 .is_ok_and(|mut a| a.command(Command::from(k)))
+        });
+        let a = app.clone();
+        hb.on_dismiss_menu(move || {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+            {
+                a.close_menu(&ui);
+            }
         });
         let a = app.clone();
         hb.on_install(move || {
@@ -699,6 +1228,10 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 };
                 let Some(ui) = a.ui() else { return };
+                let size = ui.window().size();
+                sources::set_art_scale(
+                    (size.width as f32 / 1920.0).min(size.height as f32 / 1080.0),
+                );
                 if let Some(rx) = &backdrops {
                     while let Ok((id, buf)) = rx.try_recv() {
                         a.home.add_backdrop(&ui, id, buf);
@@ -712,6 +1245,31 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             },
         );
+    }
+
+    // Gamepads: polled every frame-ish; commands go through the same path
+    // as keys.
+    let pad_timer = slint::Timer::default();
+    {
+        let a = app.clone();
+        let mut pads = gamepad::Gamepads::new();
+        if pads.active() {
+            pad_timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(16),
+                move || {
+                    let cmds = pads.poll(Instant::now());
+                    if cmds.is_empty() {
+                        return;
+                    }
+                    if let Ok(mut a) = a.try_borrow_mut() {
+                        for c in cmds {
+                            a.command(c);
+                        }
+                    }
+                },
+            );
+        }
     }
 
     let _perf_timer = perf::init();

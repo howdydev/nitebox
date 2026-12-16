@@ -1,6 +1,7 @@
 import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion, Elevation } from "../theme/tokens.slint";
 import { CardData, FocusState } from "../theme/types.slint";
 import { FocusRingFrame } from "focus-ring.slint";
+import { Icon } from "icons.slint";
 
 // Thin progress bar used on cards.
 export component ProgressBar inherits Rectangle {
@@ -22,8 +23,13 @@ component CardFrame {
     in property <bool> focused;
     in property <image> art;
     in property <length> radius: Radius.md;
+    // Mouse affordances shown while the pointer is over the focused card.
+    in property <bool> play-hint;
     callback clicked();
     callback hovered();
+    // Right-click or the "more" button: FocusState.menu-x/y is already set.
+    callback context();
+    out property <bool> pointer-over: touch.has-hover || more.has-hover;
 
     frame := Rectangle {
         width: root.width;
@@ -70,11 +76,69 @@ component CardFrame {
             radius: root.radius;
         }
 
+        // Play hint (cards that play when clicked).
+        Rectangle {
+            property <length> d: min(parent.width, parent.height) * 0.34;
+            x: (parent.width - self.d) / 2;
+            y: (parent.height - self.d) / 2;
+            width: self.d;
+            height: self.d;
+            border-radius: self.d / 2;
+            background: #0e1015b3;
+            border-width: max(1px, 2px * (Sizes.poster-w / 216px));
+            border-color: #ffffff59;
+            opacity: root.play-hint && root.focused && root.pointer-over ? 1 : 0;
+            transform-scale: self.opacity > 0.5 ? 1 : 0.85;
+            animate opacity, transform-scale { duration: Motion.fast; easing: Motion.standard; }
+            Icon {
+                x: (parent.width - self.width) / 2 + parent.width * 0.04;
+                y: (parent.height - self.height) / 2;
+                name: "play";
+                size: parent.width * 0.46;
+                color: Palette.text;
+            }
+        }
+
         touch := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.clicked(); }
             pointer-event(e) => {
                 if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                    FocusState.menu-x = self.absolute-position.x + self.mouse-x;
+                    FocusState.menu-y = self.absolute-position.y + self.mouse-y;
+                    root.context();
+                }
+            }
+        }
+
+        // "More" button in the corner: the same menu, for mouse users who
+        // don't think to right-click.
+        more-button := Rectangle {
+            property <length> d: max(28px, 40px * (Sizes.poster-w / 216px));
+            x: parent.width - self.d - Space.xs;
+            y: Space.xs;
+            width: self.d;
+            height: self.d;
+            border-radius: self.d / 2;
+            background: more.has-hover ? Palette.text : #0e1015cc;
+            opacity: root.focused && root.pointer-over ? 1 : 0;
+            animate opacity, background { duration: Motion.fast; easing: Motion.standard; }
+            Icon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                name: "more";
+                size: parent.width * 0.6;
+                color: more.has-hover ? Palette.on-light : Palette.text;
+            }
+            more := TouchArea {
+                enabled: more-button.opacity > 0.01;
+                mouse-cursor: pointer;
+                clicked => {
+                    FocusState.menu-x = self.absolute-position.x;
+                    FocusState.menu-y = self.absolute-position.y + self.height + Space.xs;
+                    root.context();
+                }
             }
         }
     }
@@ -86,6 +150,7 @@ export component PosterCard {
     in property <bool> focused;
     callback clicked();
     callback hovered();
+    callback context();
     width: Sizes.poster-w;
     height: Sizes.poster-h;
 
@@ -96,6 +161,7 @@ export component PosterCard {
         art: root.data.art;
         clicked => { root.clicked(); }
         hovered => { root.hovered(); }
+        context => { root.context(); }
 
         Rectangle {
             y: parent.height * 0.45;
@@ -154,8 +220,11 @@ export component PosterCard {
 export component LandscapeCard {
     in property <CardData> data;
     in property <bool> focused;
+    // Clicking plays (continue watching, episodes): show the play hint.
+    in property <bool> play-hint: true;
     callback clicked();
     callback hovered();
+    callback context();
     width: Sizes.landscape-w;
     height: Sizes.landscape-h + Space.sm + caption.preferred-height;
 
@@ -165,13 +234,30 @@ export component LandscapeCard {
         y: 0;
         focused: root.focused;
         art: root.data.art;
+        play-hint: root.play-hint;
         clicked => { root.clicked(); }
         hovered => { root.hovered(); }
+        context => { root.context(); }
 
         Rectangle {
             y: parent.height * 0.55;
             height: parent.height * 0.45;
             background: @linear-gradient(180deg, #00000000 0%, #00000099 100%);
+        }
+        if root.data.badge != "": Rectangle {
+            x: Space.sm;
+            y: Space.sm;
+            width: lbadge.preferred-width + Space.sm * 2 - 2px;
+            height: lbadge.preferred-height + Space.xxs * 2;
+            border-radius: Radius.xs;
+            background: Palette.accent;
+            lbadge := Text {
+                text: root.data.badge;
+                font-size: Type.micro;
+                font-weight: Type.heavy;
+                letter-spacing: 1px;
+                color: Palette.on-accent;
+            }
         }
         if root.data.progress >= 0: ProgressBar {
             x: Space.md;
