@@ -8,14 +8,23 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use support::{MockServer, Route, fixture};
 
-fn addon(server: &MockServer, id: &str, manifest: serde_json::Value, enabled: bool) -> InstalledAddon {
+fn addon(
+    server: &MockServer,
+    id: &str,
+    manifest: serde_json::Value,
+    enabled: bool,
+) -> InstalledAddon {
     let mut m = manifest;
     m["id"] = json!(id);
     m["version"] = json!("1.0.0");
     m["name"] = json!(format!("Add-on {id}"));
     let manifest: Manifest = serde_json::from_value(m).unwrap();
     validate_manifest(&manifest).unwrap();
-    InstalledAddon { transport_url: server.url(&format!("/{id}/manifest.json")), manifest, enabled }
+    InstalledAddon {
+        transport_url: server.url(&format!("/{id}/manifest.json")),
+        manifest,
+        enabled,
+    }
 }
 
 fn stream_manifest(prefixes: &[&str]) -> serde_json::Value {
@@ -56,18 +65,39 @@ async fn setup() -> (MockServer, Vec<InstalledAddon>) {
         addon(&s, "broken", stream_manifest(&["tt"]), true),
         addon(&s, "off", stream_manifest(&["tt"]), false),
     ];
-    s.route("/alpha/catalog/movie/top.json", Route::json(fixture("catalog.json")));
-    s.route("/alpha/catalog/movie/search/search=film.json", Route::json(fixture("catalog.json")));
-    s.route("/beta/catalog/movie/new.json", Route::json(fixture("catalog_beta.json")));
+    s.route(
+        "/alpha/catalog/movie/top.json",
+        Route::json(fixture("catalog.json")),
+    );
+    s.route(
+        "/alpha/catalog/movie/search/search=film.json",
+        Route::json(fixture("catalog.json")),
+    );
+    s.route(
+        "/beta/catalog/movie/new.json",
+        Route::json(fixture("catalog_beta.json")),
+    );
     s.route(
         "/alpha/meta/movie/tt0000001.json",
         Route::json(r#"{"meta":{"id":"tt0000001","type":"movie","name":"Example Film"}}"#),
     );
-    s.route("/alpha/stream/movie/tt0000001.json", Route::json(fixture("streams_alpha.json")));
-    s.route("/beta/stream/movie/tt0000001.json", Route::json(fixture("streams_beta.json")));
-    s.route("/slow/stream/movie/tt0000001.json", Route::json(fixture("streams_beta.json")).delayed(Duration::from_secs(3)));
+    s.route(
+        "/alpha/stream/movie/tt0000001.json",
+        Route::json(fixture("streams_alpha.json")),
+    );
+    s.route(
+        "/beta/stream/movie/tt0000001.json",
+        Route::json(fixture("streams_beta.json")),
+    );
+    s.route(
+        "/slow/stream/movie/tt0000001.json",
+        Route::json(fixture("streams_beta.json")).delayed(Duration::from_secs(3)),
+    );
     s.route("/broken/stream/movie/tt0000001.json", Route::status(500));
-    s.route("/off/stream/movie/tt0000001.json", Route::json(fixture("streams_beta.json")));
+    s.route(
+        "/off/stream/movie/tt0000001.json",
+        Route::json(fixture("streams_beta.json")),
+    );
     (s, addons)
 }
 
@@ -80,25 +110,49 @@ async fn streams_are_tagged_and_failures_isolated() {
     let (s, addons) = setup().await;
     let started = Instant::now();
     let agg = aggregator().streams(&addons, "movie", "tt0000001").await;
-    assert!(started.elapsed() < Duration::from_secs(2), "requests run in parallel with a timeout");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "requests run in parallel with a timeout"
+    );
 
-    let ok: Vec<_> = agg.results.iter().map(|t| (t.addon_id.as_str(), t.value.len())).collect();
+    let ok: Vec<_> = agg
+        .results
+        .iter()
+        .map(|t| (t.addon_id.as_str(), t.value.len()))
+        .collect();
     assert_eq!(ok, [("alpha", 2), ("beta", 2)]);
     assert_eq!(agg.results[1].addon_name, "Add-on beta");
 
-    let mut errs: Vec<_> = agg.errors.iter().map(|e| (e.addon_id.as_str(), e.kind.clone())).collect();
+    let mut errs: Vec<_> = agg
+        .errors
+        .iter()
+        .map(|e| (e.addon_id.as_str(), e.kind.clone()))
+        .collect();
     errs.sort_by_key(|e| e.0);
     assert_eq!(errs[0].0, "broken");
-    assert!(matches!(&errs[0].1, FailureKind::Request(m) if m.contains("500")), "{:?}", errs[0].1);
-    assert_eq!(errs[1], ("slow", FailureKind::Timeout(Duration::from_millis(500))));
+    assert!(
+        matches!(&errs[0].1, FailureKind::Request(m) if m.contains("500")),
+        "{:?}",
+        errs[0].1
+    );
+    assert_eq!(
+        errs[1],
+        ("slow", FailureKind::Timeout(Duration::from_millis(500)))
+    );
     assert_eq!(agg.errors.len(), 2);
     assert_eq!(agg.errors[0].request, "stream/movie/tt0000001");
 
-    assert_eq!(s.hits("/gamma/stream/movie/tt0000001.json"), 0, "id prefix not supported");
+    assert_eq!(
+        s.hits("/gamma/stream/movie/tt0000001.json"),
+        0,
+        "id prefix not supported"
+    );
     assert_eq!(s.hits("/off/stream/movie/tt0000001.json"), 0, "disabled");
 
     // Series: beta's stream resource is movie-only.
-    let series = aggregator().streams(&addons, "series", "tt0000001:1:1").await;
+    let series = aggregator()
+        .streams(&addons, "series", "tt0000001:1:1")
+        .await;
     assert_eq!(s.hits("/beta/stream/series/tt0000001:1:1.json"), 0);
     assert!(series.results.is_empty());
 }
@@ -114,19 +168,47 @@ async fn ranked_aggregated_streams() {
     let ranked = rank_by(flat, |s| &s.stream, &cached, &RankingConfig::default());
     let summary: Vec<_> = ranked
         .iter()
-        .map(|r| (r.item.addon_id.as_str(), r.attrs.cached, r.attrs.resolution, r.attrs.codec))
+        .map(|r| {
+            (
+                r.item.addon_id.as_str(),
+                r.attrs.cached,
+                r.attrs.resolution,
+                r.attrs.codec,
+            )
+        })
         .collect();
     assert_eq!(
         summary,
         [
             ("beta", true, Some(Resolution::P1080), Some(VideoCodec::Av1)),
-            ("alpha", false, Some(Resolution::P2160), Some(VideoCodec::Hevc)),
-            ("beta", false, Some(Resolution::P1080), Some(VideoCodec::H264)),
-            ("alpha", false, Some(Resolution::P720), Some(VideoCodec::H264)),
+            (
+                "alpha",
+                false,
+                Some(Resolution::P2160),
+                Some(VideoCodec::Hevc)
+            ),
+            (
+                "beta",
+                false,
+                Some(Resolution::P1080),
+                Some(VideoCodec::H264)
+            ),
+            (
+                "alpha",
+                false,
+                Some(Resolution::P720),
+                Some(VideoCodec::H264)
+            ),
         ]
     );
-    assert_eq!(ranked[1].attrs.badges(), ["4K", "HDR10", "HEVC", "15.0 GB", "DD+", "5.1"]);
-    assert_eq!(ranked[2].attrs.badges(), ["1080p", "H.264", "9.8 GB", "AAC", "2.0"]);
+    assert_eq!(
+        ranked[1].attrs.badges(),
+        ["4K", "HDR10", "HEVC", "15.0 GB", "DD+", "5.1"]
+    );
+    assert_eq!(
+        ranked[2].attrs.badges(),
+        ["1080p", "H.264", "9.8 GB", "AAC", "2.0"]
+    );
 }
 
 #[tokio::test]
@@ -136,18 +218,32 @@ async fn catalogs_meta_and_extras() {
     let pages: Vec<_> = agg
         .results
         .iter()
-        .map(|t| (t.addon_id.as_str(), t.value.catalog_id.as_str(), t.value.metas.len()))
+        .map(|t| {
+            (
+                t.addon_id.as_str(),
+                t.value.catalog_id.as_str(),
+                t.value.metas.len(),
+            )
+        })
         .collect();
     // alpha/search needs `search`, so it is skipped without it.
     assert_eq!(pages, [("alpha", "top", 2), ("beta", "new", 1)]);
     assert_eq!(agg.results[0].value.catalog_name.as_deref(), Some("Top"));
     assert!(agg.errors.is_empty());
 
-    let only = aggregator().catalogs(&addons, "movie", Some("new"), &[]).await;
+    let only = aggregator()
+        .catalogs(&addons, "movie", Some("new"), &[])
+        .await;
     assert_eq!(only.results.len(), 1);
 
-    let search = aggregator().catalogs(&addons, "movie", None, &[("search", "film")]).await;
-    let pages: Vec<_> = search.results.iter().map(|t| (t.addon_id.as_str(), t.value.catalog_id.as_str())).collect();
+    let search = aggregator()
+        .catalogs(&addons, "movie", None, &[("search", "film")])
+        .await;
+    let pages: Vec<_> = search
+        .results
+        .iter()
+        .map(|t| (t.addon_id.as_str(), t.value.catalog_id.as_str()))
+        .collect();
     assert_eq!(pages, [("alpha", "search")]);
 
     // beta declares a series catalog but serves nothing: reported, not fatal.
@@ -165,9 +261,19 @@ async fn catalogs_meta_and_extras() {
 #[tokio::test]
 async fn subtitles_are_aggregated() {
     let s = MockServer::start().await;
-    let addons = vec![addon(&s, "subs", json!({ "types": ["movie"], "resources": ["subtitles"] }), true)];
-    s.route("/subs/subtitles/movie/tt0000001.json", Route::json(fixture("subtitles.json")));
-    let agg = aggregator().subtitles(&addons, "movie", "tt0000001", &[]).await;
+    let addons = vec![addon(
+        &s,
+        "subs",
+        json!({ "types": ["movie"], "resources": ["subtitles"] }),
+        true,
+    )];
+    s.route(
+        "/subs/subtitles/movie/tt0000001.json",
+        Route::json(fixture("subtitles.json")),
+    );
+    let agg = aggregator()
+        .subtitles(&addons, "movie", "tt0000001", &[])
+        .await;
     assert_eq!(agg.results[0].value.len(), 2);
     assert_eq!(agg.results[0].value[1].lang, "nld");
 }
@@ -185,7 +291,11 @@ async fn cache_respects_max_age() {
     }
     assert_eq!(s.hits("/alpha/stream/movie/tt0000001.json"), 1);
     assert_eq!(s.hits("/beta/stream/movie/tt0000001.json"), 1);
-    assert_eq!(s.hits("/broken/stream/movie/tt0000001.json"), 3, "errors are not cached");
+    assert_eq!(
+        s.hits("/broken/stream/movie/tt0000001.json"),
+        3,
+        "errors are not cached"
+    );
 
     // beta's catalog says cacheMaxAge 0: never cached.
     for _ in 0..2 {
@@ -213,7 +323,10 @@ async fn stale_error_and_stale_revalidate() {
     assert_eq!(s.hits(path), 1);
 
     // Add-on back up: the live answer replaces the stale entry.
-    s.route(path, Route::json(r#"{"streams":[],"cacheMaxAge":10,"staleRevalidate":100000}"#));
+    s.route(
+        path,
+        Route::json(r#"{"streams":[],"cacheMaxAge":10,"staleRevalidate":100000}"#),
+    );
     let r = agg.streams(&addons, "movie", "tt1").await;
     assert!(r.results[0].value.is_empty());
     assert_eq!(s.hits(path), 2);
@@ -225,7 +338,11 @@ async fn stale_error_and_stale_revalidate() {
     let r = agg.streams(&addons, "movie", "tt1").await;
     assert_eq!(r.results[0].value.len(), 1, "stale value served");
     for _ in 0..50 {
-        if s.hits(path) == 3 && cache.load(&url).is_some_and(|e| e.body["streams"].as_array().unwrap().is_empty()) {
+        if s.hits(path) == 3
+            && cache
+                .load(&url)
+                .is_some_and(|e| e.body["streams"].as_array().unwrap().is_empty())
+        {
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -240,7 +357,12 @@ async fn stale_error_and_stale_revalidate() {
 async fn live_cinemeta() {
     let dir = tempfile::tempdir().unwrap();
     let mut m = AddonManager::open(dir.path(), reqwest::Client::new()).unwrap();
-    m.install("https://v3-cinemeta.strem.io/manifest.json", OnDuplicate::Reject).await.unwrap();
+    m.install(
+        "https://v3-cinemeta.strem.io/manifest.json",
+        OnDuplicate::Reject,
+    )
+    .await
+    .unwrap();
     let agg = Aggregator::new(reqwest::Client::new());
     let cat = agg.catalogs(m.addons(), "movie", Some("top"), &[]).await;
     assert!(cat.errors.is_empty(), "{:?}", cat.errors);

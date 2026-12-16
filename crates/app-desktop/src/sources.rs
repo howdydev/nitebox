@@ -4,9 +4,12 @@
 //! no network I/O or image decoding ever happens on the UI thread.
 
 use crate::catalog::{self, Catalog};
-use futures_util::StreamExt;
 use crate::detail::StreamRow;
-use mp_core::addons::{AddonManager, Aggregator, CachePolicy, CatalogPage, MetaItem, OnDuplicate, RankingConfig, ResponseCache, StreamSource};
+use futures_util::StreamExt;
+use mp_core::addons::{
+    AddonManager, Aggregator, CachePolicy, CatalogPage, MetaItem, OnDuplicate, RankingConfig,
+    ResponseCache, StreamSource,
+};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -21,14 +24,20 @@ pub const BACKDROP_SIZE: (u32, u32) = (1280, 720);
 static ART_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
 
 pub fn set_art_scale(k: f32) {
-    ART_SCALE.store(k.clamp(0.5, 4.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+    ART_SCALE.store(
+        k.clamp(0.5, 4.0).to_bits(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 /// `base` scaled for the current screen, never below `base` (small windows
 /// still get full-quality art) and capped at 2x.
 pub fn scaled(base: (u32, u32)) -> (u32, u32) {
     let k = f32::from_bits(ART_SCALE.load(std::sync::atomic::Ordering::Relaxed)).clamp(1.0, 2.0);
-    ((base.0 as f32 * k).round() as u32, (base.1 as f32 * k).round() as u32)
+    (
+        (base.0 as f32 * k).round() as u32,
+        (base.1 as f32 * k).round() as u32,
+    )
 }
 
 /// Posters downloaded at once.
@@ -42,11 +51,24 @@ pub enum Request {
     /// Fetch a backdrop for an item.
     Backdrop { item: u32, url: String },
     /// Full meta (description, episodes) for the detail page.
-    Meta { item: u32, type_: String, id: String },
+    Meta {
+        item: u32,
+        type_: String,
+        id: String,
+    },
     /// Ranked streams for a movie (`key` None) or an episode (`key` = video id).
-    Streams { item: u32, key: Option<String>, type_: String, id: String },
+    Streams {
+        item: u32,
+        key: Option<String>,
+        type_: String,
+        id: String,
+    },
     /// An episode thumbnail for the detail page.
-    Thumb { item: u32, index: usize, url: String },
+    Thumb {
+        item: u32,
+        index: usize,
+        url: String,
+    },
 }
 
 pub enum Event {
@@ -56,13 +78,32 @@ pub enum Event {
     Home(Catalog),
     /// Every enabled add-on failed (offline, timeouts...).
     LoadFailed(String),
-    Installed { name: String },
+    Installed {
+        name: String,
+    },
     InstallFailed(String),
-    Poster { item: u32, image: SharedPixelBuffer<Rgba8Pixel> },
-    Backdrop { item: u32, image: SharedPixelBuffer<Rgba8Pixel> },
-    Meta { item: u32, result: Result<Box<MetaItem>, String> },
-    Streams { item: u32, key: Option<String>, result: Result<Vec<StreamRow>, String> },
-    Thumb { item: u32, index: usize, image: SharedPixelBuffer<Rgba8Pixel> },
+    Poster {
+        item: u32,
+        image: SharedPixelBuffer<Rgba8Pixel>,
+    },
+    Backdrop {
+        item: u32,
+        image: SharedPixelBuffer<Rgba8Pixel>,
+    },
+    Meta {
+        item: u32,
+        result: Result<Box<MetaItem>, String>,
+    },
+    Streams {
+        item: u32,
+        key: Option<String>,
+        result: Result<Vec<StreamRow>, String>,
+    },
+    Thumb {
+        item: u32,
+        index: usize,
+        image: SharedPixelBuffer<Rgba8Pixel>,
+    },
 }
 
 /// Episode thumbnails (16:9), drawn at most ~400 px wide at 1080p.
@@ -74,12 +115,16 @@ pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("MP_DATA_DIR") {
         return PathBuf::from(d);
     }
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("media-player")
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("media-player")
 }
 
 /// Start the worker. `wake` is called after each event is queued, so the UI
 /// can poll right away instead of on a busy timer.
-pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> (mpsc::Sender<Request>, mpsc::Receiver<Event>) {
+pub fn spawn(
+    wake: impl Fn() + Send + Sync + 'static,
+) -> (mpsc::Sender<Request>, mpsc::Receiver<Event>) {
     let (req_tx, req_rx) = mpsc::channel::<Request>();
     let (ev_tx, ev_rx) = mpsc::channel::<Event>();
     std::thread::Builder::new()
@@ -123,17 +168,29 @@ impl Worker {
             .user_agent(concat!("media-player/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
-        let agg = Aggregator::new(http.clone()).with_cache(ResponseCache::new(dir.join("cache"), CachePolicy::default()));
+        let agg = Aggregator::new(http.clone()).with_cache(ResponseCache::new(
+            dir.join("cache"),
+            CachePolicy::default(),
+        ));
         Self { dir, http, agg }
     }
 
-    async fn handle(&self, req: Request, rt: &tokio::runtime::Runtime, send: impl Fn(Event) -> bool + Clone + Send + Sync + 'static) {
+    async fn handle(
+        &self,
+        req: Request,
+        rt: &tokio::runtime::Runtime,
+        send: impl Fn(Event) -> bool + Clone + Send + Sync + 'static,
+    ) {
         match req {
             Request::LoadHome => self.load_home(rt, send).await,
             Request::Install(url) => {
                 let result = async {
-                    let mut mgr = AddonManager::open(&self.dir, self.http.clone()).map_err(|e| e.to_string())?;
-                    let (id, _) = mgr.install(url.trim(), OnDuplicate::Update).await.map_err(|e| e.to_string())?;
+                    let mut mgr = AddonManager::open(&self.dir, self.http.clone())
+                        .map_err(|e| e.to_string())?;
+                    let (id, _) = mgr
+                        .install(url.trim(), OnDuplicate::Update)
+                        .await
+                        .map_err(|e| e.to_string())?;
                     Ok::<_, String>(mgr.get(&id).map_or(id, |a| a.manifest.name.clone()))
                 }
                 .await;
@@ -156,7 +213,12 @@ impl Worker {
                     send(Event::Meta { item, result });
                 });
             }
-            Request::Streams { item, key, type_, id } => {
+            Request::Streams {
+                item,
+                key,
+                type_,
+                id,
+            } => {
                 let w = self.clone();
                 rt.spawn(async move {
                     let result = w.streams(&type_, &id).await;
@@ -192,10 +254,18 @@ impl Worker {
     async fn meta(&self, type_: &str, id: &str) -> Result<MetaItem, String> {
         let addons = self.enabled_addons()?;
         let agg = self.agg.meta(&addons, type_, id).await;
-        let best = agg.results.into_iter().map(|t| t.value).enumerate().max_by_key(|(i, m)| (m.videos.len(), usize::MAX - i));
+        let best = agg
+            .results
+            .into_iter()
+            .map(|t| t.value)
+            .enumerate()
+            .max_by_key(|(i, m)| (m.videos.len(), usize::MAX - i));
         match best {
             Some((_, m)) => Ok(m),
-            None => Err(agg.errors.first().map_or_else(|| "no add-on describes this title".to_owned(), ToString::to_string)),
+            None => Err(agg.errors.first().map_or_else(
+                || "no add-on describes this title".to_owned(),
+                ToString::to_string,
+            )),
         }
     }
 
@@ -208,11 +278,23 @@ impl Worker {
         {
             return Err(e.to_string());
         }
-        let ranked = mp_core::addons::rank_by(flat, |s| &s.stream, &Default::default(), &RankingConfig::default());
-        Ok(ranked.into_iter().map(|r| stream_row(r.item, r.attrs.badges())).collect())
+        let ranked = mp_core::addons::rank_by(
+            flat,
+            |s| &s.stream,
+            &Default::default(),
+            &RankingConfig::default(),
+        );
+        Ok(ranked
+            .into_iter()
+            .map(|r| stream_row(r.item, r.attrs.badges()))
+            .collect())
     }
 
-    async fn load_home(&self, rt: &tokio::runtime::Runtime, send: impl Fn(Event) -> bool + Clone + Send + Sync + 'static) {
+    async fn load_home(
+        &self,
+        rt: &tokio::runtime::Runtime,
+        send: impl Fn(Event) -> bool + Clone + Send + Sync + 'static,
+    ) {
         let mgr = match AddonManager::open(&self.dir, self.http.clone()) {
             Ok(m) => m,
             Err(e) => {
@@ -236,7 +318,9 @@ impl Worker {
             }
         }
         let results = futures_util::future::join_all(
-            types.iter().map(|t| async { (t.clone(), self.agg.catalogs(&addons, t, None, &[]).await) }),
+            types
+                .iter()
+                .map(|t| async { (t.clone(), self.agg.catalogs(&addons, t, None, &[]).await) }),
         )
         .await;
 
@@ -246,14 +330,20 @@ impl Worker {
         for (type_, agg) in results {
             errors.extend(agg.errors.iter().map(|e| e.to_string()));
             for tagged in agg.results {
-                let Some(ai) = addons.iter().position(|a| a.manifest.id == tagged.addon_id) else { continue };
+                let Some(ai) = addons.iter().position(|a| a.manifest.id == tagged.addon_id) else {
+                    continue;
+                };
                 let ci = addons[ai]
                     .manifest
                     .catalogs
                     .iter()
                     .position(|c| c.id == tagged.value.catalog_id && c.type_ == type_)
                     .unwrap_or(usize::MAX);
-                let title = catalog::row_title(tagged.value.catalog_name.as_deref(), &type_, &tagged.addon_name);
+                let title = catalog::row_title(
+                    tagged.value.catalog_name.as_deref(),
+                    &type_,
+                    &tagged.addon_name,
+                );
                 pages.push((ai, ci, title, tagged.value));
             }
         }
@@ -263,7 +353,10 @@ impl Worker {
         }
         let catalog = Catalog::from_pages(pages.into_iter().map(|(_, _, t, p)| (t, p)).collect());
         if catalog.rows.is_empty() {
-            let why = errors.first().cloned().unwrap_or_else(|| "the installed add-ons returned no catalogs".into());
+            let why = errors
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "the installed add-ons returned no catalogs".into());
             send(Event::LoadFailed(why));
             return;
         }
@@ -275,9 +368,18 @@ impl Worker {
             .iter()
             .flat_map(|r| r.entries.iter().map(|e| e.item))
             .filter(|id| seen.insert(*id))
-            .filter_map(|id| catalog.item(id).and_then(|i| i.poster_url.clone()).map(|u| (id, u)))
+            .filter_map(|id| {
+                catalog
+                    .item(id)
+                    .and_then(|i| i.poster_url.clone())
+                    .map(|u| (id, u))
+            })
             .collect();
-        tracing::info!(rows = catalog.rows.len(), items = catalog.items.len(), "home catalog loaded");
+        tracing::info!(
+            rows = catalog.rows.len(),
+            items = catalog.items.len(),
+            "home catalog loaded"
+        );
         if !send(Event::Home(catalog)) {
             return;
         }
@@ -302,16 +404,35 @@ impl Worker {
 
 /// Download, decode and scale an image to cover `size`. Decoding runs on a
 /// blocking thread.
-async fn fetch_image(http: &reqwest::Client, url: &str, size: (u32, u32)) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
-    let bytes = async { http.get(url).send().await?.error_for_status()?.bytes().await }
-        .await
-        .map_err(|e| tracing::debug!("image {url}: {e}"))
-        .ok()?;
+async fn fetch_image(
+    http: &reqwest::Client,
+    url: &str,
+    size: (u32, u32),
+) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let bytes = async {
+        http.get(url)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await
+    }
+    .await
+    .map_err(|e| tracing::debug!("image {url}: {e}"))
+    .ok()?;
     let url = url.to_owned();
     tokio::task::spawn_blocking(move || {
-        let img = image::load_from_memory(&bytes).map_err(|e| tracing::debug!("decode {url}: {e}")).ok()?;
-        let img = img.resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle).to_rgba8();
-        Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height()))
+        let img = image::load_from_memory(&bytes)
+            .map_err(|e| tracing::debug!("decode {url}: {e}"))
+            .ok()?;
+        let img = img
+            .resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle)
+            .to_rgba8();
+        Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+        ))
     })
     .await
     .ok()
@@ -320,8 +441,20 @@ async fn fetch_image(http: &reqwest::Client, url: &str, size: (u32, u32)) -> Opt
 
 /// A ranked add-on stream as a detail-page row.
 fn stream_row(s: mp_core::addons::AddonStream, badges: Vec<String>) -> StreamRow {
-    let one_line = |t: &str| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ");
-    let name = s.stream.name.as_deref().map(one_line).filter(|n| !n.is_empty()).unwrap_or_else(|| s.addon_name.clone());
+    let one_line = |t: &str| {
+        t.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    let name = s
+        .stream
+        .name
+        .as_deref()
+        .map(one_line)
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| s.addon_name.clone());
     let detail = s
         .stream
         .title
@@ -334,5 +467,11 @@ fn stream_row(s: mp_core::addons::AddonStream, badges: Vec<String>) -> StreamRow
         StreamSource::Url { url } => Some(url.clone()),
         _ => None,
     };
-    StreamRow { addon: s.addon_name, name, detail, badges, url }
+    StreamRow {
+        addon: s.addon_name,
+        name,
+        detail,
+        badges,
+        url,
+    }
 }

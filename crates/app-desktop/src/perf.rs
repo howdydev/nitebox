@@ -64,7 +64,11 @@ fn probe() {
         s.last_probe = Some(now);
         let start = *s.window_start.get_or_insert(now);
         if now.duration_since(start) >= Duration::from_secs(1) {
-            let avg = if s.frames > 0 { s.render_total / s.frames } else { Duration::ZERO };
+            let avg = if s.frames > 0 {
+                s.render_total / s.frames
+            } else {
+                Duration::ZERO
+            };
             tracing::info!(
                 target: "frame_stats",
                 "frames/s={} render avg={:.1}ms max={:.1}ms loop-gap max={:.1}ms",
@@ -73,7 +77,11 @@ fn probe() {
                 s.render_max.as_secs_f64() * 1e3,
                 s.loop_gap_max.as_secs_f64() * 1e3,
             );
-            *s = FrameStats { window_start: Some(now), last_probe: Some(now), ..Default::default() };
+            *s = FrameStats {
+                window_start: Some(now),
+                last_probe: Some(now),
+                ..Default::default()
+            };
         }
     });
 }

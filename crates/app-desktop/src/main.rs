@@ -19,12 +19,12 @@ mod sources;
 
 use detail::{Detail, DetailAction, Load};
 use home::{Home, HomeAction, Mode};
-use menu::{Menu, MenuAction, MenuOutcome, MenuState};
-use sources::{Event, Request};
 use input::Command;
+use menu::{Menu, MenuAction, MenuOutcome, MenuState};
 use mp_core::player::{GlRenderer, Player};
 use session::{Effect, Panel, Reported, Session};
 use slint::{ModelRc, SharedString, VecModel};
+use sources::{Event, Request};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -196,7 +196,9 @@ impl App {
     /// Run a closure on the session, apply its effects and re-render.
     fn with_session(&mut self, f: impl FnOnce(&mut Session) -> Vec<Effect>) {
         let Some(ui) = self.ui() else { return };
-        let Some(s) = self.session.as_mut() else { return };
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
         let fx = f(s);
         self.apply(&ui, fx);
         self.render_player(&ui);
@@ -207,15 +209,33 @@ impl App {
             HomeAction::None => {}
             HomeAction::Install => self.install(ui),
             HomeAction::Play { item, episode } => self.play(ui, item, episode, None, None),
-            HomeAction::Details { item, episode, progress } => self.open_detail(ui, item, episode, progress),
-            HomeAction::Menu { item, episode, progress, at_pointer } => self.open_menu(ui, item, episode, progress, at_pointer),
+            HomeAction::Details {
+                item,
+                episode,
+                progress,
+            } => self.open_detail(ui, item, episode, progress),
+            HomeAction::Menu {
+                item,
+                episode,
+                progress,
+                at_pointer,
+            } => self.open_menu(ui, item, episode, progress, at_pointer),
         }
     }
 
     /// Start playback. `url`: a resolved stream; otherwise the test video.
     /// `episodes`: the episode list when the detail page has a real one.
-    fn play(&mut self, ui: &AppWindow, item: u32, episode: Option<(u8, u8)>, url: Option<String>, episodes: Option<Vec<catalog::Episode>>) {
-        let Some(it) = self.home.item(item).cloned() else { return };
+    fn play(
+        &mut self,
+        ui: &AppWindow,
+        item: u32,
+        episode: Option<(u8, u8)>,
+        url: Option<String>,
+        episodes: Option<Vec<catalog::Episode>>,
+    ) {
+        let Some(it) = self.home.item(item).cloned() else {
+            return;
+        };
         self.current_url = match url {
             Some(u) => u,
             None => {
@@ -229,9 +249,19 @@ impl App {
         let index = episode
             .and_then(|(s, n)| episodes.iter().position(|e| e.season == s && e.number == n))
             .or((!episodes.is_empty()).then_some(0));
-        let movie_line = format!("Film · {} · {}", it.year, catalog::fmt_runtime(it.runtime_min));
+        let movie_line = format!(
+            "Film · {} · {}",
+            it.year,
+            catalog::fmt_runtime(it.runtime_min)
+        );
         let mock_duration = f64::from(it.runtime_min) * 60.0;
-        self.session = Some(Session::new(it.title.to_owned(), movie_line, episodes, index, mock_duration));
+        self.session = Some(Session::new(
+            it.title.to_owned(),
+            movie_line,
+            episodes,
+            index,
+            mock_duration,
+        ));
         self.playing_item = item;
         self.last_tick = Instant::now();
         ui.set_player_open(true);
@@ -265,17 +295,34 @@ impl App {
 
     // ---- detail page -------------------------------------------------------
 
-    fn open_detail(&mut self, ui: &AppWindow, item: u32, episode: Option<(u8, u8)>, progress: Option<f32>) {
-        let Some(it) = self.home.item(item).cloned() else { return };
+    fn open_detail(
+        &mut self,
+        ui: &AppWindow,
+        item: u32,
+        episode: Option<(u8, u8)>,
+        progress: Option<f32>,
+    ) {
+        let Some(it) = self.home.item(item).cloned() else {
+            return;
+        };
         let mut d = Detail::new(&it, episode, progress);
         self.detail_thumbs.clear();
         self.thumbs_requested.clear();
         self.home.request_backdrop(item);
         match (&it.source, &self.requests) {
             (Some((type_, id)), Some(tx)) => {
-                let _ = tx.send(Request::Meta { item, type_: type_.clone(), id: id.clone() });
+                let _ = tx.send(Request::Meta {
+                    item,
+                    type_: type_.clone(),
+                    id: id.clone(),
+                });
                 if matches!(it.kind, catalog::Kind::Movie) {
-                    let _ = tx.send(Request::Streams { item, key: None, type_: type_.clone(), id: id.clone() });
+                    let _ = tx.send(Request::Streams {
+                        item,
+                        key: None,
+                        type_: type_.clone(),
+                        id: id.clone(),
+                    });
                 }
             }
             _ => {
@@ -298,14 +345,19 @@ impl App {
     }
 
     fn detail_action(&mut self, ui: &AppWindow, action: DetailAction) {
-        let Some(d) = self.detail.as_ref() else { return };
+        let Some(d) = self.detail.as_ref() else {
+            return;
+        };
         let item = d.item;
         match action {
             DetailAction::None => {}
             DetailAction::Close => self.close_detail(ui),
             DetailAction::Play { episode, stream } => {
-                let url = stream.and_then(|i| d.streams.get(i)).and_then(|s| s.url.clone());
-                let episodes = (!d.episodes.is_empty()).then(|| d.episodes.iter().map(|e| e.as_episode()).collect());
+                let url = stream
+                    .and_then(|i| d.streams.get(i))
+                    .and_then(|s| s.url.clone());
+                let episodes = (!d.episodes.is_empty())
+                    .then(|| d.episodes.iter().map(|e| e.as_episode()).collect());
                 self.play(ui, item, episode, url, episodes);
             }
             DetailAction::ToggleList => self.home.toggle_list(ui, item),
@@ -316,50 +368,60 @@ impl App {
 
     /// Ask for the streams of the detail page's current selection.
     fn request_streams(&mut self) {
-        let Some(d) = self.detail.as_mut() else { return };
+        let Some(d) = self.detail.as_mut() else {
+            return;
+        };
         let ep = d.selected_episode().cloned();
         match (&d.source, &self.requests) {
             (Some((type_, id)), Some(tx)) => {
                 let key = ep.as_ref().and_then(|e| e.video_id.clone());
                 let id = key.clone().unwrap_or_else(|| id.clone());
-                let _ = tx.send(Request::Streams { item: d.item, key, type_: type_.clone(), id });
+                let _ = tx.send(Request::Streams {
+                    item: d.item,
+                    key,
+                    type_: type_.clone(),
+                    id,
+                });
             }
             _ => {
                 let item = d.item;
-                d.set_streams(Ok(detail::sample_streams(item, ep.map(|e| (e.season, e.number)))));
+                d.set_streams(Ok(detail::sample_streams(
+                    item,
+                    ep.map(|e| (e.season, e.number)),
+                )));
             }
         }
     }
 
     fn detail_event(&mut self, ui: &AppWindow, ev: Event) {
-        let Some(d) = self.detail.as_mut() else { return };
+        let Some(d) = self.detail.as_mut() else {
+            return;
+        };
         match ev {
-            Event::Meta { item, result } if item == d.item => {
-                match result {
-                    Ok(m) => {
-                        if let Some(desc) = m.description.as_ref().filter(|t| !t.trim().is_empty()) {
-                            d.description = desc.clone();
-                        }
-                        let backdrop = m.background.clone().filter(|u| u.starts_with("http"));
-                        d.set_episodes(detail::episodes_from_meta(&m));
-                        if d.kind_series {
-                            self.request_streams();
-                        }
-                        if let (Some(url), Some(tx)) = (backdrop, &self.requests)
-                            && !self.home.art.backdrop.contains_key(&item)
-                        {
-                            let _ = tx.send(Request::Backdrop { item, url });
-                        }
+            Event::Meta { item, result } if item == d.item => match result {
+                Ok(m) => {
+                    if let Some(desc) = m.description.as_ref().filter(|t| !t.trim().is_empty()) {
+                        d.description = desc.clone();
                     }
-                    Err(e) => {
-                        tracing::warn!("meta: {e}");
-                        d.meta_failed(e);
-                        if d.kind_series {
-                            d.set_streams(Err("This add-on didn't list the episodes.".into()));
-                        }
+                    let backdrop = m.background.clone().filter(|u| u.starts_with("http"));
+                    d.set_episodes(detail::episodes_from_meta(&m));
+                    if d.kind_series {
+                        self.request_streams();
+                    }
+                    if let (Some(url), Some(tx)) = (backdrop, &self.requests)
+                        && !self.home.art.backdrop.contains_key(&item)
+                    {
+                        let _ = tx.send(Request::Backdrop { item, url });
                     }
                 }
-            }
+                Err(e) => {
+                    tracing::warn!("meta: {e}");
+                    d.meta_failed(e);
+                    if d.kind_series {
+                        d.set_streams(Err("This add-on didn't list the episodes.".into()));
+                    }
+                }
+            },
             Event::Streams { item, key, result } if item == d.item => {
                 let current = d.selected_episode().and_then(|e| e.video_id.clone());
                 if key == current {
@@ -367,7 +429,8 @@ impl App {
                 }
             }
             Event::Thumb { item, index, image } if item == d.item => {
-                self.detail_thumbs.insert(index, slint::Image::from_rgba8(image));
+                self.detail_thumbs
+                    .insert(index, slint::Image::from_rgba8(image));
             }
             _ => return,
         }
@@ -375,8 +438,12 @@ impl App {
     }
 
     fn render_detail(&mut self, ui: &AppWindow) {
-        let Some(d) = self.detail.as_ref() else { return };
-        let Some(it) = self.home.item(d.item) else { return };
+        let Some(d) = self.detail.as_ref() else {
+            return;
+        };
+        let Some(it) = self.home.item(d.item) else {
+            return;
+        };
         let art = &self.home.art;
         let eyebrow = match (d.progress, d.kind_series) {
             (Some(p), false) => format!("CONTINUE  ·  {}% WATCHED", (p * 100.0).round()),
@@ -396,11 +463,20 @@ impl App {
                 if let Some(url) = d.episodes[i].thumb_url.clone()
                     && self.thumbs_requested.insert(i)
                 {
-                    let _ = tx.send(Request::Thumb { item: d.item, index: i, url });
+                    let _ = tx.send(Request::Thumb {
+                        item: d.item,
+                        index: i,
+                        url,
+                    });
                 }
             }
         }
-        let fallback = art.backdrop.get(&d.item).or_else(|| art.thumb.get(&d.item)).cloned().unwrap_or_default();
+        let fallback = art
+            .backdrop
+            .get(&d.item)
+            .or_else(|| art.thumb.get(&d.item))
+            .cloned()
+            .unwrap_or_default();
         let episodes: Vec<CardData> = season_eps
             .iter()
             .map(|&i| {
@@ -409,26 +485,57 @@ impl App {
                     .detail_thumbs
                     .get(&i)
                     .cloned()
-                    .or_else(|| (d.source.is_none()).then(|| art.thumb.get(&((d.item * 7 + i as u32) % 36 + 1)).cloned()).flatten())
+                    .or_else(|| {
+                        (d.source.is_none())
+                            .then(|| art.thumb.get(&((d.item * 7 + i as u32) % 36 + 1)).cloned())
+                            .flatten()
+                    })
                     .unwrap_or_else(|| fallback.clone());
                 let selected = d.selected == Some(i);
                 CardData {
                     title: format!("{}. {}", e.number, e.title).into(),
-                    subtitle: e.released.clone().unwrap_or_else(|| if it.runtime_min > 0 { catalog::fmt_runtime(it.runtime_min) } else { String::new() }).into(),
-                    badge: if selected { "SELECTED".into() } else { SharedString::new() },
+                    subtitle: e
+                        .released
+                        .clone()
+                        .unwrap_or_else(|| {
+                            if it.runtime_min > 0 {
+                                catalog::fmt_runtime(it.runtime_min)
+                            } else {
+                                String::new()
+                            }
+                        })
+                        .into(),
+                    badge: if selected {
+                        "SELECTED".into()
+                    } else {
+                        SharedString::new()
+                    },
                     art: img,
-                    progress: if selected { d.progress.unwrap_or(-1.0) } else { -1.0 },
+                    progress: if selected {
+                        d.progress.unwrap_or(-1.0)
+                    } else {
+                        -1.0
+                    },
                 }
             })
             .collect();
-        let selected_in_season = d.selected.and_then(|s| season_eps.iter().position(|&i| i == s)).map_or(-1, |p| p as i32);
+        let selected_in_season = d
+            .selected
+            .and_then(|s| season_eps.iter().position(|&i| i == s))
+            .map_or(-1, |p| p as i32);
         let (streams_heading, overview) = match d.selected_episode() {
-            Some(e) => (format!("Streams  ·  S{} E{}  ·  {}", e.season, e.number, e.title), e.overview.clone()),
+            Some(e) => (
+                format!("Streams  ·  S{} E{}  ·  {}", e.season, e.number, e.title),
+                e.overview.clone(),
+            ),
             None => ("Streams".to_owned(), String::new()),
         };
         let (streams_state, streams_message) = match &d.streams_load {
             Load::Loading => (1, String::new()),
-            Load::Ready if d.streams.is_empty() => (2, "No streams found. Add-ons that provide streams will list them here.".to_owned()),
+            Load::Ready if d.streams.is_empty() => (
+                2,
+                "No streams found. Add-ons that provide streams will list them here.".to_owned(),
+            ),
             Load::Ready => (0, String::new()),
             Load::Failed(e) => (2, format!("Couldn't load streams: {e}")),
         };
@@ -439,11 +546,22 @@ impl App {
                 addon: s.addon.as_str().into(),
                 name: s.name.as_str().into(),
                 detail: s.detail.as_str().into(),
-                badges: ModelRc::new(VecModel::from(s.badges.iter().map(SharedString::from).collect::<Vec<_>>())),
+                badges: ModelRc::new(VecModel::from(
+                    s.badges.iter().map(SharedString::from).collect::<Vec<_>>(),
+                )),
             })
             .collect();
-        let seasons: Vec<SharedString> =
-            d.seasons.iter().map(|&s| if s == 0 { "Specials".into() } else { format!("Season {s}").into() }).collect();
+        let seasons: Vec<SharedString> = d
+            .seasons
+            .iter()
+            .map(|&s| {
+                if s == 0 {
+                    "Specials".into()
+                } else {
+                    format!("Season {s}").into()
+                }
+            })
+            .collect();
         ui.set_detail(DetailView {
             open: true,
             eyebrow: eyebrow.into(),
@@ -475,17 +593,43 @@ impl App {
 
     // ---- context menu ------------------------------------------------------
 
-    fn open_menu(&mut self, ui: &AppWindow, item: u32, episode: Option<(u8, u8)>, progress: Option<f32>, at_pointer: bool) {
-        let Some(it) = self.home.item(item) else { return };
-        let state = MenuState { resume: progress.is_some(), in_list: self.home.in_list(item), watched: self.home.watched(item) };
-        self.menu = Some(Menu::new(item, episode, it.title.clone(), it.meta_line(), state, at_pointer));
+    fn open_menu(
+        &mut self,
+        ui: &AppWindow,
+        item: u32,
+        episode: Option<(u8, u8)>,
+        progress: Option<f32>,
+        at_pointer: bool,
+    ) {
+        let Some(it) = self.home.item(item) else {
+            return;
+        };
+        let state = MenuState {
+            resume: progress.is_some(),
+            in_list: self.home.in_list(item),
+            watched: self.home.watched(item),
+        };
+        self.menu = Some(Menu::new(
+            item,
+            episode,
+            it.title.clone(),
+            it.meta_line(),
+            state,
+            at_pointer,
+        ));
         self.render_menu(ui);
     }
 
     fn render_menu(&self, ui: &AppWindow) {
         let Some(m) = self.menu.as_ref() else { return };
-        let items: Vec<MenuItemData> =
-            m.entries.iter().map(|e| MenuItemData { label: e.label.as_str().into(), icon: e.icon.into() }).collect();
+        let items: Vec<MenuItemData> = m
+            .entries
+            .iter()
+            .map(|e| MenuItemData {
+                label: e.label.as_str().into(),
+                icon: e.icon.into(),
+            })
+            .collect();
         ui.set_menu(MenuView {
             open: true,
             at_pointer: m.at_pointer,
@@ -493,7 +637,12 @@ impl App {
             subtitle: m.subtitle.as_str().into(),
             items: ModelRc::new(VecModel::from(items)),
         });
-        set_focus(ui, FocusScopeId::Menu, focus::Focus::new(m.focused(), 0), true);
+        set_focus(
+            ui,
+            FocusScopeId::Menu,
+            focus::Focus::new(m.focused(), 0),
+            true,
+        );
     }
 
     fn close_menu(&mut self, ui: &AppWindow) {
@@ -590,7 +739,9 @@ impl App {
         let looks_ok = url.starts_with("https://") || url.starts_with("http://");
         if !looks_ok {
             ui.set_install_error(true);
-            ui.set_install_message("Enter the add-on's manifest URL, starting with https://".into());
+            ui.set_install_message(
+                "Enter the add-on's manifest URL, starting with https://".into(),
+            );
             return;
         }
         ui.set_install_error(false);
@@ -634,7 +785,9 @@ impl App {
                     self.render_detail(ui);
                 }
             }
-            ev @ (Event::Meta { .. } | Event::Streams { .. } | Event::Thumb { .. }) => self.detail_event(ui, ev),
+            ev @ (Event::Meta { .. } | Event::Streams { .. } | Event::Thumb { .. }) => {
+                self.detail_event(ui, ev)
+            }
         }
     }
 
@@ -650,11 +803,20 @@ impl App {
             .and_then(|f| f.parse::<f64>().ok())
             .map_or_else(|| "23.976 (mock)".into(), |f| format!("{f:.3}"));
         let codec = get("video-codec").unwrap_or_else(|| "HEVC Main 10 (mock)".into());
-        let hwdec = get("hwdec-current").unwrap_or_else(|| if real { "no".into() } else { "d3d11va (mock)".into() });
+        let hwdec = get("hwdec-current").unwrap_or_else(|| {
+            if real {
+                "no".into()
+            } else {
+                "d3d11va (mock)".into()
+            }
+        });
         let dropped = get("frame-drop-count").unwrap_or_else(|| "0 (mock)".into());
         let bitrate = get("video-bitrate")
             .and_then(|b| b.parse::<f64>().ok())
-            .map_or_else(|| "18.4 Mb/s (mock)".into(), |b| format!("{:.1} Mb/s", b / 1e6));
+            .map_or_else(
+                || "18.4 Mb/s (mock)".into(),
+                |b| format!("{:.1} Mb/s", b / 1e6),
+            );
         let audio = &session::AUDIO_TRACKS[s.audio];
         [
             ("Resolution", res),
@@ -667,20 +829,32 @@ impl App {
             ("Speed", session::speed_label(session::SPEEDS[s.speed])),
         ]
         .into_iter()
-        .map(|(l, v)| StatLine { label: l.into(), value: v.into() })
+        .map(|(l, v)| StatLine {
+            label: l.into(),
+            value: v.into(),
+        })
         .collect()
     }
 
     fn render_player(&self, ui: &AppWindow) {
-        let Some(s) = self.session.as_ref() else { return };
+        let Some(s) = self.session.as_ref() else {
+            return;
+        };
         let art = &self.home.art;
-        let thumb = art.thumb.get(&self.playing_item).cloned().unwrap_or_default();
+        let thumb = art
+            .thumb
+            .get(&self.playing_item)
+            .cloned()
+            .unwrap_or_default();
         let episode_line = match s.current_episode() {
             Some(e) => format!("S{} · E{} · {}", e.season, e.number, e.title),
             None => s.movie_line.clone(),
         };
         let (next_title, next_line) = match s.next_episode() {
-            Some(e) => (e.title.clone(), format!("S{} · E{} · {}", e.season, e.number, s.title)),
+            Some(e) => (
+                e.title.clone(),
+                format!("S{} · E{} · {}", e.season, e.number, s.title),
+            ),
             None => (String::new(), String::new()),
         };
         let panel_title = match s.panel {
@@ -692,11 +866,19 @@ impl App {
         let panel_items: Vec<PanelItem> = s
             .panel_items()
             .into_iter()
-            .map(|(label, detail, selected)| PanelItem { label: label.into(), detail: detail.into(), selected })
+            .map(|(label, detail, selected)| PanelItem {
+                label: label.into(),
+                detail: detail.into(),
+                selected,
+            })
             .collect();
         let chapters: Vec<f32> = s.chapters().into_iter().map(|c| c as f32).collect();
         // Next-episode art: a neighbouring seed so it differs from the current one.
-        let next_art = art.thumb.get(&(self.playing_item % 36 + 1)).cloned().unwrap_or_default();
+        let next_art = art
+            .thumb
+            .get(&(self.playing_item % 36 + 1))
+            .cloned()
+            .unwrap_or_default();
         let sub = &session::SUBTITLE_TRACKS[s.subtitles];
         let audio = &session::AUDIO_TRACKS[s.audio];
 
@@ -737,9 +919,19 @@ impl App {
         });
 
         if s.panel != Panel::None {
-            set_focus(ui, FocusScopeId::Panel, s.panel_focus.focus().unwrap_or_default(), true);
+            set_focus(
+                ui,
+                FocusScopeId::Panel,
+                s.panel_focus.focus().unwrap_or_default(),
+                true,
+            );
         } else {
-            set_focus(ui, FocusScopeId::Player, s.focus.focus().unwrap_or_default(), s.focus_active && s.overlay);
+            set_focus(
+                ui,
+                FocusScopeId::Player,
+                s.focus.focus().unwrap_or_default(),
+                s.focus_active && s.overlay,
+            );
         }
     }
 }
@@ -767,8 +959,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `--mock` (or MP_MOCK_CATALOG=1) shows the built-in mock catalog with
     // generated art instead of add-on catalogs: a development fallback.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mock = args.iter().any(|a| a == "--mock") || std::env::var("MP_MOCK_CATALOG").is_ok_and(|v| v == "1");
-    let video_url = args.iter().find(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| DEFAULT_VIDEO.to_owned());
+    let mock = args.iter().any(|a| a == "--mock")
+        || std::env::var("MP_MOCK_CATALOG").is_ok_and(|v| v == "1");
+    let video_url = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_VIDEO.to_owned());
 
     // Dev aid for screenshots and testing: MP_WINDOW_SIZE=1920x1080.
     if let Some((w, h)) = std::env::var("MP_WINDOW_SIZE").ok().and_then(|v| {
@@ -790,7 +987,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!(data_dir = %sources::data_dir().display(), "loading add-ons");
         let (tx, rx) = sources::spawn(|| {});
         let _ = tx.send(Request::LoadHome);
-        (Home::placeholder(Mode::Loading, tx.clone()), Some(tx), Some(rx), None)
+        (
+            Home::placeholder(Mode::Loading, tx.clone()),
+            Some(tx),
+            Some(rx),
+            None,
+        )
     };
     home.install(&ui);
     // Dev aid for automated UI tests: pre-fill the add-on URL field.
@@ -820,67 +1022,71 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let weak = ui.as_weak();
         let player = player.clone();
         let renderer = renderer.clone();
-        ui.window().set_rendering_notifier(move |state, api| match state {
-            slint::RenderingState::RenderingSetup => {
-                let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
-                    tracing::error!("renderer is not OpenGL; video disabled");
-                    return;
-                };
-                let weak = weak.clone();
-                let on_update = move || {
+        ui.window()
+            .set_rendering_notifier(move |state, api| match state {
+                slint::RenderingState::RenderingSetup => {
+                    let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
+                        tracing::error!("renderer is not OpenGL; video disabled");
+                        return;
+                    };
                     let weak = weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = weak.upgrade()
-                            && ui.get_player_open()
-                        {
-                            ui.window().request_redraw();
+                    let on_update = move || {
+                        let weak = weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak.upgrade()
+                                && ui.get_player_open()
+                            {
+                                ui.window().request_redraw();
+                            }
+                        });
+                    };
+                    match player.create_gl_renderer(get_proc_address, on_update) {
+                        Ok(r) => {
+                            *renderer.borrow_mut() = Some(r);
+                            renderer_ready.set(true);
+                            if let Some(url) = pending_url.borrow_mut().take()
+                                && let Err(e) = player.load(&url)
+                            {
+                                tracing::error!("load {url}: {e}");
+                            }
                         }
-                    });
-                };
-                match player.create_gl_renderer(get_proc_address, on_update) {
-                    Ok(r) => {
-                        *renderer.borrow_mut() = Some(r);
-                        renderer_ready.set(true);
-                        if let Some(url) = pending_url.borrow_mut().take()
-                            && let Err(e) = player.load(&url)
-                        {
-                            tracing::error!("load {url}: {e}");
-                        }
-                    }
-                    Err(e) => tracing::error!("mpv render context: {e}"),
-                }
-            }
-            slint::RenderingState::BeforeRendering => {
-                perf::frame_begin();
-                // Only draw video while the player is open; the home screen
-                // is opaque and would cover it anyway.
-                if let (Some(r), Some(ui)) = (renderer.borrow().as_ref(), weak.upgrade())
-                    && ui.get_player_open()
-                {
-                    let size = ui.window().size();
-                    if let Err(e) = r.render(size.width, size.height) {
-                        tracing::warn!("render: {e}");
+                        Err(e) => tracing::error!("mpv render context: {e}"),
                     }
                 }
-            }
-            slint::RenderingState::AfterRendering => {
-                perf::frame_end();
-                if let Some(r) = renderer.borrow().as_ref() {
-                    r.report_swap();
+                slint::RenderingState::BeforeRendering => {
+                    perf::frame_begin();
+                    // Only draw video while the player is open; the home screen
+                    // is opaque and would cover it anyway.
+                    if let (Some(r), Some(ui)) = (renderer.borrow().as_ref(), weak.upgrade())
+                        && ui.get_player_open()
+                    {
+                        let size = ui.window().size();
+                        if let Err(e) = r.render(size.width, size.height) {
+                            tracing::warn!("render: {e}");
+                        }
+                    }
                 }
-            }
-            slint::RenderingState::RenderingTeardown => {
-                renderer.borrow_mut().take();
-                renderer_ready.set(false);
-            }
-            _ => {}
-        })?;
+                slint::RenderingState::AfterRendering => {
+                    perf::frame_end();
+                    if let Some(r) = renderer.borrow().as_ref() {
+                        r.report_swap();
+                    }
+                }
+                slint::RenderingState::RenderingTeardown => {
+                    renderer.borrow_mut().take();
+                    renderer_ready.set(false);
+                }
+                _ => {}
+            })?;
     }
 
     // Input: keyboard (and, later, gamepad) commands, hover and click.
     {
         let a = app.clone();
-        ui.on_key(move |k| a.try_borrow_mut().is_ok_and(|mut a| a.command(Command::from(k))));
+        ui.on_key(move |k| {
+            a.try_borrow_mut()
+                .is_ok_and(|mut a| a.command(Command::from(k)))
+        });
     }
     {
         let focus = ui.global::<FocusState>();
@@ -906,7 +1112,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let hb = ui.global::<HomeBridge>();
         let a = app.clone();
-        hb.on_field_key(move |k| a.try_borrow_mut().is_ok_and(|mut a| a.command(Command::from(k))));
+        hb.on_field_key(move |k| {
+            a.try_borrow_mut()
+                .is_ok_and(|mut a| a.command(Command::from(k)))
+        });
         let a = app.clone();
         hb.on_dismiss_menu(move || {
             if let Ok(mut a) = a.try_borrow_mut()
@@ -986,34 +1195,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tick_timer = slint::Timer::default();
     {
         let a = app.clone();
-        tick_timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
-            if let Ok(mut a) = a.try_borrow_mut() {
-                a.tick();
-            }
-        });
+        tick_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(100),
+            move || {
+                if let Ok(mut a) = a.try_borrow_mut() {
+                    a.tick();
+                }
+            },
+        );
     }
 
     // Artwork and catalogs arrive from worker threads.
     let worker_timer = slint::Timer::default();
     {
         let a = app.clone();
-        worker_timer.start(slint::TimerMode::Repeated, Duration::from_millis(40), move || {
-            let Ok(mut a) = a.try_borrow_mut() else { return };
-            let Some(ui) = a.ui() else { return };
-            let size = ui.window().size();
-            sources::set_art_scale((size.width as f32 / 1920.0).min(size.height as f32 / 1080.0));
-            if let Some(rx) = &backdrops {
-                while let Ok((id, buf)) = rx.try_recv() {
-                    a.home.add_backdrop(&ui, id, buf);
+        worker_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(40),
+            move || {
+                let Ok(mut a) = a.try_borrow_mut() else {
+                    return;
+                };
+                let Some(ui) = a.ui() else { return };
+                let size = ui.window().size();
+                sources::set_art_scale(
+                    (size.width as f32 / 1920.0).min(size.height as f32 / 1080.0),
+                );
+                if let Some(rx) = &backdrops {
+                    while let Ok((id, buf)) = rx.try_recv() {
+                        a.home.add_backdrop(&ui, id, buf);
+                    }
                 }
-            }
-            if let Some(rx) = &events {
-                // Bounded per tick so a burst of posters never stalls a frame.
-                for ev in rx.try_iter().take(24) {
-                    a.source_event(&ui, ev);
+                if let Some(rx) = &events {
+                    // Bounded per tick so a burst of posters never stalls a frame.
+                    for ev in rx.try_iter().take(24) {
+                        a.source_event(&ui, ev);
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     // Gamepads: polled every frame-ish; commands go through the same path
@@ -1023,17 +1244,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let a = app.clone();
         let mut pads = gamepad::Gamepads::new();
         if pads.active() {
-            pad_timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), move || {
-                let cmds = pads.poll(Instant::now());
-                if cmds.is_empty() {
-                    return;
-                }
-                if let Ok(mut a) = a.try_borrow_mut() {
-                    for c in cmds {
-                        a.command(c);
+            pad_timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(16),
+                move || {
+                    let cmds = pads.poll(Instant::now());
+                    if cmds.is_empty() {
+                        return;
                     }
-                }
-            });
+                    if let Ok(mut a) = a.try_borrow_mut() {
+                        for c in cmds {
+                            a.command(c);
+                        }
+                    }
+                },
+            );
         }
     }
 

@@ -4,9 +4,9 @@ use crate::art::{self, Framing};
 use crate::catalog::{Catalog, Entry, Item, Kind, RowStyle};
 use crate::focus::{Focus, FocusModel, Move};
 use crate::input::Command;
+use crate::sources::Request;
 use crate::{AppWindow, CardData, HeroData, RowData};
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
-use crate::sources::Request;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -54,14 +54,20 @@ pub const BACKDROP_SIZE: (u32, u32) = (960, 540);
 
 impl ArtSet {
     pub fn empty() -> Self {
-        Self { poster: HashMap::new(), thumb: HashMap::new(), backdrop: HashMap::new() }
+        Self {
+            poster: HashMap::new(),
+            thumb: HashMap::new(),
+            backdrop: HashMap::new(),
+        }
     }
 
     /// Render posters and thumbnails in parallel (a fraction of a second,
     /// even in debug builds).
     pub fn generate(catalog: &Catalog) -> Self {
         let ids: Vec<u32> = catalog.items.iter().map(|i| i.id).collect();
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
+        let threads = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .clamp(1, 16);
         let chunk = ids.len().div_ceil(threads).max(1);
         let buffers: Vec<_> = std::thread::scope(|s| {
             let handles: Vec<_> = ids
@@ -71,15 +77,26 @@ impl ArtSet {
                         part.iter()
                             .map(|&id| {
                                 let seed = u64::from(id);
-                                (id, art::render(seed, 240, 360, Framing::Poster), art::render(seed, 400, 225, Framing::Thumb))
+                                (
+                                    id,
+                                    art::render(seed, 240, 360, Framing::Poster),
+                                    art::render(seed, 400, 225, Framing::Thumb),
+                                )
                             })
                             .collect::<Vec<_>>()
                     })
                 })
                 .collect();
-            handles.into_iter().flat_map(|h| h.join().expect("art thread")).collect()
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().expect("art thread"))
+                .collect()
         });
-        let mut set = Self { poster: HashMap::new(), thumb: HashMap::new(), backdrop: HashMap::new() };
+        let mut set = Self {
+            poster: HashMap::new(),
+            thumb: HashMap::new(),
+            backdrop: HashMap::new(),
+        };
         for (id, p, t) in buffers {
             set.poster.insert(id, Image::from_rgba8(p));
             set.thumb.insert(id, Image::from_rgba8(t));
@@ -89,16 +106,23 @@ impl ArtSet {
 
     /// Render full-size backdrops on worker threads, roughly in `order`.
     /// Results arrive on the returned channel; the UI thread polls it.
-    pub fn spawn_backdrops(order: Vec<u32>) -> mpsc::Receiver<(u32, SharedPixelBuffer<Rgba8Pixel>)> {
+    pub fn spawn_backdrops(
+        order: Vec<u32>,
+    ) -> mpsc::Receiver<(u32, SharedPixelBuffer<Rgba8Pixel>)> {
         let (tx, rx) = mpsc::channel();
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
+        let threads = std::thread::available_parallelism()
+            .map_or(2, |n| n.get())
+            .clamp(1, 4);
         for t in 0..threads {
             let ids: Vec<u32> = order.iter().copied().skip(t).step_by(threads).collect();
             let tx = tx.clone();
             std::thread::spawn(move || {
                 for id in ids {
                     let (w, h) = BACKDROP_SIZE;
-                    if tx.send((id, art::render(u64::from(id), w, h, Framing::Backdrop))).is_err() {
+                    if tx
+                        .send((id, art::render(u64::from(id), w, h, Framing::Backdrop)))
+                        .is_err()
+                    {
                         return;
                     }
                 }
@@ -115,11 +139,23 @@ type TitleRef = (u32, Option<(u8, u8)>, Option<f32>);
 #[derive(Debug, Clone, PartialEq)]
 pub enum HomeAction {
     None,
-    Play { item: u32, episode: Option<(u8, u8)> },
+    Play {
+        item: u32,
+        episode: Option<(u8, u8)>,
+    },
     /// Open the detail page.
-    Details { item: u32, episode: Option<(u8, u8)>, progress: Option<f32> },
+    Details {
+        item: u32,
+        episode: Option<(u8, u8)>,
+        progress: Option<f32>,
+    },
     /// Open the context menu for a title (at the pointer, or centred).
-    Menu { item: u32, episode: Option<(u8, u8)>, progress: Option<f32>, at_pointer: bool },
+    Menu {
+        item: u32,
+        episode: Option<(u8, u8)>,
+        progress: Option<f32>,
+        at_pointer: bool,
+    },
     /// Install the add-on whose manifest URL is in the field.
     Install,
 }
@@ -149,7 +185,10 @@ pub struct Home {
 impl Home {
     pub fn new(catalog: Catalog, art: ArtSet) -> Self {
         let mut h = Self {
-            catalog: Catalog { items: Vec::new(), rows: Vec::new() },
+            catalog: Catalog {
+                items: Vec::new(),
+                rows: Vec::new(),
+            },
             art,
             focus: FocusModel::new(vec![NAV_LEN]),
             mode: Mode::Ready,
@@ -172,9 +211,21 @@ impl Home {
 
     /// A home screen without rows yet (loading, or no add-ons installed).
     pub fn placeholder(mode: Mode, requests: mpsc::Sender<Request>) -> Self {
-        let mut h = Self::new(Catalog { items: Vec::new(), rows: Vec::new() }, ArtSet::empty());
+        let mut h = Self::new(
+            Catalog {
+                items: Vec::new(),
+                rows: Vec::new(),
+            },
+            ArtSet::empty(),
+        );
         h.requests = Some(requests);
-        h.reset(Catalog { items: Vec::new(), rows: Vec::new() }, mode);
+        h.reset(
+            Catalog {
+                items: Vec::new(),
+                rows: Vec::new(),
+            },
+            mode,
+        );
         h
     }
 
@@ -183,7 +234,11 @@ impl Home {
         let mut lens = vec![NAV_LEN];
         match mode {
             Mode::Ready => {
-                lens.push(if catalog.rows.is_empty() { 0 } else { HERO_BUTTONS });
+                lens.push(if catalog.rows.is_empty() {
+                    0
+                } else {
+                    HERO_BUTTONS
+                });
                 lens.extend(catalog.rows.iter().map(|r| r.entries.len()));
             }
             Mode::Loading => lens.push(0),
@@ -195,7 +250,11 @@ impl Home {
             Mode::Empty => self.focus.focus_at(EMPTY_LANE, 0),
             Mode::Loading => false,
         };
-        let first = catalog.rows.first().and_then(|r| r.entries.first()).cloned();
+        let first = catalog
+            .rows
+            .first()
+            .and_then(|r| r.entries.first())
+            .cloned();
         self.hero_item = first.as_ref().map_or(0, |e| e.item);
         self.hero_episode = first.as_ref().and_then(|e| e.episode);
         self.hero_progress = first.as_ref().and_then(|e| e.progress);
@@ -225,7 +284,13 @@ impl Home {
 
     pub fn set_mode(&mut self, ui: &AppWindow, mode: Mode) {
         self.art = ArtSet::empty();
-        self.reset(Catalog { items: Vec::new(), rows: Vec::new() }, mode);
+        self.reset(
+            Catalog {
+                items: Vec::new(),
+                rows: Vec::new(),
+            },
+            mode,
+        );
         self.install(ui);
     }
 
@@ -235,7 +300,12 @@ impl Home {
 
     /// Watch progress of a title on the home rows, if it is being watched.
     pub fn progress_of(&self, id: u32, episode: Option<(u8, u8)>) -> Option<f32> {
-        self.catalog.rows.iter().flat_map(|r| &r.entries).find(|e| e.item == id && e.episode == episode).and_then(|e| e.progress)
+        self.catalog
+            .rows
+            .iter()
+            .flat_map(|r| &r.entries)
+            .find(|e| e.item == id && e.episode == episode)
+            .and_then(|e| e.progress)
     }
 
     pub fn in_list(&self, id: u32) -> bool {
@@ -267,7 +337,11 @@ impl Home {
         if let Some(e) = self.entry_at(f) {
             return Some((e.item, e.episode, e.progress));
         }
-        (f.lane == HERO_LANE && self.item(self.hero_item).is_some()).then_some((self.hero_item, self.hero_episode, self.hero_progress))
+        (f.lane == HERO_LANE && self.item(self.hero_item).is_some()).then_some((
+            self.hero_item,
+            self.hero_episode,
+            self.hero_progress,
+        ))
     }
 
     /// Right-click on a card: focus it and open its menu at the pointer.
@@ -275,7 +349,12 @@ impl Home {
         self.focus.focus_at(lane, col);
         self.sync(ui);
         match self.entry_at(Focus::new(lane, col)) {
-            Some(e) => HomeAction::Menu { item: e.item, episode: e.episode, progress: e.progress, at_pointer: true },
+            Some(e) => HomeAction::Menu {
+                item: e.item,
+                episode: e.episode,
+                progress: e.progress,
+                at_pointer: true,
+            },
             None => HomeAction::None,
         }
     }
@@ -299,7 +378,11 @@ impl Home {
             .iter()
             .map(|row| {
                 let landscape = row.style == RowStyle::Landscape;
-                let cards: Vec<CardData> = row.entries.iter().filter_map(|e| self.card(e, landscape)).collect();
+                let cards: Vec<CardData> = row
+                    .entries
+                    .iter()
+                    .filter_map(|e| self.card(e, landscape))
+                    .collect();
                 let model = Rc::new(VecModel::from(cards));
                 row_cards.push(model.clone());
                 let data = RowData {
@@ -323,7 +406,11 @@ impl Home {
 
     fn card(&self, e: &Entry, landscape: bool) -> Option<CardData> {
         let item = self.item(e.item)?;
-        let art = if landscape { &self.art.thumb } else { &self.art.poster };
+        let art = if landscape {
+            &self.art.thumb
+        } else {
+            &self.art.poster
+        };
         let subtitle = if landscape {
             let left = e.progress.map(|p| {
                 let min = ((1.0 - p) * f32::from(item.runtime_min)).round().max(1.0) as u16;
@@ -337,9 +424,17 @@ impl Home {
             }
         } else {
             let year = (item.year > 0).then(|| item.year.to_string());
-            [year, item.genres.first().cloned()].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+            [year, item.genres.first().cloned()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ")
         };
-        let badge = if !landscape && item.year >= 2026 { "NEW" } else { "" };
+        let badge = if !landscape && item.year >= 2026 {
+            "NEW"
+        } else {
+            ""
+        };
         Some(CardData {
             title: item.title.as_str().into(),
             subtitle: subtitle.into(),
@@ -351,7 +446,11 @@ impl Home {
 
     /// Initial push of everything to the window.
     pub fn install(&mut self, ui: &AppWindow) {
-        ui.set_tabs(ModelRc::new(VecModel::from(TABS.iter().map(|&t| t.into()).collect::<Vec<slint::SharedString>>())));
+        ui.set_tabs(ModelRc::new(VecModel::from(
+            TABS.iter()
+                .map(|&t| t.into())
+                .collect::<Vec<slint::SharedString>>(),
+        )));
         ui.set_rows(self.row_models());
         ui.set_home_state(self.mode.ui_state());
         self.sync(ui);
@@ -382,7 +481,12 @@ impl Home {
             }
             Command::Menu => {
                 let action = match self.focused_title() {
-                    Some((item, episode, progress)) => HomeAction::Menu { item, episode, progress, at_pointer: false },
+                    Some((item, episode, progress)) => HomeAction::Menu {
+                        item,
+                        episode,
+                        progress,
+                        at_pointer: false,
+                    },
                     None => HomeAction::None,
                 };
                 return (true, action);
@@ -397,7 +501,9 @@ impl Home {
 
     /// Back: first to the start of the row, then up to the nav bar.
     fn back(&mut self) -> bool {
-        let Some(f) = self.focus.focus() else { return false };
+        let Some(f) = self.focus.focus() else {
+            return false;
+        };
         if f.lane >= FIRST_ROW_LANE && f.col > 0 {
             self.focus.focus_at(f.lane, 0)
         } else if f.lane != NAV_LANE {
@@ -420,7 +526,9 @@ impl Home {
     }
 
     fn activate(&mut self, ui: &AppWindow) -> HomeAction {
-        let Some(f) = self.focus.focus() else { return HomeAction::None };
+        let Some(f) = self.focus.focus() else {
+            return HomeAction::None;
+        };
         match f.lane {
             NAV_LANE if f.col < TABS.len() => {
                 self.active_tab = f.col;
@@ -428,15 +536,33 @@ impl Home {
                 HomeAction::None
             }
             NAV_LANE => {
-                tracing::info!("{} is not implemented yet", if f.col == TABS.len() { "search" } else { "settings" });
+                tracing::info!(
+                    "{} is not implemented yet",
+                    if f.col == TABS.len() {
+                        "search"
+                    } else {
+                        "settings"
+                    }
+                );
                 HomeAction::None
             }
             EMPTY_LANE if self.mode == Mode::Empty => {
-                if f.col == 1 { HomeAction::Install } else { HomeAction::None }
+                if f.col == 1 {
+                    HomeAction::Install
+                } else {
+                    HomeAction::None
+                }
             }
             HERO_LANE => match f.col {
-                0 => HomeAction::Play { item: self.hero_item, episode: self.hero_episode },
-                1 => HomeAction::Details { item: self.hero_item, episode: self.hero_episode, progress: self.hero_progress },
+                0 => HomeAction::Play {
+                    item: self.hero_item,
+                    episode: self.hero_episode,
+                },
+                1 => HomeAction::Details {
+                    item: self.hero_item,
+                    episode: self.hero_episode,
+                    progress: self.hero_progress,
+                },
                 _ => {
                     self.toggle_list(ui, self.hero_item);
                     HomeAction::None
@@ -444,8 +570,15 @@ impl Home {
             },
             // Continue watching resumes; any other card opens its details.
             _ => match self.entry_at(f) {
-                Some(e) if e.progress.is_some() => HomeAction::Play { item: e.item, episode: e.episode },
-                Some(e) => HomeAction::Details { item: e.item, episode: e.episode, progress: e.progress },
+                Some(e) if e.progress.is_some() => HomeAction::Play {
+                    item: e.item,
+                    episode: e.episode,
+                },
+                Some(e) => HomeAction::Details {
+                    item: e.item,
+                    episode: e.episode,
+                    progress: e.progress,
+                },
                 None => HomeAction::None,
             },
         }
@@ -516,7 +649,9 @@ impl Home {
     /// Ask the network worker for an item's backdrop (real items only).
     pub fn request_backdrop(&mut self, id: u32) {
         let Some(tx) = &self.requests else { return };
-        let Some(url) = self.catalog.item(id).and_then(|i| i.backdrop_url.clone()) else { return };
+        let Some(url) = self.catalog.item(id).and_then(|i| i.backdrop_url.clone()) else {
+            return;
+        };
         if self.requested_backdrops.insert(id) {
             let _ = tx.send(Request::Backdrop { item: id, url });
         }
@@ -525,8 +660,18 @@ impl Home {
     /// Prefetch backdrops for the items next to the focused one.
     fn prefetch_neighbours(&mut self) {
         let Some(f) = self.focus.focus() else { return };
-        let Some(row) = f.lane.checked_sub(FIRST_ROW_LANE).and_then(|r| self.catalog.rows.get(r)) else { return };
-        let ids: Vec<u32> = [f.col.wrapping_sub(1), f.col + 1].iter().filter_map(|&c| row.entries.get(c)).map(|e| e.item).collect();
+        let Some(row) = f
+            .lane
+            .checked_sub(FIRST_ROW_LANE)
+            .and_then(|r| self.catalog.rows.get(r))
+        else {
+            return;
+        };
+        let ids: Vec<u32> = [f.col.wrapping_sub(1), f.col + 1]
+            .iter()
+            .filter_map(|&c| row.entries.get(c))
+            .map(|e| e.item)
+            .collect();
         for id in ids {
             self.request_backdrop(id);
         }
@@ -537,7 +682,9 @@ impl Home {
         let img = Image::from_rgba8(buf);
         self.art.poster.insert(id, img.clone());
         for &(r, c) in self.cells.get(&id).map(Vec::as_slice).unwrap_or_default() {
-            let Some(model) = self.row_cards.get(r) else { continue };
+            let Some(model) = self.row_cards.get(r) else {
+                continue;
+            };
             if let Some(mut card) = model.row_data(c) {
                 card.art = img.clone();
                 model.set_row_data(c, card);
@@ -556,9 +703,17 @@ impl Home {
     /// Item ids in the order their backdrops are likely needed.
     pub fn backdrop_order(&self) -> Vec<u32> {
         let mut seen = HashSet::new();
-        let rows = self.catalog.rows.iter().flat_map(|r| r.entries.iter().map(|e| e.item));
+        let rows = self
+            .catalog
+            .rows
+            .iter()
+            .flat_map(|r| r.entries.iter().map(|e| e.item));
         let rest = self.catalog.items.iter().map(|i| i.id);
-        std::iter::once(self.hero_item).chain(rows).chain(rest).filter(|id| seen.insert(*id)).collect()
+        std::iter::once(self.hero_item)
+            .chain(rows)
+            .chain(rest)
+            .filter(|id| seen.insert(*id))
+            .collect()
     }
 }
 
@@ -568,7 +723,11 @@ mod tests {
     use crate::catalog;
 
     fn home() -> Home {
-        let art = ArtSet { poster: HashMap::new(), thumb: HashMap::new(), backdrop: HashMap::new() };
+        let art = ArtSet {
+            poster: HashMap::new(),
+            thumb: HashMap::new(),
+            backdrop: HashMap::new(),
+        };
         Home::new(catalog::mock(), art)
     }
 
@@ -623,7 +782,9 @@ const WHEEL_IDLE_RESET: std::time::Duration = std::time::Duration::from_millis(3
 impl WheelSteps {
     /// Feed a vertical delta (pixels, positive = down). Returns -1, 0 or 1.
     pub fn push(&mut self, delta: f32, now: std::time::Instant) -> i32 {
-        let idle = self.last_event.is_none_or(|t| now.duration_since(t) > WHEEL_IDLE_RESET);
+        let idle = self
+            .last_event
+            .is_none_or(|t| now.duration_since(t) > WHEEL_IDLE_RESET);
         if idle || (self.acc != 0.0 && self.acc.signum() != delta.signum()) {
             self.acc = 0.0;
         }
@@ -632,7 +793,10 @@ impl WheelSteps {
         if self.acc.abs() < WHEEL_STEP {
             return 0;
         }
-        if self.last_step.is_some_and(|t| now.duration_since(t) < WHEEL_MIN_GAP) {
+        if self
+            .last_step
+            .is_some_and(|t| now.duration_since(t) < WHEEL_MIN_GAP)
+        {
             // Too soon: keep at most one pending step.
             self.acc = self.acc.clamp(-WHEEL_STEP, WHEEL_STEP);
             return 0;
@@ -674,7 +838,15 @@ mod wheel_tests {
         let mut w = WheelSteps::default();
         let t = Instant::now();
         assert_eq!(w.push(30.0, t), 0);
-        assert_eq!(w.push(-30.0, t + Duration::from_millis(10)), 0, "reversal drops the partial step");
-        assert_eq!(w.push(30.0, t + Duration::from_millis(1000)), 0, "idle resets");
+        assert_eq!(
+            w.push(-30.0, t + Duration::from_millis(10)),
+            0,
+            "reversal drops the partial step"
+        );
+        assert_eq!(
+            w.push(30.0, t + Duration::from_millis(1000)),
+            0,
+            "idle resets"
+        );
     }
 }

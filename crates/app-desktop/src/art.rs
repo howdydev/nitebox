@@ -28,7 +28,11 @@ struct Rgb(f32, f32, f32);
 impl Rgb {
     fn mix(self, o: Rgb, t: f32) -> Rgb {
         let t = t.clamp(0.0, 1.0);
-        Rgb(self.0 + (o.0 - self.0) * t, self.1 + (o.1 - self.1) * t, self.2 + (o.2 - self.2) * t)
+        Rgb(
+            self.0 + (o.0 - self.0) * t,
+            self.1 + (o.1 - self.1) * t,
+            self.2 + (o.2 - self.2) * t,
+        )
     }
     fn scale(self, k: f32) -> Rgb {
         Rgb(self.0 * k, self.1 * k, self.2 * k)
@@ -76,7 +80,8 @@ impl Rng {
 }
 
 fn hash2(x: u32, y: u32, seed: u32) -> f32 {
-    let mut h = x.wrapping_mul(0x8da6_b343) ^ y.wrapping_mul(0xd816_3841) ^ seed.wrapping_mul(0xcb1a_b31f);
+    let mut h =
+        x.wrapping_mul(0x8da6_b343) ^ y.wrapping_mul(0xd816_3841) ^ seed.wrapping_mul(0xcb1a_b31f);
     h ^= h >> 13;
     h = h.wrapping_mul(0x5bd1_e995);
     h ^= h >> 15;
@@ -112,8 +117,16 @@ pub fn render(seed: u64, w: u32, h: u32, framing: Framing) -> SharedPixelBuffer<
         _ => rng.range(0.2, 0.3),
     };
     // Ridge parameters (Horizon).
-    let ridges: Vec<(f32, f32, f32, f32)> =
-        (0..3).map(|i| (0.6 + i as f32 * 0.12, rng.range(3.0, 9.0), rng.range(0.0, std::f32::consts::TAU), rng.range(0.02, 0.05))).collect();
+    let ridges: Vec<(f32, f32, f32, f32)> = (0..3)
+        .map(|i| {
+            (
+                0.6 + i as f32 * 0.12,
+                rng.range(3.0, 9.0),
+                rng.range(0.0, std::f32::consts::TAU),
+                rng.range(0.02, 0.05),
+            )
+        })
+        .collect();
     // Mesh blobs.
     let blobs: Vec<(f32, f32, f32, Rgb)> = (0..4)
         .map(|i| {
@@ -123,7 +136,12 @@ pub fn render(seed: u64, w: u32, h: u32, framing: Framing) -> SharedPixelBuffer<
                 2 => sky_bottom.scale(1.3),
                 _ => hsl(hue + 90.0, 0.6, 0.45),
             };
-            (rng.range(0.0, aspect), rng.range(0.0, 1.0), rng.range(0.25, 0.6), c)
+            (
+                rng.range(0.0, aspect),
+                rng.range(0.0, 1.0),
+                rng.range(0.25, 0.6),
+                c,
+            )
         })
         .collect();
     let band_angle = rng.range(-0.9, 0.9);
@@ -146,21 +164,32 @@ pub fn render(seed: u64, w: u32, h: u32, framing: Framing) -> SharedPixelBuffer<
                 Style::Horizon => {
                     // Glow, sun disc, then layered ridges in front.
                     c = c.mix(glow, 0.55 * (1.0 - smoothstep(0.0, radius * 3.0, d)));
-                    c = c.mix(glow.mix(Rgb(1.0, 0.97, 0.9), 0.35), 1.0 - smoothstep(radius - 0.004, radius + 0.004, d));
+                    c = c.mix(
+                        glow.mix(Rgb(1.0, 0.97, 0.9), 0.35),
+                        1.0 - smoothstep(radius - 0.004, radius + 0.004, d),
+                    );
                     for (i, &(base, freq, phase, amp)) in ridges.iter().enumerate() {
-                        let ridge = base + amp * (u * freq + phase).sin() + amp * 0.5 * (u * freq * 2.3 + phase * 1.7).sin();
+                        let ridge = base
+                            + amp * (u * freq + phase).sin()
+                            + amp * 0.5 * (u * freq * 2.3 + phase * 1.7).sin();
                         if v > ridge {
                             let shade = 0.55 - i as f32 * 0.17;
-                            c = sky_top.mix(shape2, shade.max(0.05)).scale(0.6 + 0.15 * (v - ridge));
+                            c = sky_top
+                                .mix(shape2, shade.max(0.05))
+                                .scale(0.6 + 0.15 * (v - ridge));
                         }
                     }
                 }
                 Style::Orbits => {
                     c = c.mix(glow, 0.35 * (1.0 - smoothstep(0.0, radius * 4.0, d)));
                     let ring = ((d * ring_freq).fract() - 0.5).abs();
-                    let ring_mask = (1.0 - smoothstep(0.02, 0.05, ring)) * (1.0 - smoothstep(radius * 1.2, radius * 4.5, d));
+                    let ring_mask = (1.0 - smoothstep(0.02, 0.05, ring))
+                        * (1.0 - smoothstep(radius * 1.2, radius * 4.5, d));
                     c = c.mix(shape2.mix(glow, 0.3), ring_mask * 0.7);
-                    c = c.mix(glow, 1.0 - smoothstep(radius * 0.5 - 0.004, radius * 0.5 + 0.004, d));
+                    c = c.mix(
+                        glow,
+                        1.0 - smoothstep(radius * 0.5 - 0.004, radius * 0.5 + 0.004, d),
+                    );
                 }
                 Style::Bands => {
                     let t = u * band_angle.cos() + v * band_angle.sin();
@@ -168,7 +197,10 @@ pub fn render(seed: u64, w: u32, h: u32, framing: Framing) -> SharedPixelBuffer<
                     let k = smoothstep(0.45, 0.5, band) - smoothstep(0.9, 0.95, band);
                     c = c.mix(shape2, k * 0.35);
                     c = c.mix(glow, 0.5 * (1.0 - smoothstep(0.0, radius * 2.5, d)));
-                    c = c.mix(glow.mix(Rgb(1.0, 1.0, 1.0), 0.2), 1.0 - smoothstep(radius * 0.8 - 0.004, radius * 0.8 + 0.004, d));
+                    c = c.mix(
+                        glow.mix(Rgb(1.0, 1.0, 1.0), 0.2),
+                        1.0 - smoothstep(radius * 0.8 - 0.004, radius * 0.8 + 0.004, d),
+                    );
                 }
                 Style::Mesh => {
                     for &(bx, by, br, bc) in &blobs {
@@ -176,7 +208,10 @@ pub fn render(seed: u64, w: u32, h: u32, framing: Framing) -> SharedPixelBuffer<
                         c = c.mix(bc, 0.75 * (1.0 - smoothstep(0.0, br, bd)));
                     }
                     let arc = (d - radius * 1.6).abs();
-                    c = c.mix(Rgb(1.0, 1.0, 1.0), 0.5 * (1.0 - smoothstep(0.002, 0.006, arc)));
+                    c = c.mix(
+                        Rgb(1.0, 1.0, 1.0),
+                        0.5 * (1.0 - smoothstep(0.002, 0.006, arc)),
+                    );
                 }
             }
             // Vignette.
@@ -184,9 +219,18 @@ pub fn render(seed: u64, w: u32, h: u32, framing: Framing) -> SharedPixelBuffer<
             let cy = v - 0.5;
             let vig = 1.0 - 0.55 * (cx * cx + cy * cy);
             c = c.scale(vig);
-            let n = if grain { (hash2(x, y, gseed) - 0.5) * 0.035 } else { 0.0 };
+            let n = if grain {
+                (hash2(x, y, gseed) - 0.5) * 0.035
+            } else {
+                0.0
+            };
             let to8 = |f: f32| ((f + n).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            px[(y * w + x) as usize] = Rgba8Pixel { r: to8(c.0), g: to8(c.1), b: to8(c.2), a: 255 };
+            px[(y * w + x) as usize] = Rgba8Pixel {
+                r: to8(c.0),
+                g: to8(c.1),
+                b: to8(c.2),
+                a: 255,
+            };
         }
     }
     buf
@@ -210,8 +254,16 @@ mod tests {
         let b = render(2, 48, 27, Framing::Backdrop);
         assert_ne!(a.as_bytes(), b.as_bytes());
         let px = a.as_slice();
-        let min = px.iter().map(|p| p.r as u32 + p.g as u32 + p.b as u32).min().unwrap();
-        let max = px.iter().map(|p| p.r as u32 + p.g as u32 + p.b as u32).max().unwrap();
+        let min = px
+            .iter()
+            .map(|p| p.r as u32 + p.g as u32 + p.b as u32)
+            .min()
+            .unwrap();
+        let max = px
+            .iter()
+            .map(|p| p.r as u32 + p.g as u32 + p.b as u32)
+            .max()
+            .unwrap();
         assert!(max - min > 30, "image should have visible contrast");
         assert!(px.iter().all(|p| p.a == 255));
     }

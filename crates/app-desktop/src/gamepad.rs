@@ -20,7 +20,10 @@ pub const STICK_PRESS: f32 = 0.55;
 pub const STICK_RELEASE: f32 = 0.35;
 
 fn is_direction(c: Command) -> bool {
-    matches!(c, Command::Up | Command::Down | Command::Left | Command::Right)
+    matches!(
+        c,
+        Command::Up | Command::Down | Command::Left | Command::Right
+    )
 }
 
 /// Auto-repeat for one held direction. Pure timing logic, unit-tested.
@@ -39,7 +42,11 @@ struct Held {
 impl Repeat {
     /// A direction went down: it fires now, and repeats while held.
     pub fn press(&mut self, cmd: Command, now: Instant) {
-        self.held = Some(Held { cmd, since: now, next: now + REPEAT_DELAY });
+        self.held = Some(Held {
+            cmd,
+            since: now,
+            next: now + REPEAT_DELAY,
+        });
     }
 
     /// A direction was released (only clears it if it is the one held).
@@ -65,7 +72,11 @@ impl Repeat {
         if now < h.next {
             return None;
         }
-        let every = if now.duration_since(h.since) >= ACCELERATE_AFTER { REPEAT_FAST } else { REPEAT_EVERY };
+        let every = if now.duration_since(h.since) >= ACCELERATE_AFTER {
+            REPEAT_FAST
+        } else {
+            REPEAT_EVERY
+        };
         h.next = now + every;
         Some(h.cmd)
     }
@@ -90,7 +101,11 @@ impl Stick {
         if let Some(y) = y {
             self.y = y;
         }
-        let threshold = if self.dir.is_some() { STICK_RELEASE } else { STICK_PRESS };
+        let threshold = if self.dir.is_some() {
+            STICK_RELEASE
+        } else {
+            STICK_PRESS
+        };
         let now = stick_direction(self.x, self.y, threshold);
         if now == self.dir {
             return (None, None);
@@ -121,7 +136,11 @@ impl Gamepads {
                 None
             }
         };
-        Self { gilrs, repeat: Repeat::default(), stick: Stick::default() }
+        Self {
+            gilrs,
+            repeat: Repeat::default(),
+            stick: Stick::default(),
+        }
     }
 
     /// Whether repeats may still be pending (keep the poll timer fast).
@@ -132,7 +151,9 @@ impl Gamepads {
     /// Drain pad events and return the commands they produce, in order.
     pub fn poll(&mut self, now: Instant) -> Vec<Command> {
         let mut out = Vec::new();
-        let Some(g) = self.gilrs.as_mut() else { return out };
+        let Some(g) = self.gilrs.as_mut() else {
+            return out;
+        };
         while let Some(gilrs::Event { event, .. }) = g.next_event() {
             use gilrs::EventType as E;
             match event {
@@ -210,7 +231,11 @@ mod tests {
         let t = Instant::now();
         let mut r = Repeat::default();
         r.press(Command::Down, t);
-        assert_eq!(r.due(t + Duration::from_millis(100)), None, "no repeat before the delay");
+        assert_eq!(
+            r.due(t + Duration::from_millis(100)),
+            None,
+            "no repeat before the delay"
+        );
         assert_eq!(r.due(t + REPEAT_DELAY), Some(Command::Down));
         assert_eq!(r.due(t + REPEAT_DELAY + Duration::from_millis(50)), None);
         assert_eq!(r.due(t + REPEAT_DELAY + REPEAT_EVERY), Some(Command::Down));
@@ -245,9 +270,17 @@ mod tests {
     #[test]
     fn stick_has_hysteresis() {
         let mut s = Stick::default();
-        assert_eq!(s.set(Some(0.4), None), (None, None), "below the press threshold");
+        assert_eq!(
+            s.set(Some(0.4), None),
+            (None, None),
+            "below the press threshold"
+        );
         assert_eq!(s.set(Some(0.7), None), (None, Some(Command::Right)));
-        assert_eq!(s.set(Some(0.4), None), (None, None), "still held above the release threshold");
+        assert_eq!(
+            s.set(Some(0.4), None),
+            (None, None),
+            "still held above the release threshold"
+        );
         assert_eq!(s.set(Some(0.2), None), (Some(Command::Right), None));
         assert_eq!(s.set(None, Some(0.9)), (None, Some(Command::Down)));
     }

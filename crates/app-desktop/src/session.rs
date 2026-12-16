@@ -114,20 +114,53 @@ pub struct Track {
 }
 
 pub const AUDIO_TRACKS: &[Track] = &[
-    Track { label: "English", detail: "5.1 surround · Original" },
-    Track { label: "English", detail: "Stereo · Audio description" },
-    Track { label: "Deutsch", detail: "5.1 surround" },
-    Track { label: "Español", detail: "5.1 surround" },
-    Track { label: "Français", detail: "Stereo" },
+    Track {
+        label: "English",
+        detail: "5.1 surround · Original",
+    },
+    Track {
+        label: "English",
+        detail: "Stereo · Audio description",
+    },
+    Track {
+        label: "Deutsch",
+        detail: "5.1 surround",
+    },
+    Track {
+        label: "Español",
+        detail: "5.1 surround",
+    },
+    Track {
+        label: "Français",
+        detail: "Stereo",
+    },
 ];
 
 pub const SUBTITLE_TRACKS: &[Track] = &[
-    Track { label: "Off", detail: "" },
-    Track { label: "English", detail: "Full" },
-    Track { label: "English", detail: "SDH · for the deaf and hard of hearing" },
-    Track { label: "Español", detail: "Full" },
-    Track { label: "Deutsch", detail: "Forced" },
-    Track { label: "Français", detail: "Full" },
+    Track {
+        label: "Off",
+        detail: "",
+    },
+    Track {
+        label: "English",
+        detail: "Full",
+    },
+    Track {
+        label: "English",
+        detail: "SDH · for the deaf and hard of hearing",
+    },
+    Track {
+        label: "Español",
+        detail: "Full",
+    },
+    Track {
+        label: "Deutsch",
+        detail: "Forced",
+    },
+    Track {
+        label: "Français",
+        detail: "Full",
+    },
 ];
 
 #[derive(Debug, Clone)]
@@ -167,7 +200,13 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(title: String, movie_line: String, episodes: Vec<Episode>, episode: Option<usize>, mock_duration: f64) -> Self {
+    pub fn new(
+        title: String,
+        movie_line: String,
+        episodes: Vec<Episode>,
+        episode: Option<usize>,
+        mock_duration: f64,
+    ) -> Self {
         let mut s = Self {
             title,
             movie_line,
@@ -225,7 +264,12 @@ impl Session {
         if self.duration <= 0.0 {
             return Vec::new();
         }
-        vec![self.intro_end(), self.duration * 0.38, self.duration * 0.64, self.duration * 0.9]
+        vec![
+            self.intro_end(),
+            self.duration * 0.38,
+            self.duration * 0.64,
+            self.duration * 0.9,
+        ]
     }
 
     pub fn skip_intro_visible(&self) -> bool {
@@ -237,7 +281,10 @@ impl Session {
     }
 
     pub fn next_card_visible(&self) -> bool {
-        self.next_episode().is_some() && !self.next_dismissed && self.duration > 20.0 && self.remaining() <= NEXT_COUNTDOWN
+        self.next_episode().is_some()
+            && !self.next_dismissed
+            && self.duration > 20.0
+            && self.remaining() <= NEXT_COUNTDOWN
     }
 
     pub fn panel_items(&self) -> Vec<(String, String, bool)> {
@@ -248,7 +295,17 @@ impl Session {
             Panel::Speed => SPEEDS
                 .iter()
                 .enumerate()
-                .map(|(i, &s)| (speed_label(s), if s == 1.0 { "Normal".into() } else { String::new() }, i == self.speed))
+                .map(|(i, &s)| {
+                    (
+                        speed_label(s),
+                        if s == 1.0 {
+                            "Normal".into()
+                        } else {
+                            String::new()
+                        },
+                        i == self.speed,
+                    )
+                })
                 .collect(),
         }
     }
@@ -286,7 +343,11 @@ impl Session {
     /// Handle a command. Returns whether it was used, and the effects.
     pub fn command(&mut self, cmd: Command) -> (bool, Vec<Effect>) {
         // The pad's Menu / Start button is play / pause while watching.
-        let cmd = if cmd == Command::Menu { Command::PlayPause } else { cmd };
+        let cmd = if cmd == Command::Menu {
+            Command::PlayPause
+        } else {
+            cmd
+        };
         let mut fx = Vec::new();
         let was_visible = self.overlay;
         if cmd != Command::Back {
@@ -375,7 +436,9 @@ impl Session {
             Command::Left if on(LANE_SEEK, 0) => self.seek_by(-SEEK_STEP, &mut fx),
             Command::Right if on(LANE_SEEK, 0) => self.seek_by(SEEK_STEP, &mut fx),
             Command::Up if on(LANE_CONTROLS, ctl::VOLUME) => self.volume_by(VOLUME_STEP, &mut fx),
-            Command::Down if on(LANE_CONTROLS, ctl::VOLUME) => self.volume_by(-VOLUME_STEP, &mut fx),
+            Command::Down if on(LANE_CONTROLS, ctl::VOLUME) => {
+                self.volume_by(-VOLUME_STEP, &mut fx)
+            }
             Command::Up => _ = self.focus.go(Move::Up),
             Command::Down => _ = self.focus.go(Move::Down),
             Command::Left => _ = self.focus.go(Move::Left),
@@ -488,7 +551,10 @@ impl Session {
                     self.position = r.position.clamp(0.0, r.duration);
                 }
                 self.paused = r.paused;
-                self.buffered = r.buffered.unwrap_or(r.position).clamp(self.position, r.duration);
+                self.buffered = r
+                    .buffered
+                    .unwrap_or(r.position)
+                    .clamp(self.position, r.duration);
             }
             None => {
                 self.real = false;
@@ -579,7 +645,12 @@ impl Session {
 
     fn skip_episode(&mut self, delta: isize, fx: &mut Vec<Effect>) {
         let Some(cur) = self.episode else { return };
-        let Some(next) = cur.checked_add_signed(delta).filter(|&n| n < self.episodes.len()) else { return };
+        let Some(next) = cur
+            .checked_add_signed(delta)
+            .filter(|&n| n < self.episodes.len())
+        else {
+            return;
+        };
         self.episode = Some(next);
         self.position = 0.0;
         self.buffered = 0.0;
@@ -631,7 +702,10 @@ impl Session {
 }
 
 fn tracks(list: &[Track], selected: usize) -> Vec<(String, String, bool)> {
-    list.iter().enumerate().map(|(i, t)| (t.label.to_owned(), t.detail.to_owned(), i == selected)).collect()
+    list.iter()
+        .enumerate()
+        .map(|(i, t)| (t.label.to_owned(), t.detail.to_owned(), i == selected))
+        .collect()
 }
 
 pub fn speed_label(s: f64) -> String {
@@ -643,7 +717,13 @@ mod tests {
     use super::*;
 
     fn eps(n: u8) -> Vec<Episode> {
-        (1..=n).map(|i| Episode { season: 1, number: i, title: format!("Ep {i}") }).collect()
+        (1..=n)
+            .map(|i| Episode {
+                season: 1,
+                number: i,
+                title: format!("Ep {i}"),
+            })
+            .collect()
     }
 
     fn series() -> Session {
@@ -671,7 +751,10 @@ mod tests {
     #[test]
     fn enter_toggles_and_focuses_play_then_activates_focused_control() {
         let mut s = series();
-        assert_eq!(cmd(&mut s, Command::Activate), vec![Effect::SetPaused(true)]);
+        assert_eq!(
+            cmd(&mut s, Command::Activate),
+            vec![Effect::SetPaused(true)]
+        );
         assert!(s.focus_active);
         assert_eq!(s.focus.focus(), Some(Focus::new(LANE_CONTROLS, ctl::PLAY)));
         // Now arrows move focus instead of seeking.
@@ -690,7 +773,10 @@ mod tests {
         assert_eq!(s.focus.focus(), Some(Focus::new(LANE_SEEK, 0)));
         s.hover(LANE_CONTROLS, ctl::VOLUME);
         assert_eq!(cmd(&mut s, Command::Up), vec![Effect::SetVolume(85.0)]);
-        assert_eq!(s.focus.focus(), Some(Focus::new(LANE_CONTROLS, ctl::VOLUME)));
+        assert_eq!(
+            s.focus.focus(),
+            Some(Focus::new(LANE_CONTROLS, ctl::VOLUME))
+        );
         // Left still moves focus off the slider.
         cmd(&mut s, Command::Left);
         assert_eq!(s.focus.focus(), Some(Focus::new(LANE_CONTROLS, ctl::MUTE)));
@@ -730,7 +816,11 @@ mod tests {
         s.hover(LANE_CONTROLS, ctl::SPEED);
         cmd(&mut s, Command::Activate);
         assert_eq!(s.panel, Panel::Speed);
-        assert_eq!(s.panel_focus.focus(), Some(Focus::new(2, 0)), "starts on the selected speed");
+        assert_eq!(
+            s.panel_focus.focus(),
+            Some(Focus::new(2, 0)),
+            "starts on the selected speed"
+        );
         cmd(&mut s, Command::Down);
         cmd(&mut s, Command::Down);
         assert_eq!(cmd(&mut s, Command::Activate), vec![Effect::SetSpeed(1.5)]);
@@ -761,7 +851,11 @@ mod tests {
         assert_eq!(s.focus.focus(), Some(Focus::new(LANE_PROMPT, 0)));
         assert_eq!(cmd(&mut s, Command::Activate), vec![Effect::SeekTo(90.0)]);
         assert_eq!(s.focus.len(LANE_PROMPT), 0);
-        assert_eq!(s.focus.focus(), Some(Focus::new(LANE_SEEK, 0)), "focus left the vanished prompt");
+        assert_eq!(
+            s.focus.focus(),
+            Some(Focus::new(LANE_SEEK, 0)),
+            "focus left the vanished prompt"
+        );
     }
 
     #[test]
@@ -788,7 +882,13 @@ mod tests {
     #[test]
     fn end_of_file_advances_even_if_short_of_the_duration() {
         let mut s = series();
-        let r = Reported { position: 32.4, duration: 33.0, paused: true, buffered: None, eof: true };
+        let r = Reported {
+            position: 32.4,
+            duration: 33.0,
+            paused: true,
+            buffered: None,
+            eof: true,
+        };
         assert_eq!(s.tick(0.1, Some(r)), vec![Effect::Restart]);
         assert_eq!(s.episode, Some(1));
         // The old file still reports EOF for a moment: no second skip.
@@ -812,9 +912,21 @@ mod tests {
     #[test]
     fn reported_state_overrides_the_mock_clock() {
         let mut s = series();
-        s.tick(1.0, Some(Reported { position: 12.0, duration: 33.0, paused: true, buffered: Some(20.0), eof: false }));
+        s.tick(
+            1.0,
+            Some(Reported {
+                position: 12.0,
+                duration: 33.0,
+                paused: true,
+                buffered: Some(20.0),
+                eof: false,
+            }),
+        );
         assert!(s.real);
-        assert_eq!((s.position, s.duration, s.paused, s.buffered), (12.0, 33.0, true, 20.0));
+        assert_eq!(
+            (s.position, s.duration, s.paused, s.buffered),
+            (12.0, 33.0, true, 20.0)
+        );
         s.tick(1.0, None);
         assert!(!s.real);
         assert_eq!(s.duration, 600.0);
@@ -823,7 +935,15 @@ mod tests {
     #[test]
     fn repeated_seeks_accumulate_while_mpv_reports_stale_time() {
         let mut s = series();
-        let at = |p| Some(Reported { position: p, duration: 600.0, paused: false, buffered: None, eof: false });
+        let at = |p| {
+            Some(Reported {
+                position: p,
+                duration: 600.0,
+                paused: false,
+                buffered: None,
+                eof: false,
+            })
+        };
         s.tick(0.1, at(100.0));
         assert_eq!(cmd(&mut s, Command::Right), vec![Effect::SeekTo(110.0)]);
         s.tick(0.1, at(100.1)); // mpv has not caught up yet
@@ -838,12 +958,18 @@ mod tests {
     fn global_shortcuts_work_in_any_state() {
         let mut s = series();
         assert_eq!(cmd(&mut s, Command::Mute), vec![Effect::SetMute(true)]);
-        assert_eq!(cmd(&mut s, Command::Fullscreen), vec![Effect::SetFullscreen(true)]);
+        assert_eq!(
+            cmd(&mut s, Command::Fullscreen),
+            vec![Effect::SetFullscreen(true)]
+        );
         cmd(&mut s, Command::Stats);
         assert!(s.stats);
         assert_eq!(cmd(&mut s, Command::NextEpisode), vec![Effect::Restart]);
         assert_eq!(s.episode, Some(1));
         // Raising the volume unmutes.
-        assert_eq!(s.set_volume(50.0), vec![Effect::SetVolume(50.0), Effect::SetMute(false)]);
+        assert_eq!(
+            s.set_volume(50.0),
+            vec![Effect::SetVolume(50.0), Effect::SetMute(false)]
+        );
     }
 }

@@ -17,10 +17,18 @@ pub struct Route {
 
 impl Route {
     pub fn json(body: impl Into<String>) -> Self {
-        Self { status: 200, body: body.into(), delay: Duration::ZERO }
+        Self {
+            status: 200,
+            body: body.into(),
+            delay: Duration::ZERO,
+        }
     }
     pub fn status(status: u16) -> Self {
-        Self { status, body: "{}".into(), delay: Duration::ZERO }
+        Self {
+            status,
+            body: "{}".into(),
+            delay: Duration::ZERO,
+        }
     }
     pub fn delayed(mut self, d: Duration) -> Self {
         self.delay = d;
@@ -39,11 +47,16 @@ impl MockServer {
     pub async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = MockServer { base, ..Default::default() };
+        let server = MockServer {
+            base,
+            ..Default::default()
+        };
         let s = server.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
                 let s = s.clone();
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
@@ -57,11 +70,17 @@ impl MockServer {
                     let head = String::from_utf8_lossy(&buf);
                     let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
                     *s.hits.lock().unwrap().entry(path.clone()).or_default() += 1;
-                    let route = s.routes.lock().unwrap().get(&path).cloned().unwrap_or(Route {
-                        status: 404,
-                        body: "not found".into(),
-                        delay: Duration::ZERO,
-                    });
+                    let route = s
+                        .routes
+                        .lock()
+                        .unwrap()
+                        .get(&path)
+                        .cloned()
+                        .unwrap_or(Route {
+                            status: 404,
+                            body: "not found".into(),
+                            delay: Duration::ZERO,
+                        });
                     tokio::time::sleep(route.delay).await;
                     let resp = format!(
                         "HTTP/1.1 {} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",

@@ -45,7 +45,11 @@ pub struct DetailEpisode {
 
 impl DetailEpisode {
     pub fn as_episode(&self) -> Episode {
-        Episode { season: self.season, number: self.number, title: self.title.clone() }
+        Episode {
+            season: self.season,
+            number: self.number,
+            title: self.title.clone(),
+        }
     }
 }
 
@@ -75,7 +79,10 @@ pub enum Load {
 pub enum DetailAction {
     None,
     Close,
-    Play { episode: Option<(u8, u8)>, stream: Option<usize> },
+    Play {
+        episode: Option<(u8, u8)>,
+        stream: Option<usize>,
+    },
     ToggleList,
     ToggleWatched,
     /// Ask for the streams of the selected episode (or the movie).
@@ -153,13 +160,28 @@ impl Detail {
         self.meta = Load::Ready;
         self.selected = selected;
         self.season = selected
-            .and_then(|i| self.seasons.iter().position(|&s| s == self.episodes[i].season))
+            .and_then(|i| {
+                self.seasons
+                    .iter()
+                    .position(|&s| s == self.episodes[i].season)
+            })
             .unwrap_or(0);
-        self.focus.set_len(LANE_SEASONS, if self.seasons.len() > 1 { self.seasons.len() } else { 0 });
+        self.focus.set_len(
+            LANE_SEASONS,
+            if self.seasons.len() > 1 {
+                self.seasons.len()
+            } else {
+                0
+            },
+        );
         self.focus.remember(LANE_SEASONS, self.season);
         self.refresh_episode_lane();
         if let Some(i) = selected {
-            let col = self.season_episodes().iter().position(|&e| e == i).unwrap_or(0);
+            let col = self
+                .season_episodes()
+                .iter()
+                .position(|&e| e == i)
+                .unwrap_or(0);
             self.focus.remember(LANE_EPISODES, col);
         }
     }
@@ -170,8 +192,12 @@ impl Detail {
 
     /// Indexes into `episodes` of the season shown.
     pub fn season_episodes(&self) -> Vec<usize> {
-        let Some(&s) = self.seasons.get(self.season) else { return Vec::new() };
-        (0..self.episodes.len()).filter(|&i| self.episodes[i].season == s).collect()
+        let Some(&s) = self.seasons.get(self.season) else {
+            return Vec::new();
+        };
+        (0..self.episodes.len())
+            .filter(|&i| self.episodes[i].season == s)
+            .collect()
     }
 
     pub fn selected_episode(&self) -> Option<&DetailEpisode> {
@@ -197,7 +223,8 @@ impl Detail {
             }
         }
         for i in 0..old.max(self.streams.len()) {
-            self.focus.set_len(LANE_STREAMS + i, usize::from(i < self.streams.len()));
+            self.focus
+                .set_len(LANE_STREAMS + i, usize::from(i < self.streams.len()));
         }
     }
 
@@ -240,7 +267,10 @@ impl Detail {
                 }
             }
             Command::Activate => self.activate(),
-            Command::PlayPause => DetailAction::Play { episode: self.play_episode(), stream: None },
+            Command::PlayPause => DetailAction::Play {
+                episode: self.play_episode(),
+                stream: None,
+            },
             _ => return (false, DetailAction::None),
         };
         (true, action)
@@ -281,7 +311,9 @@ impl Detail {
     }
 
     fn activate(&mut self) -> DetailAction {
-        let Some(f) = self.focus.focus() else { return DetailAction::None };
+        let Some(f) = self.focus.focus() else {
+            return DetailAction::None;
+        };
         match f.lane {
             LANE_TOP => DetailAction::Close,
             LANE_ACTIONS => match f.col {
@@ -299,7 +331,9 @@ impl Detail {
                 DetailAction::None
             }
             LANE_EPISODES => {
-                let Some(&i) = self.season_episodes().get(f.col) else { return DetailAction::None };
+                let Some(&i) = self.season_episodes().get(f.col) else {
+                    return DetailAction::None;
+                };
                 if self.select(i) {
                     DetailAction::LoadStreams
                 } else if !self.streams.is_empty() {
@@ -310,7 +344,10 @@ impl Detail {
                     DetailAction::None
                 }
             }
-            lane => DetailAction::Play { episode: self.play_episode(), stream: Some(lane - LANE_STREAMS) },
+            lane => DetailAction::Play {
+                episode: self.play_episode(),
+                stream: Some(lane - LANE_STREAMS),
+            },
         }
     }
 
@@ -365,13 +402,47 @@ pub fn sample_episodes(item: &Item) -> Vec<DetailEpisode> {
     crate::catalog::episodes(item)
         .into_iter()
         .map(|e| DetailEpisode {
-            overview: format!("Episode {} of season {}. A sample synopsis, shown for layout only.", e.number, e.season),
+            overview: format!(
+                "Episode {} of season {}. A sample synopsis, shown for layout only.",
+                e.number, e.season
+            ),
             season: e.season,
             number: e.number,
             title: e.title,
             video_id: None,
             thumb_url: None,
             released: None,
+        })
+        .collect()
+}
+
+/// Episodes from an add-on's meta `videos`.
+pub fn episodes_from_meta(meta: &mp_core::addons::MetaItem) -> Vec<DetailEpisode> {
+    meta.videos
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let season = v.season.map_or(1, |s| s.min(255) as u8);
+            let number = v
+                .episode
+                .map_or((i + 1).min(255) as u8, |e| e.min(255) as u8);
+            DetailEpisode {
+                season,
+                number,
+                title: v
+                    .title
+                    .clone()
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| format!("Episode {number}")),
+                overview: v.overview.clone().unwrap_or_default(),
+                video_id: Some(v.id.clone()),
+                thumb_url: v.thumbnail.clone().filter(|u| u.starts_with("http")),
+                released: v
+                    .released
+                    .as_deref()
+                    .and_then(|r| r.get(..10))
+                    .map(str::to_owned),
+            }
         })
         .collect()
 }
@@ -397,7 +468,11 @@ mod tests {
         let e = d.selected_episode().unwrap();
         assert_eq!((e.season, e.number), (2, 5));
         assert_eq!(d.play_label(), "Resume S2 E5");
-        assert_eq!(d.focus.focus(), Some(Focus::new(LANE_ACTIONS, ACT_PLAY)), "focus starts on Play");
+        assert_eq!(
+            d.focus.focus(),
+            Some(Focus::new(LANE_ACTIONS, ACT_PLAY)),
+            "focus starts on Play"
+        );
         assert_eq!(d.focus.len(LANE_SEASONS), 3);
         assert_eq!(d.focus.len(LANE_EPISODES), 8);
     }
@@ -410,7 +485,11 @@ mod tests {
         d.command(Command::Right);
         assert_eq!(d.season, 2);
         d.command(Command::Down);
-        assert_eq!(d.focused(), Focus::new(LANE_EPISODES, 0), "new season starts at its first episode");
+        assert_eq!(
+            d.focused(),
+            Focus::new(LANE_EPISODES, 0),
+            "new season starts at its first episode"
+        );
     }
 
     #[test]
@@ -428,7 +507,13 @@ mod tests {
         // Activating the same episode again jumps to its streams.
         assert_eq!(d.command(Command::Activate).1, DetailAction::None);
         assert_eq!(d.focused(), Focus::new(LANE_STREAMS, 0));
-        assert_eq!(d.command(Command::Activate).1, DetailAction::Play { episode: Some((2, 3)), stream: Some(0) });
+        assert_eq!(
+            d.command(Command::Activate).1,
+            DetailAction::Play {
+                episode: Some((2, 3)),
+                stream: Some(0)
+            }
+        );
     }
 
     #[test]
@@ -449,28 +534,11 @@ mod tests {
         assert_eq!(d.focus.len(LANE_SEASONS), 0);
         assert_eq!(d.focus.len(LANE_EPISODES), 0);
         d.command(Command::Down);
-        assert_eq!(d.focused(), Focus::new(LANE_STREAMS, 0), "Down from the actions reaches the streams");
+        assert_eq!(
+            d.focused(),
+            Focus::new(LANE_STREAMS, 0),
+            "Down from the actions reaches the streams"
+        );
         assert_eq!(d.play_label(), "Play");
     }
-}
-
-/// Episodes from an add-on's meta `videos`.
-pub fn episodes_from_meta(meta: &mp_core::addons::MetaItem) -> Vec<DetailEpisode> {
-    meta.videos
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let season = v.season.map_or(1, |s| s.min(255) as u8);
-            let number = v.episode.map_or((i + 1).min(255) as u8, |e| e.min(255) as u8);
-            DetailEpisode {
-                season,
-                number,
-                title: v.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| format!("Episode {number}")),
-                overview: v.overview.clone().unwrap_or_default(),
-                video_id: Some(v.id.clone()),
-                thumb_url: v.thumbnail.clone().filter(|u| u.starts_with("http")),
-                released: v.released.as_deref().and_then(|r| r.get(..10)).map(str::to_owned),
-            }
-        })
-        .collect()
 }

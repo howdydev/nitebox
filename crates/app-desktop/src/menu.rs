@@ -50,28 +50,61 @@ pub struct MenuState {
 }
 
 impl Menu {
-    pub fn new(item: u32, episode: Option<(u8, u8)>, title: String, subtitle: String, s: MenuState, at_pointer: bool) -> Self {
+    pub fn new(
+        item: u32,
+        episode: Option<(u8, u8)>,
+        title: String,
+        subtitle: String,
+        s: MenuState,
+        at_pointer: bool,
+    ) -> Self {
         let play = match (episode, s.resume) {
             (Some((se, n)), true) => format!("Resume S{se} E{n}"),
             (None, true) => "Resume".to_owned(),
             _ => "Play".to_owned(),
         };
         let entries = vec![
-            MenuEntry { action: MenuAction::Play, label: play, icon: "play" },
-            MenuEntry { action: MenuAction::Details, label: "Details".into(), icon: "info" },
+            MenuEntry {
+                action: MenuAction::Play,
+                label: play,
+                icon: "play",
+            },
+            MenuEntry {
+                action: MenuAction::Details,
+                label: "Details".into(),
+                icon: "info",
+            },
             MenuEntry {
                 action: MenuAction::ToggleList,
-                label: if s.in_list { "Remove from My List" } else { "Add to My List" }.into(),
+                label: if s.in_list {
+                    "Remove from My List"
+                } else {
+                    "Add to My List"
+                }
+                .into(),
                 icon: if s.in_list { "check" } else { "plus" },
             },
             MenuEntry {
                 action: MenuAction::ToggleWatched,
-                label: if s.watched { "Mark as unwatched" } else { "Mark as watched" }.into(),
+                label: if s.watched {
+                    "Mark as unwatched"
+                } else {
+                    "Mark as watched"
+                }
+                .into(),
                 icon: "eye",
             },
         ];
         let focus = FocusModel::new(vec![1; entries.len()]);
-        Self { item, episode, title, subtitle, entries, focus, at_pointer }
+        Self {
+            item,
+            episode,
+            title,
+            subtitle,
+            entries,
+            focus,
+            at_pointer,
+        }
     }
 
     pub fn command(&mut self, cmd: Command) -> MenuOutcome {
@@ -112,7 +145,18 @@ mod tests {
     use super::*;
 
     fn menu() -> Menu {
-        Menu::new(1, Some((1, 3)), "T".into(), String::new(), MenuState { resume: true, in_list: false, watched: false }, false)
+        Menu::new(
+            1,
+            Some((1, 3)),
+            "T".into(),
+            String::new(),
+            MenuState {
+                resume: true,
+                in_list: false,
+                watched: false,
+            },
+            false,
+        )
     }
 
     #[test]
@@ -120,7 +164,18 @@ mod tests {
         let m = menu();
         assert_eq!(m.entries[0].label, "Resume S1 E3");
         assert_eq!(m.entries[2].label, "Add to My List");
-        let m = Menu::new(1, None, "T".into(), String::new(), MenuState { resume: false, in_list: true, watched: true }, true);
+        let m = Menu::new(
+            1,
+            None,
+            "T".into(),
+            String::new(),
+            MenuState {
+                resume: false,
+                in_list: true,
+                watched: true,
+            },
+            true,
+        );
         assert_eq!(m.entries[0].label, "Play");
         assert_eq!(m.entries[2].label, "Remove from My List");
         assert_eq!(m.entries[3].label, "Mark as unwatched");
@@ -130,7 +185,10 @@ mod tests {
     fn keys_move_pick_and_close() {
         let mut m = menu();
         assert_eq!(m.command(Command::Down), MenuOutcome::Stay);
-        assert_eq!(m.command(Command::Activate), MenuOutcome::Pick(MenuAction::Details));
+        assert_eq!(
+            m.command(Command::Activate),
+            MenuOutcome::Pick(MenuAction::Details)
+        );
         assert_eq!(m.command(Command::Left), MenuOutcome::Stay, "swallowed");
         assert_eq!(m.command(Command::Menu), MenuOutcome::Close);
         assert_eq!(m.click(2), MenuOutcome::Pick(MenuAction::ToggleList));
