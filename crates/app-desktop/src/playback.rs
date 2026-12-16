@@ -212,7 +212,7 @@ struct Current {
 enum Internal {
     Meta {
         seq: u64,
-        full: Option<MetaItem>,
+        full: Option<Box<MetaItem>>,
         video: VideoRef,
     },
     Candidates {
@@ -343,7 +343,7 @@ impl JobCtx {
         }
         let _ = self.tx.send(Internal::Meta {
             seq,
-            full,
+            full: full.map(Box::new),
             video: video.clone(),
         });
 
@@ -957,7 +957,7 @@ impl Worker {
                     }
                     None => (Vec::new(), None),
                 };
-                cur.full = full;
+                cur.full = full.map(|m| *m);
                 cur.video = video;
                 self.send(Event::Episodes {
                     seq,

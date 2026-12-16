@@ -117,12 +117,12 @@ export component SettingsScreen inherits Rectangle {
         return i * (root.row-h + Space.xs) + (i < root.rows.length ? root.rows[i].sections : root.rows[root.rows.length - 1].sections) * root.section-h;
     }
 
-    // Wheel steps between rows (under the header, so the back button
-    // still gets clicks).
+    // The wheel scrolls the list (under the header, so the back button
+    // still gets clicks). Hovering never scrolls.
     TouchArea {
         scroll-event(e) => {
             if (root.dialog.open || e.delta-y == 0) { return reject; }
-            HomeBridge.wheel(-e.delta-y / 1px);
+            root.scroll = root.clamp-scroll(root.scroll - e.delta-y);
             accept
         }
     }
@@ -154,8 +154,25 @@ export component SettingsScreen inherits Rectangle {
     property <length> list-top: Space.xl + Sizes.control + Space.lg;
     property <length> list-h: root.height - root.list-top;
     property <length> content-h: root.row-top(root.rows.length) + Space.xxl;
-    // Keep the focused row near the middle.
-    property <length> scroll: max(0px, min(root.row-top(root.focus-row) + root.row-h / 2 - root.list-h / 2, root.content-h - root.list-h));
+    // Scrolled by the wheel, and by key / gamepad moves to keep the focused
+    // row in view; never by the pointer hovering a row.
+    property <length> scroll: 0px;
+    pure function clamp-scroll(v: length) -> length {
+        return max(0px, min(v, root.content-h - root.list-h));
+    }
+    function keep-focus-visible() {
+        let top = root.row-top(root.focus-row) - (root.rows[root.focus-row].section != "" ? root.section-h : 0);
+        let bottom = root.row-top(root.focus-row) + root.row-h;
+        if (top < root.scroll + Space.md) {
+            root.scroll = root.clamp-scroll(top - Space.md);
+        } else if (bottom > root.scroll + root.list-h - Space.md) {
+            root.scroll = root.clamp-scroll(bottom - root.list-h + Space.md);
+        }
+    }
+    property <int> seq: FocusState.key-seq;
+    changed seq => { root.keep-focus-visible(); }
+    // A new list (the file browser opening a folder) starts at the top.
+    changed title => { root.scroll = 0px; root.keep-focus-visible(); }
 
     Rectangle {
         x: Space.page;

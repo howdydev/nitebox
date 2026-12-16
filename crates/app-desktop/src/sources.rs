@@ -3,8 +3,7 @@
 //! separate thread; the UI thread sends [`Request`]s and polls [`Event`]s, so
 //! no network I/O or image decoding ever happens on the UI thread.
 
-use crate::catalog::{self, Catalog, ContinueEntry};
-use crate::catalog::{self, Catalog, CatalogSource};
+use crate::catalog::{self, Catalog, CatalogSource, ContinueEntry};
 use crate::detail::StreamRow;
 use futures_util::StreamExt;
 use mp_core::addons::{
@@ -99,6 +98,14 @@ pub enum Request {
     },
     /// Find the add-on id of a "More like this" title, then open it.
     OpenSimilar(mp_meta::SimilarTitle),
+    /// Search every searchable add-on (and TMDB with a key). Replaces any
+    /// search still running; waits [`mp_search::DEBOUNCE`] first unless
+    /// `now`, so typing doesn't fire a request per key.
+    Search {
+        generation: u64,
+        query: String,
+        now: bool,
+    },
 }
 
 /// Which extra image of the detail page an [`Event::ExtraArt`] is.
@@ -119,14 +126,6 @@ impl ArtSlot {
             ArtSlot::Similar(_) => (POSTER_SIZE, Fit::Cover),
         }
     }
-    /// Search every searchable add-on (and TMDB with a key). Replaces any
-    /// search still running; waits [`mp_search::DEBOUNCE`] first unless
-    /// `now`, so typing doesn't fire a request per key.
-    Search {
-        generation: u64,
-        query: String,
-        now: bool,
-    },
 }
 
 pub enum Event {
@@ -304,12 +303,6 @@ impl Worker {
             dir.join("cache"),
             CachePolicy::default(),
         ));
-        Self {
-            dir,
-            library,
-            services,
-            http,
-            agg,
         let meta = crate::extras::enricher(&dir);
         let engine = mp_search::SearchEngine::new(http.clone()).with_aggregator(
             Aggregator::new(http.clone())
@@ -326,6 +319,8 @@ impl Worker {
         });
         Self {
             dir,
+            library,
+            services,
             http,
             agg,
             meta,
@@ -595,16 +590,6 @@ impl Worker {
         }
     }
 
-    /// The source picker's list: ranked like the playback worker ranks
-    /// them (cached on the debrid service first), the source picked last
-    /// time for this title on top, each with how it will play.
-    async fn streams(
-        &self,
-        type_: &str,
-        id: &str,
-        meta_id: &str,
-    ) -> Result<Vec<StreamRow>, String> {
-        use mp_core::streams::{Capabilities, Resolver, Route, candidates};
     /// One page of one add-on catalog.
     async fn browse(
         &self,
@@ -641,7 +626,16 @@ impl Worker {
         }
     }
 
-    async fn streams(&self, type_: &str, id: &str) -> Result<Vec<StreamRow>, String> {
+    /// The source picker's list: ranked like the playback worker ranks
+    /// them (cached on the debrid service first), the source picked last
+    /// time for this title on top, each with how it will play.
+    async fn streams(
+        &self,
+        type_: &str,
+        id: &str,
+        meta_id: &str,
+    ) -> Result<Vec<StreamRow>, String> {
+        use mp_core::streams::{Capabilities, Resolver, Route, candidates};
         let addons = self.enabled_addons()?;
         let agg = self.agg.streams(&addons, type_, id).await;
         let flat = agg.flatten_streams();
@@ -818,8 +812,6 @@ impl Worker {
             .collect();
         let catalog = Catalog::from_parts(
             resume,
-            pages.into_iter().map(|(_, _, t, p)| (t, p)).collect(),
-        let catalog = Catalog::from_pages(
             pages
                 .into_iter()
                 .map(|(_, _, t, src, p)| (t, src, p))

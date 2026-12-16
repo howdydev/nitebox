@@ -18,9 +18,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use mp_addons::{AddonManager, InstalledAddon, OnDuplicate};
-use mp_settings::secrets::{Account, DebridService, MetadataService};
 use mp_library::{Library, LibraryState, MergeStats};
-use mp_settings::secrets::{Account, DebridService};
+use mp_settings::secrets::{Account, DebridService, MetadataService};
 use mp_settings::{Accounts, Settings, SettingsStore};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

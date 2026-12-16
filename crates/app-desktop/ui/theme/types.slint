@@ -173,8 +173,7 @@ export struct DetailView {
 }
 
 // Focus scopes: one shared focus model, three scopes.
-export enum FocusScopeId { home, player, panel, detail, menu, settings }
-export enum FocusScopeId { home, player, panel, detail, menu, discover, search }
+export enum FocusScopeId { home, player, panel, detail, menu, discover, search, settings }
 
 // The single focus state, owned by Rust (src/focus.rs). Components read it to
 // draw focus and report hover / click back through the callbacks.
@@ -320,6 +319,8 @@ export global SettingsBridge {
     callback dialog-button(int);
     // Leave the settings screen.
     callback close-screen();
+}
+
 // ---- Search screen ----------------------------------------------------------
 
 // One on-screen keyboard key. `x` and `span` are in key columns.

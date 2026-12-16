@@ -162,7 +162,6 @@ pub enum HomeAction {
     },
     /// Install the add-on whose manifest URL is in the field.
     Install,
-    Settings,
     /// Open the search screen.
     Search,
     /// Open Discover, on a row's catalog ("See all") or the first one.
@@ -170,6 +169,7 @@ pub enum HomeAction {
         source: Option<usize>,
         title: Option<String>,
     },
+    Settings,
 }
 
 pub struct Home {
@@ -838,12 +838,10 @@ impl Home {
                 self.show_tab(ui, f.col, true);
                 HomeAction::None
             }
+            NAV_LANE if f.col == TABS.len() => HomeAction::Search,
             NAV_LANE if f.col == TABS.len() + 1 => HomeAction::Settings,
             NAV_LANE => {
-                tracing::info!("search is not implemented yet");
-            NAV_LANE if f.col == TABS.len() => HomeAction::Search,
-            NAV_LANE => {
-                tracing::info!("settings is not implemented yet");
+                tracing::info!("this tab is not implemented yet");
                 HomeAction::None
             }
             EMPTY_LANE if self.mode == Mode::Empty => {

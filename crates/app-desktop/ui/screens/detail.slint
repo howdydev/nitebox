@@ -205,19 +205,15 @@ export component DetailScreen inherits Rectangle {
     property <length> max-scroll: max(0px, root.content-h - root.height);
     property <length> stream-stride: StreamMetrics.row-h + StreamMetrics.gap;
     property <length> extras-top: Sizes.nav-height + Space.md;
-    property <length> scroll: root.lane <= root.actions-lane ? 0
-        : root.lane < root.streams-lane ? min(root.max-scroll, episodes.y - Sizes.nav-height - Space.md)
-        : root.lane == root.cast-lane && root.view.cast.length > 0 ? min(root.max-scroll, extras.y + cast-row.y - root.extras-top)
-        : root.lane == root.trailers-lane && root.view.trailers.length > 0 ? min(root.max-scroll, extras.y + trailers-row.y - root.extras-top)
-        : root.lane == root.similar-lane && root.view.similar.length > 0 ? min(root.max-scroll, extras.y + similar-row.y - root.extras-top)
-        : min(root.max-scroll, max(streams.y - Sizes.nav-height - Space.md,
-            streams.y + list.y + (root.lane - root.streams-lane) * root.stream-stride - root.height * 0.5));
     // Scroll target. The wheel scrolls freely; keyboard / gamepad focus moves
     // bring the focused section into view; hover never scrolls.
     in-out property <length> scroll: 0;
     function lane-target() -> length {
         return root.lane <= root.actions-lane ? 0
             : root.lane < root.streams-lane ? min(root.max-scroll, episodes.y - Sizes.nav-height - Space.md)
+            : root.lane == root.cast-lane && root.view.cast.length > 0 ? min(root.max-scroll, extras.y + cast-row.y - root.extras-top)
+            : root.lane == root.trailers-lane && root.view.trailers.length > 0 ? min(root.max-scroll, extras.y + trailers-row.y - root.extras-top)
+            : root.lane == root.similar-lane && root.view.similar.length > 0 ? min(root.max-scroll, extras.y + similar-row.y - root.extras-top)
             : min(root.max-scroll, max(streams.y - Sizes.nav-height - Space.md,
                 streams.y + list.y + (root.lane - root.streams-lane) * root.stream-stride - root.height * 0.5));
     }

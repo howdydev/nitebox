@@ -10,8 +10,8 @@ mod art;
 mod catalog;
 mod detail;
 mod devices;
-mod extras;
 mod discover;
+mod extras;
 mod focus;
 mod gamepad;
 mod home;
@@ -20,8 +20,8 @@ mod links;
 mod menu;
 mod perf;
 mod playback;
-mod services;
 mod search;
+mod services;
 mod session;
 mod settings_page;
 mod skipfind;
@@ -35,9 +35,8 @@ use menu::{Menu, MenuAction, MenuOutcome, MenuState};
 use mp_core::player::{GlRenderer, LoadOptions, Player, TrackInfo, TrackKind};
 use mp_core::subtitles::Language;
 use playback::EpisodePick;
-use services::Services;
-use mp_core::player::{GlRenderer, Player};
 use search::{Search, SearchAction, Status};
+use services::Services;
 use session::{Effect, Panel, Reported, Session};
 use slint::{Model, ModelRc, SharedString, VecModel};
 use sources::{Event, Request};
@@ -66,7 +65,7 @@ pub(crate) fn set_focus(ui: &AppWindow, scope: FocusScopeId, f: focus::Focus, ac
 }
 
 /// A detail page to reopen: item, episode, progress.
-type DetailReturn = (u32, Option<(u8, u8)>, Option<f32>);
+type DetailReturn = (u32, Option<(u32, u32)>, Option<f32>);
 
 struct App {
     ui: slint::Weak<AppWindow>,
@@ -201,6 +200,7 @@ impl App {
 
     fn hover(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
+        ui.global::<FocusState>().set_pointer_mode(true);
         if let Some(p) = self.settings.as_mut().filter(|_| self.session.is_none()) {
             if scope == FocusScopeId::Settings {
                 p.hover(lane);
@@ -208,7 +208,6 @@ impl App {
             }
             return;
         }
-        ui.global::<FocusState>().set_pointer_mode(true);
         if self.session.is_none() {
             match scope {
                 FocusScopeId::Menu => {
@@ -376,13 +375,12 @@ impl App {
         match action {
             HomeAction::None => {}
             HomeAction::Install => self.install(ui),
-            HomeAction::Settings => self.open_settings(ui),
-            HomeAction::Play { item, episode } => self.choose_source(ui, item, episode),
             HomeAction::Discover { source, title } => self.open_discover(ui, source, title),
             HomeAction::Search => {
                 self.open_search(ui);
             }
-            HomeAction::Play { item, episode } => self.play(ui, item, episode, None, None),
+            HomeAction::Settings => self.open_settings(ui),
+            HomeAction::Play { item, episode } => self.choose_source(ui, item, episode),
             HomeAction::Details {
                 item,
                 episode,
@@ -411,12 +409,13 @@ impl App {
         let Some(it) = self.home.item(item).cloned() else {
             return;
         };
-        if let Some((type_, id)) = it.source.clone() {
-            return self.open_live(ui, item, &it, type_, id, episode, prefer);
         // A series without a chosen episode: pick one on its page first.
         if url.is_none() && episode.is_none() && matches!(it.kind, catalog::Kind::Series { .. }) {
             self.open_detail(ui, item, None, None);
             return;
+        }
+        if let Some((type_, id)) = it.source.clone() {
+            return self.open_live(ui, item, &it, type_, id, episode, prefer);
         }
         self.current_url = match url {
             Some(u) => u,
@@ -907,13 +906,13 @@ impl App {
         self.pending_url.borrow_mut().take();
         ui.set_player_open(false);
         self.home.sync(ui);
+        self.sync_top(ui);
         if let Some(d) = self.detail.as_mut() {
             // Refresh the picker: the source just used goes on top.
             d.reload_streams();
             self.request_streams();
             self.render_detail(ui);
         }
-        self.sync_top(ui);
     }
 
     // ---- detail page -------------------------------------------------------
@@ -2336,17 +2335,13 @@ impl App {
                     self.render_discover(ui);
                 }
             }
-            ev @ (Event::Meta { .. }
-            | Event::Streams { .. }
-            | Event::Thumb { .. }
-            | Event::Enriched { .. }
-            | Event::ExtraArt { .. }) => self.detail_event(ui, ev),
             Event::OpenTitle(it) => {
                 let id = self.home.add_item(*it);
                 if let Some(d) = self.detail.as_ref() {
                     self.detail_back.push((d.item, None, d.progress));
                 }
                 self.open_detail(ui, id, None, None);
+            }
             Event::Meta { item, result } => {
                 if let (Some(d), Ok(m)) = (self.discover.as_mut(), result.as_ref())
                     && d.selected_item() == Some(item)
@@ -2359,7 +2354,10 @@ impl App {
                 }
                 self.detail_event(ui, Event::Meta { item, result })
             }
-            ev @ (Event::Streams { .. } | Event::Thumb { .. }) => self.detail_event(ui, ev),
+            ev @ (Event::Streams { .. }
+            | Event::Thumb { .. }
+            | Event::Enriched { .. }
+            | Event::ExtraArt { .. }) => self.detail_event(ui, ev),
             ev @ (Event::SearchStarted { .. }
             | Event::Search { .. }
             | Event::SearchPoster { .. }) => self.search_event(ui, ev),
@@ -2847,6 +2845,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 a.home_action(&ui, action);
             }
         });
+        let a = app.clone();
+        hb.on_install(move || {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+            {
+                a.install(&ui);
+            }
+        });
     }
     {
         let sb = ui.global::<SettingsBridge>();
@@ -2888,16 +2894,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 let actions = p.back();
                 a.settings_actions(&ui, actions);
-            }
-        });
-    }
-    {
-        let a = app.clone();
-        hb.on_install(move || {
-            if let Ok(mut a) = a.try_borrow_mut()
-                && let Some(ui) = a.ui()
-            {
-                a.install(&ui);
             }
         });
     }
@@ -3032,6 +3028,82 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Open a web page in the default browser (trailers).
+fn open_url(url: &str) {
+    #[cfg(windows)]
+    let r = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    if let Err(e) = r {
+        tracing::warn!("open {url}: {e}");
+    }
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+/// "2021 · ★ 7.9" under a search result.
+fn hit_subtitle(h: &mp_search::SearchHit) -> String {
+    let year = h.year().map(|y| y.to_string());
+    let rating = h
+        .imdb_rating
+        .as_deref()
+        .filter(|r| !r.is_empty())
+        .map(|r| format!("★ {r}"));
+    [year, rating]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Search the built-in mock catalog (development mode, no network).
+fn mock_search(catalog: &catalog::Catalog, raw: &str) -> mp_search::SearchResults {
+    let Some(q) = mp_search::Query::parse(raw) else {
+        return Default::default();
+    };
+    let cands = catalog
+        .items
+        .iter()
+        .filter(|i| q.relevance(&i.title, Some(i.year)) >= 35)
+        .enumerate()
+        .map(|(position, i)| mp_search::merge::Candidate {
+            meta: mp_core::addons::MetaPreview {
+                id: format!("mock:{}", i.id),
+                type_: match i.kind {
+                    catalog::Kind::Movie => "movie".into(),
+                    catalog::Kind::Series { .. } => "series".into(),
+                },
+                name: i.title.clone(),
+                poster: None,
+                poster_shape: None,
+                description: Some(i.description.clone()),
+                release_info: (i.year > 0).then(|| i.year.to_string()),
+                imdb_rating: None,
+                genres: i.genres.clone(),
+                background: None,
+                logo: None,
+                runtime: None,
+            },
+            imdb_id: None,
+            position,
+        });
+    let mut merger = mp_search::merge::Merger::new();
+    merger.add(&q, "Mock", 0, cands);
+    mp_search::SearchResults {
+        query: q.text.clone(),
+        hits: merger.ranked(),
+        pending: 0,
+        sources: 1,
+        errors: Vec::new(),
+        cached: false,
+    }
+}
 fn capitalise_first(s: &str) -> String {
     let mut c = s.chars();
     c.next()
@@ -3146,79 +3218,4 @@ fn codec_name(c: &str) -> String {
         other => return other.to_uppercase(),
     }
     .to_owned()
-/// Open a web page in the default browser (trailers).
-fn open_url(url: &str) {
-    #[cfg(windows)]
-    let r = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn();
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open").arg(url).spawn();
-    if let Err(e) = r {
-        tracing::warn!("open {url}: {e}");
-    }
-}
-
-fn plural(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
-}
-
-/// "2021 · ★ 7.9" under a search result.
-fn hit_subtitle(h: &mp_search::SearchHit) -> String {
-    let year = h.year().map(|y| y.to_string());
-    let rating = h
-        .imdb_rating
-        .as_deref()
-        .filter(|r| !r.is_empty())
-        .map(|r| format!("★ {r}"));
-    [year, rating]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-/// Search the built-in mock catalog (development mode, no network).
-fn mock_search(catalog: &catalog::Catalog, raw: &str) -> mp_search::SearchResults {
-    let Some(q) = mp_search::Query::parse(raw) else {
-        return Default::default();
-    };
-    let cands = catalog
-        .items
-        .iter()
-        .filter(|i| q.relevance(&i.title, Some(i.year)) >= 35)
-        .enumerate()
-        .map(|(position, i)| mp_search::merge::Candidate {
-            meta: mp_core::addons::MetaPreview {
-                id: format!("mock:{}", i.id),
-                type_: match i.kind {
-                    catalog::Kind::Movie => "movie".into(),
-                    catalog::Kind::Series { .. } => "series".into(),
-                },
-                name: i.title.clone(),
-                poster: None,
-                poster_shape: None,
-                description: Some(i.description.clone()),
-                release_info: (i.year > 0).then(|| i.year.to_string()),
-                imdb_rating: None,
-                genres: i.genres.clone(),
-                background: None,
-                logo: None,
-                runtime: None,
-            },
-            imdb_id: None,
-            position,
-        });
-    let mut merger = mp_search::merge::Merger::new();
-    merger.add(&q, "Mock", 0, cands);
-    mp_search::SearchResults {
-        query: q.text.clone(),
-        hits: merger.ranked(),
-        pending: 0,
-        sources: 1,
-        errors: Vec::new(),
-        cached: false,
-    }
 }

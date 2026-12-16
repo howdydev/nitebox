@@ -791,16 +791,16 @@ impl Catalog {
     /// Build home rows from add-on catalog pages, in the order given.
     /// Items are de-duplicated across rows by add-on type and id.
     #[cfg(test)]
-    pub fn from_pages(pages: Vec<(String, mp_core::addons::CatalogPage)>) -> Catalog {
+    pub fn from_pages(
+        pages: Vec<(String, Option<usize>, mp_core::addons::CatalogPage)>,
+    ) -> Catalog {
         Self::from_parts(Vec::new(), pages)
     }
 
     /// Like [`Catalog::from_pages`], with a "Continue watching" row first.
+    /// Pages are (row title, catalog source index, page).
     pub fn from_parts(
         resume: Vec<ContinueEntry>,
-        pages: Vec<(String, mp_core::addons::CatalogPage)>,
-    /// Rows from catalog pages: (row title, catalog source index, page).
-    pub fn from_pages(
         pages: Vec<(String, Option<usize>, mp_core::addons::CatalogPage)>,
     ) -> Catalog {
         use std::collections::HashMap;
@@ -823,9 +823,9 @@ impl Catalog {
                 title: "Continue watching".into(),
                 style: RowStyle::Landscape,
                 entries,
+                source: None,
             });
         }
-        for (title, page) in pages {
         for (title, source, page) in pages {
             if rows.len() >= MAX_ROWS {
                 break;
@@ -902,7 +902,6 @@ fn item_from_library(id: u32, c: &ContinueEntry) -> Item {
     }
 }
 
-fn item_from_preview(id: u32, m: mp_core::addons::MetaPreview) -> Item {
 pub fn item_from_preview(id: u32, m: mp_core::addons::MetaPreview) -> Item {
     let year = m
         .release_info
