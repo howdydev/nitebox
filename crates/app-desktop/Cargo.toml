@@ -17,6 +17,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 dirs = "6"
 serde_json.workspace = true
+async-trait = "0.1"
 
 [dev-dependencies]
 serde_json.workspace = true

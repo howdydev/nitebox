@@ -1208,7 +1208,7 @@ mod tests {
         s.toggle_panel(Panel::Subtitles);
         assert_eq!(s.click_panel(1), vec![Effect::SetSubtitleTrack(Some(3))]);
         s.toggle_panel(Panel::Audio);
-        assert_eq!(s.panel_items()[1].2, true);
+        assert!(s.panel_items()[1].2);
         assert_eq!(s.click_panel(0), vec![Effect::SetAudioTrack(Some(1))]);
     }
 }

@@ -17,7 +17,7 @@ use mp_core::addons::{AddonManager, Aggregator, CachePolicy, InstalledAddon, Met
 use mp_core::library::{ItemMeta, MIN_RESUME_MS, REMOTE_PROGRESS_SCALE, VideoRef, now_ms};
 use mp_core::streams::{Candidate, Playable, ResolveError, Resolver, TorrentStreamer, mpv_header_fields};
 use mp_core::subtitles::Language;
-use mp_core::torrent::{EngineConfig, TorrentEngine};
+use mp_core::torrent::{EngineConfig, StreamInfo, TorrentEngine, TorrentError, TorrentRef};
 use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 use tokio::sync::mpsc;
@@ -92,6 +92,9 @@ pub enum Event {
         source: usize,
     },
     Failed { seq: u64, message: String },
+    /// More subtitles for the video that is playing (they can arrive after
+    /// `Ready`).
+    Subtitles { seq: u64, list: Vec<SubtitleFile> },
     /// Watch progress changed (refresh "continue watching").
     LibraryChanged,
 }
@@ -112,11 +115,11 @@ struct Current {
 enum Internal {
     Meta { seq: u64, full: Option<MetaItem>, video: VideoRef },
     Candidates { seq: u64, list: Vec<Candidate> },
+    Subtitles { video_id: String, list: Vec<SubtitleFile> },
     Resolved {
         seq: u64,
         index: usize,
         playable: Playable,
-        subtitles: Option<Vec<SubtitleFile>>,
         /// Continue here (source switch) instead of the resume point.
         start: Option<f64>,
     },
@@ -231,12 +234,20 @@ impl JobCtx {
         }
         let _ = self.tx.send(Internal::Candidates { seq, list: list.clone() });
 
+        // Subtitles in their own task, so picking another source (which
+        // aborts this job) doesn't lose them.
+        {
+            let ctx = self.clone();
+            let (addons, kind, video_id) = (addons.clone(), meta.kind.clone(), video.video_id.clone());
+            tokio::spawn(async move {
+                let list = ctx.subtitles(&addons, &kind, &video_id).await;
+                let _ = ctx.tx.send(Internal::Subtitles { video_id, list });
+            });
+        }
         self.status(seq, format!("Opening {}…", list[0].quality_line()));
-        let subs = self.subtitles(&addons, &meta.kind, &video.video_id);
-        let (resolved, subtitles) = tokio::join!(self.resolver.resolve_first(&list, 0, AUTO_TRIES), subs);
-        match resolved {
+        match self.resolver.resolve_first(&list, 0, AUTO_TRIES).await {
             Ok((index, playable)) => {
-                let _ = self.tx.send(Internal::Resolved { seq, index, playable, subtitles: Some(subtitles), start: None });
+                let _ = self.tx.send(Internal::Resolved { seq, index, playable, start: None });
             }
             Err(e) => self.fail(seq, open_error(&e)),
         }
@@ -257,7 +268,7 @@ impl JobCtx {
 
 fn subtitle_file(url: &str, lang: &str, from: &str) -> SubtitleFile {
     let language = Language::parse(lang);
-    SubtitleFile { url: url.to_owned(), title: format!("{} · {from}", language.name()), lang: language.code.clone() }
+    SubtitleFile { url: url.to_owned(), title: from.to_owned(), lang: language.code.clone() }
 }
 
 fn open_error(e: &ResolveError) -> String {
@@ -318,9 +329,60 @@ pub fn episode_list(m: &MetaItem) -> Vec<Episode> {
     eps
 }
 
+/// The torrent engine, started the first time a torrent is played, so no
+/// peer or DHT traffic happens until the user actually plays one.
+struct LazyEngine {
+    config: EngineConfig,
+    engine: tokio::sync::OnceCell<Option<TorrentEngine>>,
+}
+
+impl LazyEngine {
+    async fn get(&self) -> Option<&TorrentEngine> {
+        self.engine
+            .get_or_init(|| async {
+                match TorrentEngine::start(self.config.clone()).await {
+                    Ok(e) => {
+                        tracing::info!("torrent engine started");
+                        Some(e)
+                    }
+                    Err(e) => {
+                        tracing::error!("torrent engine: {e}");
+                        None
+                    }
+                }
+            })
+            .await
+            .as_ref()
+    }
+
+    async fn shutdown(self) {
+        if let Some(e) = self.engine.into_inner().flatten() {
+            e.shutdown().await;
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl TorrentStreamer for LazyEngine {
+    fn is_enabled(&self) -> bool {
+        true
+    }
+
+    async fn stream(&self, torrent: &TorrentRef) -> Result<StreamInfo, TorrentError> {
+        self.get().await.ok_or(TorrentError::Disabled)?.stream(torrent).await
+    }
+
+    async fn stop(&self, token: &str) -> Result<(), TorrentError> {
+        match self.engine.get() {
+            Some(Some(e)) => e.stop(token).await,
+            _ => Ok(()),
+        }
+    }
+}
+
 struct Worker {
     ctx: JobCtx,
-    engine: Option<Arc<TorrentEngine>>,
+    engine: Option<Arc<LazyEngine>>,
     current: Option<Current>,
     job: Option<JoinHandle<()>>,
     internal_rx: Option<mpsc::UnboundedReceiver<Internal>>,
@@ -371,27 +433,22 @@ impl Worker {
     async fn reconfigure(&mut self) {
         let settings = self.ctx.services.settings();
         let want_engine = settings.torrent.enabled && TorrentEngine::is_compiled_in();
-        let have_engine = self.engine.as_ref().is_some_and(|e| e.is_enabled());
-        if want_engine != have_engine {
+        let paths = &self.ctx.services.paths;
+        let mut cfg = EngineConfig::new(settings.torrent.cache_dir.clone().unwrap_or_else(|| paths.cache_dir.join("torrents")));
+        cfg.max_cache_bytes = settings.torrent.max_cache_bytes;
+        cfg.state_dir = Some(paths.data_dir.join("torrent-state"));
+        // Fall back to the next source sooner when a torrent has no peers.
+        cfg.metadata_timeout = std::time::Duration::from_secs(25);
+        let same = self.engine.as_ref().is_some_and(|e| e.config.cache_dir == cfg.cache_dir && e.config.max_cache_bytes == cfg.max_cache_bytes);
+        if !want_engine || !same {
             // Drop the resolver's handle so the engine can shut down.
             self.ctx.resolver.torrent = None;
             if let Some(old) = self.engine.take().and_then(|e| Arc::try_unwrap(e).ok()) {
                 old.shutdown().await;
             }
-            if want_engine {
-                let paths = &self.ctx.services.paths;
-                let dir = settings.torrent.cache_dir.clone().unwrap_or_else(|| paths.cache_dir.join("torrents"));
-                let mut cfg = EngineConfig::new(dir);
-                cfg.max_cache_bytes = settings.torrent.max_cache_bytes;
-                cfg.state_dir = Some(paths.data_dir.join("torrent-state"));
-                match TorrentEngine::start(cfg).await {
-                    Ok(e) => {
-                        tracing::info!(enabled = e.is_enabled(), "torrent engine ready");
-                        self.engine = Some(Arc::new(e));
-                    }
-                    Err(e) => tracing::error!("torrent engine: {e}"),
-                }
-            }
+        }
+        if want_engine && self.engine.is_none() {
+            self.engine = Some(Arc::new(LazyEngine { config: cfg, engine: tokio::sync::OnceCell::new() }));
         }
         self.ctx.resolver = Resolver {
             debrid: self.ctx.services.debrid_provider(),
@@ -458,7 +515,7 @@ impl Worker {
                     match ctx.resolver.resolve(&c).await {
                         Ok(playable) => {
                             let start = (position > 1.0).then_some(position);
-                            let _ = ctx.tx.send(Internal::Resolved { seq, index, playable, subtitles: None, start });
+                            let _ = ctx.tx.send(Internal::Resolved { seq, index, playable, start });
                         }
                         Err(e) => ctx.fail(seq, format!("Couldn't open that source: {e}")),
                     }
@@ -496,10 +553,13 @@ impl Worker {
                 cur.candidates = list;
                 self.send(Event::Sources { seq, list: rows });
             }
-            Internal::Resolved { seq, index, playable, subtitles, start } if seq == cur.seq => {
-                if let Some(s) = subtitles {
-                    cur.subtitles = s;
+            Internal::Subtitles { video_id, list } if video_id == cur.video.video_id => {
+                cur.subtitles = list.clone();
+                if cur.playing.is_some() && !list.is_empty() {
+                    let _ = self.ctx.events.send(Event::Subtitles { seq: cur.seq, list });
                 }
+            }
+            Internal::Resolved { seq, index, playable, start } if seq == cur.seq => {
                 // The stream's own subtitles first, then the add-ons'.
                 let mut subs: Vec<SubtitleFile> = cur
                     .candidates

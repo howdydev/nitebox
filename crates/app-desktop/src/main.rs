@@ -267,7 +267,7 @@ impl App {
             return;
         }
         let seq = match &ev {
-            E::Episodes { seq, .. } | E::Status { seq, .. } | E::Sources { seq, .. } | E::Ready { seq, .. } | E::Failed { seq, .. } => *seq,
+            E::Episodes { seq, .. } | E::Status { seq, .. } | E::Sources { seq, .. } | E::Ready { seq, .. } | E::Failed { seq, .. } | E::Subtitles { seq, .. } => *seq,
             E::LibraryChanged => return,
         };
         if seq != self.play_gen {
@@ -285,6 +285,16 @@ impl App {
                 s.new_video();
                 self.pending_subs = subtitles;
                 self.load_url(&url, LoadOptions { start, http_headers: headers });
+            }
+            E::Subtitles { list, .. } => {
+                if self.loaded {
+                    for sub in &list {
+                        let _ = self.player.add_subtitle(&sub.url, &sub.title, &sub.lang);
+                    }
+                    self.track_sig = (usize::MAX, usize::MAX);
+                } else {
+                    self.pending_subs.extend(list);
+                }
             }
             E::LibraryChanged => {}
         }
@@ -879,7 +889,7 @@ fn track_choice(t: &TrackInfo) -> session::Track {
         });
     }
     if let Some(c) = &t.codec {
-        detail.push(c.to_uppercase());
+        detail.push(codec_name(c));
     }
     if let Some(title) = &t.title
         && lang.is_some()
@@ -927,4 +937,27 @@ fn apply_player_settings(player: &Player, settings: &mp_core::settings::Settings
             tracing::debug!("mpv {k}={v}: {e}");
         }
     }
+}
+
+/// Friendly names for the codecs mpv reports.
+fn codec_name(c: &str) -> String {
+    match c {
+        "subrip" => "SRT",
+        "ass" | "ssa" => "ASS",
+        "webvtt" => "WebVTT",
+        "hdmv_pgs_subtitle" => "PGS",
+        "dvd_subtitle" => "VobSub",
+        "mov_text" => "Text",
+        "aac" => "AAC",
+        "ac3" => "Dolby Digital",
+        "eac3" => "Dolby Digital Plus",
+        "truehd" => "Dolby TrueHD",
+        "dts" => "DTS",
+        "opus" => "Opus",
+        "flac" => "FLAC",
+        "mp3" => "MP3",
+        "vorbis" => "Vorbis",
+        other => return other.to_uppercase(),
+    }
+    .to_owned()
 }
