@@ -199,12 +199,36 @@ impl DebridService {
     }
 }
 
+/// Optional metadata services, enabled with the user's own API key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MetadataService {
+    Tmdb,
+    Omdb,
+    MdbList,
+    FanartTv,
+}
+
+impl MetadataService {
+    pub const ALL: [Self; 4] = [Self::Tmdb, Self::Omdb, Self::MdbList, Self::FanartTv];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Tmdb => "tmdb",
+            Self::Omdb => "omdb",
+            Self::MdbList => "mdblist",
+            Self::FanartTv => "fanart",
+        }
+    }
+}
+
 /// An account the app can sign in to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Account {
     Debrid(DebridService),
     Trakt,
     OpenSubtitles,
+    /// API key for a metadata service.
+    Metadata(MetadataService),
 }
 
 impl Account {
@@ -213,6 +237,7 @@ impl Account {
             .into_iter()
             .map(Account::Debrid)
             .chain([Account::Trakt, Account::OpenSubtitles])
+            .chain(MetadataService::ALL.into_iter().map(Account::Metadata))
     }
 
     /// Name of the entry in the store.
@@ -221,6 +246,7 @@ impl Account {
             Account::Debrid(s) => format!("debrid.{}", s.id()),
             Account::Trakt => "trakt".into(),
             Account::OpenSubtitles => "opensubtitles".into(),
+            Account::Metadata(s) => format!("metadata.{}", s.id()),
         }
     }
 }

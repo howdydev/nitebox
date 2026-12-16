@@ -4249,6 +4249,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mp-meta"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
 name = "mp-net"
 version = "0.1.0"
 
