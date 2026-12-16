@@ -16,6 +16,7 @@ mod playback;
 mod services;
 mod session;
 mod settings_page;
+mod skipfind;
 mod sources;
 
 use home::{Home, HomeAction, Mode};
@@ -453,7 +454,8 @@ impl App {
             | E::Sources { seq, .. }
             | E::Ready { seq, .. }
             | E::Failed { seq, .. }
-            | E::Subtitles { seq, .. } => *seq,
+            | E::Subtitles { seq, .. }
+            | E::Segments { seq, .. } => *seq,
             E::LibraryChanged => return,
         };
         if seq != self.play_gen {
@@ -490,6 +492,10 @@ impl App {
                         http_headers: headers,
                     },
                 );
+            }
+            E::Segments { list, .. } => {
+                tracing::info!(?list, "skip segments found");
+                s.set_found_segments(list);
             }
             E::Subtitles { list, .. } => {
                 if self.loaded {

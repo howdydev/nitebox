@@ -20,6 +20,8 @@ pub enum RowId {
     SkipRecap,
     NextEpisode,
     Autoplay,
+    AniSkip,
+    DetectIntros,
     SubAuto,
     SubLanguage,
     SubSize,
@@ -38,6 +40,8 @@ pub const ROWS: &[(RowId, &str)] = &[
     (RowId::SkipRecap, ""),
     (RowId::NextEpisode, ""),
     (RowId::Autoplay, ""),
+    (RowId::AniSkip, ""),
+    (RowId::DetectIntros, ""),
     (RowId::SubAuto, "Subtitles"),
     (RowId::SubLanguage, ""),
     (RowId::SubSize, ""),
@@ -261,6 +265,16 @@ impl SettingsPage {
                     &detail,
                 )
             }
+            RowId::AniSkip => switch(
+                "Look up anime skip times",
+                s.playback.use_aniskip,
+                "Openings and endings from AniSkip",
+            ),
+            RowId::DetectIntros => switch(
+                "Find intros by comparing episodes",
+                s.playback.detect_intros_locally,
+                "Listens to each episode once, results kept",
+            ),
             RowId::SubAuto => switch(
                 "Turn subtitles on",
                 s.subtitles.auto_enable,
@@ -422,6 +436,10 @@ impl SettingsPage {
             }
             RowId::NextEpisode => s.playback.next_episode_prompt = !s.playback.next_episode_prompt,
             RowId::Autoplay => s.playback.autoplay_next = !s.playback.autoplay_next,
+            RowId::AniSkip => s.playback.use_aniskip = !s.playback.use_aniskip,
+            RowId::DetectIntros => {
+                s.playback.detect_intros_locally = !s.playback.detect_intros_locally
+            }
             RowId::SubAuto => s.subtitles.auto_enable = !s.subtitles.auto_enable,
             RowId::SubLanguage => {
                 let cur = s

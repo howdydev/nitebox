@@ -251,6 +251,10 @@ pub struct Session {
     /// Chapter starts from the file, when known.
     chapter_marks: Option<Vec<f64>>,
     segments: SkipSegments,
+    /// From chapter titles, and from AniSkip / audio fingerprints; merged
+    /// into `segments` (most trusted source per kind wins).
+    chapter_segments: Vec<Segment>,
+    found_segments: Vec<Segment>,
     /// Segments already auto-skipped (by start time), so a seek back into
     /// one is not skipped again.
     auto_skipped: Vec<f64>,
@@ -305,6 +309,8 @@ impl Session {
             opts: Options::default(),
             chapter_marks: None,
             segments: mock_segments(mock_duration),
+            chapter_segments: Vec::new(),
+            found_segments: Vec::new(),
             auto_skipped: Vec::new(),
             mock_duration,
             next_dismissed: false,
@@ -421,9 +427,22 @@ impl Session {
                 title: title.clone(),
             })
             .collect();
-        self.segments = SkipSegments::new(mp_core::skip::chapters::detect(&list, self.duration));
+        self.chapter_segments = mp_core::skip::chapters::detect(&list, self.duration);
+        self.merge_segments();
         self.chapter_marks = Some(marks);
         self.refresh_lanes();
+    }
+
+    /// Intro / recap / credits found online (AniSkip) or by comparing
+    /// episode audio.
+    pub fn set_found_segments(&mut self, list: Vec<Segment>) {
+        self.found_segments = list;
+        self.merge_segments();
+    }
+
+    fn merge_segments(&mut self) {
+        self.segments =
+            SkipSegments::merge([self.chapter_segments.clone(), self.found_segments.clone()]);
     }
 
     /// Real tracks from the file, with mpv's current selection.
@@ -470,6 +489,8 @@ impl Session {
             self.duration = 0.0;
         }
         self.chapter_marks = None;
+        self.chapter_segments.clear();
+        self.found_segments.clear();
         self.segments = if self.live {
             SkipSegments::default()
         } else {
@@ -786,7 +807,7 @@ impl Session {
         }
 
         // The mock intro follows the test video's real length.
-        if !self.live && self.chapter_marks.is_none() {
+        if !self.live && self.chapter_marks.is_none() && self.found_segments.is_empty() {
             self.segments = mock_segments(self.duration);
         }
 
@@ -1248,6 +1269,26 @@ mod tests {
             s.set_volume(50.0),
             vec![Effect::SetVolume(50.0), Effect::SetMute(false)]
         );
+    }
+
+    #[test]
+    fn found_segments_merge_with_chapters() {
+        let mut s = live();
+        s.duration = 1400.0;
+        s.set_chapters(&[
+            (0.0, Some("Episode".into())),
+            (1300.0, Some("Credits".into())),
+        ]);
+        s.set_found_segments(vec![Segment::new(
+            SegmentKind::Intro,
+            30.0,
+            120.0,
+            SkipSource::AniSkip,
+        )]);
+        assert!(s.segments.intro().is_some());
+        assert!(s.segments.credits().is_some());
+        s.new_video();
+        assert!(s.segments.intro().is_none());
     }
 
     fn live() -> Session {

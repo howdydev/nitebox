@@ -13,11 +13,13 @@
 
 use crate::catalog::Episode;
 use crate::services::Services;
+use crate::skipfind;
 use mp_core::addons::{
     AddonManager, Aggregator, CachePolicy, InstalledAddon, MetaItem, RankingConfig, ResponseCache,
 };
 use mp_core::library::{ItemMeta, MIN_RESUME_MS, REMOTE_PROGRESS_SCALE, VideoRef, now_ms};
 use mp_core::settings::secrets::Account;
+use mp_core::skip::Segment;
 use mp_core::streams::{
     Candidate, Playable, ResolveError, Resolver, TorrentStreamer, mpv_header_fields,
 };
@@ -28,6 +30,7 @@ use mp_core::sync::trakt::{
 };
 use mp_core::torrent::{EngineConfig, StreamInfo, TorrentEngine, TorrentError, TorrentRef};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -141,6 +144,12 @@ pub enum Event {
         seq: u64,
         list: Vec<SubtitleFile>,
     },
+    /// Intro / recap / credits times found for the video that is playing
+    /// (AniSkip, or by comparing episodes' audio).
+    Segments {
+        seq: u64,
+        list: Vec<Segment>,
+    },
     /// Watch progress changed (refresh "continue watching").
     LibraryChanged,
 }
@@ -158,6 +167,8 @@ struct Current {
     last: Option<(f64, f64)>,
     /// Trakt was told this video plays (`Some(paused)`).
     scrobbled: Option<bool>,
+    /// Skip-time lookup started for this video; set to cancel decoding.
+    skip_search: Option<Arc<AtomicBool>>,
 }
 
 enum Internal {
@@ -173,6 +184,10 @@ enum Internal {
     Subtitles {
         video_id: String,
         list: Vec<SubtitleFile>,
+    },
+    Segments {
+        video_id: String,
+        list: Vec<Segment>,
     },
     Resolved {
         seq: u64,
@@ -654,6 +669,7 @@ impl Worker {
                     playing: None,
                     last: None,
                     scrobbled: None,
+                    skip_search: None,
                 });
                 self.job = Some(tokio::spawn(self.ctx.clone().open(
                     seq,
@@ -731,6 +747,9 @@ impl Worker {
                 if let Some(cur) = self.current.as_mut() {
                     cur.last = Some((position, duration));
                 }
+                if position >= SKIP_SEARCH_AFTER && duration > 0.0 {
+                    self.find_segments(duration);
+                }
                 let changed = self
                     .current
                     .as_ref()
@@ -795,6 +814,11 @@ impl Worker {
                         .ctx
                         .events
                         .send(Event::Subtitles { seq: cur.seq, list });
+                }
+            }
+            Internal::Segments { video_id, list } if video_id == cur.video.video_id => {
+                if !list.is_empty() {
+                    let _ = self.ctx.events.send(Event::Segments { seq: cur.seq, list });
                 }
             }
             Internal::Resolved {
@@ -932,7 +956,88 @@ impl Worker {
     }
 
     /// Stop the torrent (if any) behind what is playing.
+    /// Look up skip times once per video: the season's fingerprint cache
+    /// and AniSkip first, then (in the background) decode this episode's
+    /// audio and compare it with the season's other episodes.
+    fn find_segments(&mut self, duration: f64) {
+        let Some(cur) = self.current.as_mut() else {
+            return;
+        };
+        let Some(playing) = cur.playing.as_ref() else {
+            return;
+        };
+        if cur.skip_search.is_some() {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        cur.skip_search = Some(cancel.clone());
+        let opts = self.ctx.services.settings().playback;
+        let video = cur.video.clone();
+        let show = cur.meta.id.clone();
+        let data_dir = self.ctx.services.paths.data_dir.clone();
+        let tmp_dir = self.ctx.services.paths.cache_dir.clone();
+        let tx = self.ctx.tx.clone();
+        // Decoding a torrent's ends would compete with playback for peers.
+        let analyse = opts.detect_intros_locally
+            && video.season.is_some()
+            && !matches!(playing.via, mp_core::streams::Via::Torrent { .. });
+        let url = playing.url.clone();
+        let headers = mpv_header_fields(&playing.headers);
+        tokio::spawn(async move {
+            let mut found = Vec::new();
+            if opts.use_aniskip {
+                found.extend(skipfind::aniskip(&show, video.episode, duration).await);
+            }
+            let Some(season) = video.season else {
+                let _ = tx.send(Internal::Segments {
+                    video_id: video.video_id,
+                    list: found,
+                });
+                return;
+            };
+            let key = video.video_id.clone();
+            found.extend(skipfind::cached(&data_dir, &show, season, &key));
+            let _ = tx.send(Internal::Segments {
+                video_id: key.clone(),
+                list: found.clone(),
+            });
+            if !analyse || skipfind::analysed(&data_dir, &show, season, &key) {
+                return;
+            }
+            let result = tokio::task::spawn_blocking(move || {
+                skipfind::Analysis {
+                    data_dir: &data_dir,
+                    tmp_dir: &tmp_dir,
+                    show: &show,
+                    season,
+                    key: &key,
+                    url: &url,
+                    headers: &headers,
+                    duration,
+                    cancel: &cancel,
+                }
+                .run()
+            })
+            .await;
+            match result {
+                Ok(Ok(list)) if !list.is_empty() => {
+                    found.extend(list);
+                    let _ = tx.send(Internal::Segments {
+                        video_id: video.video_id,
+                        list: found,
+                    });
+                }
+                Ok(Ok(_)) => tracing::debug!("no intro match yet"),
+                Ok(Err(e)) => tracing::debug!("intro detection: {e}"),
+                Err(e) => tracing::warn!("intro detection task: {e}"),
+            }
+        });
+    }
+
     async fn release(&mut self) {
+        if let Some(cancel) = self.current.as_mut().and_then(|c| c.skip_search.take()) {
+            cancel.store(true, Ordering::Relaxed);
+        }
         let Some(p) = self.current.as_mut().and_then(|c| c.playing.take()) else {
             return;
         };
@@ -1019,6 +1124,10 @@ async fn save_trakt_token(accounts: &mp_core::settings::Accounts, trakt: &TraktC
         tracing::warn!("save Trakt token: {e}");
     }
 }
+
+/// Start looking for skip times once this far in (so decoding never
+/// competes with starting playback).
+const SKIP_SEARCH_AFTER: f64 = 20.0;
 
 fn last_source_kv(item_id: &str) -> String {
     format!("last-source:{item_id}")

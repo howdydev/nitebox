@@ -16,6 +16,8 @@ pub enum PlayerError {
     Mpv(#[from] libmpv2::Error),
     #[error("libmpv render API error {0}")]
     Render(c_int),
+    #[error("{0}")]
+    Other(String),
 }
 
 pub type Result<T> = std::result::Result<T, PlayerError>;
@@ -393,6 +395,50 @@ impl Drop for GlRenderer {
         unsafe {
             sys::mpv_render_context_free(self.ctx);
             drop(Box::from_raw(self.callback));
+        }
+    }
+}
+
+/// Run a headless libmpv instance with command-line style `args`
+/// (`--name=value`, the last one being the input, as built by
+/// `mp_skip::audio::mpv_extract_args`) until the file ends. Used to decode
+/// a stretch of audio to a WAV file for intro detection. Returns early
+/// with an error when `cancel` is set.
+pub fn run_headless(
+    args: &[String],
+    http_headers: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    let (input, opts) = args
+        .split_last()
+        .ok_or(PlayerError::Other("no input".into()))?;
+    let mpv = Mpv::with_initializer(|init| {
+        init.set_option("vo", "null")?;
+        init.set_option("terminal", "no")?;
+        for a in opts {
+            let Some(a) = a.strip_prefix("--") else {
+                continue;
+            };
+            match a.split_once('=') {
+                Some((k, v)) => init.set_option(k, v)?,
+                None if a == "no-config" || a == "really-quiet" => {}
+                None => init.set_option(a, "yes")?,
+            }
+        }
+        if !http_headers.is_empty() {
+            init.set_option("http-header-fields", http_headers)?;
+        }
+        Ok(())
+    })?;
+    mpv.command("loadfile", &[input.as_str(), "replace"])?;
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(PlayerError::Other("cancelled".into()));
+        }
+        match mpv.wait_event(0.5) {
+            Some(Ok(libmpv2::events::Event::EndFile(_))) => return Ok(()),
+            Some(Err(e)) => return Err(e.into()),
+            _ => {}
         }
     }
 }
