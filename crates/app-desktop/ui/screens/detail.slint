@@ -9,6 +9,7 @@ import { ContentRow, RowMetrics } from "../components/content-row.slint";
 import { Tag } from "../components/backdrop.slint";
 import { Icon } from "../components/icons.slint";
 import { FocusRingFrame } from "../components/focus-ring.slint";
+import { RatingBadge, PersonRow, PersonMetrics } from "../components/extras.slint";
 
 // Three softly pulsing dots.
 component LoadingDots {
@@ -189,6 +190,10 @@ export component DetailScreen inherits Rectangle {
     out property <int> seasons-lane: 2;
     out property <int> episodes-lane: 3;
     out property <int> streams-lane: 4;
+    // Cast, trailers and "More like this" follow the streams.
+    property <int> cast-lane: root.view.extras-lane;
+    property <int> trailers-lane: root.view.extras-lane + 1;
+    property <int> similar-lane: root.view.extras-lane + 2;
 
     background: Palette.base;
     opacity: root.view.open ? 1 : 0;
@@ -199,8 +204,12 @@ export component DetailScreen inherits Rectangle {
     property <length> content-h: col-end.y;
     property <length> max-scroll: max(0px, root.content-h - root.height);
     property <length> stream-stride: StreamMetrics.row-h + StreamMetrics.gap;
+    property <length> extras-top: Sizes.nav-height + Space.md;
     property <length> scroll: root.lane <= root.actions-lane ? 0
         : root.lane < root.streams-lane ? min(root.max-scroll, episodes.y - Sizes.nav-height - Space.md)
+        : root.lane == root.cast-lane && root.view.cast.length > 0 ? min(root.max-scroll, extras.y + cast-row.y - root.extras-top)
+        : root.lane == root.trailers-lane && root.view.trailers.length > 0 ? min(root.max-scroll, extras.y + trailers-row.y - root.extras-top)
+        : root.lane == root.similar-lane && root.view.similar.length > 0 ? min(root.max-scroll, extras.y + similar-row.y - root.extras-top)
         : min(root.max-scroll, max(streams.y - Sizes.nav-height - Space.md,
             streams.y + list.y + (root.lane - root.streams-lane) * root.stream-stride - root.height * 0.5));
 
@@ -254,7 +263,7 @@ export component DetailScreen inherits Rectangle {
                 letter-spacing: Type.tracking-wide;
                 color: Palette.accent;
             }
-            Text {
+            if !root.view.has-logo: Text {
                 text: root.view.title;
                 font-family: Type.family-display;
                 font-size: Type.display;
@@ -265,6 +274,21 @@ export component DetailScreen inherits Rectangle {
                 max-lines: 2;
                 overflow: elide;
                 max-width: max(Theme.window-width * 0.6, 560px * Theme.s);
+            }
+            // Title logo (transparent art), left-aligned, at most 2.6:1 box.
+            if root.view.has-logo: HorizontalLayout {
+                alignment: start;
+                padding-top: Space.xs;
+                padding-bottom: Space.xs;
+                Image {
+                    source: root.view.logo;
+                    image-fit: contain;
+                    horizontal-alignment: left;
+                    height: max(84px, 150px * Theme.s);
+                    width: min(max(Theme.window-width * 0.36, 380px * Theme.s), self.height * self.source.width / max(1, self.source.height));
+                    accessible-role: image;
+                    accessible-label: root.view.title;
+                }
             }
             HorizontalLayout {
                 spacing: Space.md;
@@ -285,6 +309,23 @@ export component DetailScreen inherits Rectangle {
                     Tag { text: "Watched"; }
                 }
             }
+            if root.view.ratings.length > 0: HorizontalLayout {
+                spacing: Space.sm;
+                alignment: start;
+                padding-top: Space.xxs;
+                for r in root.view.ratings: RatingBadge { data: r; }
+            }
+            if root.view.tagline != "": Text {
+                text: root.view.tagline;
+                font-family: Type.family-text;
+                font-size: Type.body;
+                font-italic: true;
+                color: Palette.text;
+                wrap: word-wrap;
+                max-lines: 2;
+                overflow: elide;
+                max-width: max(Theme.window-width * 0.48, 520px * Theme.s);
+            }
             Text {
                 text: root.view.description;
                 font-family: Type.family-text;
@@ -294,6 +335,21 @@ export component DetailScreen inherits Rectangle {
                 max-lines: 4;
                 overflow: elide;
                 max-width: max(Theme.window-width * 0.48, 520px * Theme.s);
+            }
+            if root.view.credits != "": Text {
+                text: root.view.credits;
+                font-size: Type.caption;
+                font-weight: Type.medium;
+                color: Palette.text-dim;
+                overflow: elide;
+                max-width: max(Theme.window-width * 0.6, 520px * Theme.s);
+            }
+            if root.view.info != "": Text {
+                text: root.view.info;
+                font-size: Type.caption;
+                color: Palette.text-mute;
+                overflow: elide;
+                max-width: max(Theme.window-width * 0.6, 520px * Theme.s);
             }
             HorizontalLayout {
                 padding-top: Space.lg;
@@ -322,6 +378,14 @@ export component DetailScreen inherits Rectangle {
                     focused: FocusState.is(FocusScopeId.detail, root.actions-lane, 2);
                     hovered => { FocusState.hover(FocusScopeId.detail, root.actions-lane, 2); }
                     clicked => { FocusState.activate(FocusScopeId.detail, root.actions-lane, 2); }
+                }
+                if root.view.has-trailer: Button {
+                    text: "Trailer";
+                    icon: "play";
+                    kind: "secondary";
+                    focused: FocusState.is(FocusScopeId.detail, root.actions-lane, 3);
+                    hovered => { FocusState.hover(FocusScopeId.detail, root.actions-lane, 3); }
+                    clicked => { FocusState.activate(FocusScopeId.detail, root.actions-lane, 3); }
                 }
             }
         }
@@ -437,8 +501,50 @@ export component DetailScreen inherits Rectangle {
             }
         }
 
+        // Cast, trailers and similar titles (metadata providers).
+        extras := VerticalLayout {
+            y: streams.y + streams.height + Space.xxl;
+            width: root.width;
+            height: self.preferred-height;
+            spacing: Space.lg;
+            alignment: start;
+
+            cast-row := Rectangle {
+                height: root.view.cast.length > 0 ? PersonMetrics.row-h : 0;
+                visible: root.view.cast.length > 0;
+                PersonRow {
+                    width: parent.width;
+                    title: "Cast";
+                    people: root.view.cast;
+                    lane: root.cast-lane;
+                }
+            }
+            trailers-row := Rectangle {
+                height: root.view.trailers.length > 0 ? RowMetrics.landscape-row-height : 0;
+                visible: root.view.trailers.length > 0;
+                ContentRow {
+                    width: parent.width;
+                    scope: FocusScopeId.detail;
+                    lane: root.trailers-lane;
+                    row-active: root.lane == root.trailers-lane;
+                    data: { title: "Trailers & teasers", landscape: true, items: root.view.trailers, posters-before: 0, landscapes-before: 0 };
+                }
+            }
+            similar-row := Rectangle {
+                height: root.view.similar.length > 0 ? RowMetrics.poster-row-height : 0;
+                visible: root.view.similar.length > 0;
+                ContentRow {
+                    width: parent.width;
+                    scope: FocusScopeId.detail;
+                    lane: root.similar-lane;
+                    row-active: root.lane == root.similar-lane;
+                    data: { title: "More like this", landscape: false, items: root.view.similar, posters-before: 0, landscapes-before: 0 };
+                }
+            }
+        }
+
         col-end := Rectangle {
-            y: streams.y + streams.height + Space.huge;
+            y: extras.y + extras.height + Space.huge;
             height: 0;
         }
     }

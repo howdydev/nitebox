@@ -108,6 +108,23 @@ export struct StreamData {
     badges: [string],
 }
 
+// A rating badge: brand-coloured label, then the score.
+export struct RatingData {
+    label: string,
+    value: string,
+    color: color,
+    on-color: color,
+}
+
+// A cast member: round photo (or initials), name, character.
+export struct PersonData {
+    name: string,
+    role: string,
+    photo: image,
+    has-photo: bool,
+    initials: string,
+}
+
 // Everything the detail page shows.
 export struct DetailView {
     open: bool,
@@ -133,6 +150,19 @@ export struct DetailView {
     streams: [StreamData],
     streams-state: int,        // 0 ready, 1 loading, 2 empty or failed
     streams-message: string,
+    // Extras from the optional metadata providers (empty without keys).
+    logo: image,
+    has-logo: bool,
+    tagline: string,
+    ratings: [RatingData],
+    credits: string,           // "Directed by …"
+    info: string,              // studios, status, awards
+    has-trailer: bool,
+    cast: [PersonData],
+    trailers: [CardData],
+    similar: [CardData],
+    // First lane after the streams: cast, then trailers, then similar.
+    extras-lane: int,
 }
 
 // Focus scopes: one shared focus model, three scopes.

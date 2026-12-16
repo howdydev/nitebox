@@ -298,6 +298,23 @@ impl Home {
         self.catalog.item(id)
     }
 
+    /// Add a title that is not in any row (opened from "More like this"),
+    /// or find it if it is already known. Returns its id.
+    pub fn add_item(&mut self, mut item: Item) -> u32 {
+        if let Some(existing) = self
+            .catalog
+            .items
+            .iter()
+            .find(|i| i.source.is_some() && i.source == item.source)
+        {
+            return existing.id;
+        }
+        item.id = self.catalog.items.iter().map(|i| i.id).max().unwrap_or(0) + 1;
+        let id = item.id;
+        self.catalog.items.push(item);
+        id
+    }
+
     /// Watch progress of a title on the home rows, if it is being watched.
     pub fn progress_of(&self, id: u32, episode: Option<(u8, u8)>) -> Option<f32> {
         self.catalog

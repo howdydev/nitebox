@@ -8,6 +8,7 @@
 mod art;
 mod catalog;
 mod detail;
+mod extras;
 mod focus;
 mod gamepad;
 mod home;
@@ -49,6 +50,9 @@ pub(crate) fn set_focus(ui: &AppWindow, scope: FocusScopeId, f: focus::Focus, ac
     }
 }
 
+/// A detail page to reopen: item, episode, progress.
+type DetailReturn = (u32, Option<(u8, u8)>, Option<f32>);
+
 struct App {
     ui: slint::Weak<AppWindow>,
     home: Home,
@@ -71,6 +75,10 @@ struct App {
     /// Episode thumbnails for the detail page, by episode index.
     detail_thumbs: HashMap<usize, slint::Image>,
     thumbs_requested: HashSet<usize>,
+    /// Logo, cast photos, trailer and similar-title art for the detail page.
+    extras_art: HashMap<sources::ArtSlot, slint::Image>,
+    /// Detail pages to return to (opened through "More like this").
+    detail_back: Vec<DetailReturn>,
     /// The context menu, over everything but the player.
     menu: Option<Menu>,
 }
@@ -308,9 +316,15 @@ impl App {
         let mut d = Detail::new(&it, episode, progress);
         self.detail_thumbs.clear();
         self.thumbs_requested.clear();
+        self.extras_art.clear();
         self.home.request_backdrop(item);
         match (&it.source, &self.requests) {
             (Some((type_, id)), Some(tx)) => {
+                let _ = tx.send(Request::Enrich {
+                    item,
+                    type_: type_.clone(),
+                    id: id.clone(),
+                });
                 let _ = tx.send(Request::Meta {
                     item,
                     type_: type_.clone(),
@@ -337,6 +351,10 @@ impl App {
     }
 
     fn close_detail(&mut self, ui: &AppWindow) {
+        if let Some((item, episode, progress)) = self.detail_back.pop() {
+            self.open_detail(ui, item, episode, progress);
+            return;
+        }
         self.detail = None;
         let mut v = ui.get_detail();
         v.open = false;
@@ -363,6 +381,24 @@ impl App {
             DetailAction::ToggleList => self.home.toggle_list(ui, item),
             DetailAction::ToggleWatched => self.home.toggle_watched(item),
             DetailAction::LoadStreams => self.request_streams(),
+            DetailAction::PlayTrailer(n) => {
+                let Some(e) = d.extras.as_deref() else { return };
+                match extras::trailer_plan(e, n) {
+                    // In-player trailers come with the playback worker;
+                    // until then both plans open the page.
+                    Some(mp_meta::TrailerPlan::Browser { url })
+                    | Some(mp_meta::TrailerPlan::Player { url, .. }) => extras::open_url(&url),
+                    None => {}
+                }
+            }
+            DetailAction::OpenSimilar(n) => {
+                let Some(t) = d.extras.as_deref().and_then(|e| e.similar.get(n)).cloned() else {
+                    return;
+                };
+                if let Some(tx) = &self.requests {
+                    let _ = tx.send(Request::OpenSimilar(t));
+                }
+            }
         }
     }
 
@@ -400,8 +436,8 @@ impl App {
         match ev {
             Event::Meta { item, result } if item == d.item => match result {
                 Ok(m) => {
-                    if let Some(desc) = m.description.as_ref().filter(|t| !t.trim().is_empty()) {
-                        d.description = desc.clone();
+                    if let Some(desc) = m.description.as_deref() {
+                        d.set_addon_description(desc);
                     }
                     let backdrop = m.background.clone().filter(|u| u.starts_with("http"));
                     d.set_episodes(detail::episodes_from_meta(&m));
@@ -431,6 +467,18 @@ impl App {
             Event::Thumb { item, index, image } if item == d.item => {
                 self.detail_thumbs
                     .insert(index, slint::Image::from_rgba8(image));
+            }
+            Event::Enriched { item, extras } if item == d.item => {
+                if let Some(tx) = &self.requests {
+                    for (slot, url) in extras::art_jobs(&extras) {
+                        let _ = tx.send(Request::ExtraArt { item, slot, url });
+                    }
+                }
+                d.set_extras(*extras);
+            }
+            Event::ExtraArt { item, slot, image } if item == d.item => {
+                self.extras_art
+                    .insert(slot, slint::Image::from_rgba8(image));
             }
             _ => return,
         }
@@ -562,7 +610,7 @@ impl App {
                 }
             })
             .collect();
-        ui.set_detail(DetailView {
+        let mut view = DetailView {
             open: true,
             eyebrow: eyebrow.into(),
             title: it.title.as_str().into(),
@@ -585,7 +633,10 @@ impl App {
             streams: ModelRc::new(VecModel::from(streams)),
             streams_state,
             streams_message: streams_message.into(),
-        });
+            ..Default::default()
+        };
+        extras::apply(&mut view, d, &self.extras_art, it);
+        ui.set_detail(view);
         if self.menu.is_none() {
             set_focus(ui, FocusScopeId::Detail, d.focused(), true);
         }
@@ -785,8 +836,17 @@ impl App {
                     self.render_detail(ui);
                 }
             }
-            ev @ (Event::Meta { .. } | Event::Streams { .. } | Event::Thumb { .. }) => {
-                self.detail_event(ui, ev)
+            ev @ (Event::Meta { .. }
+            | Event::Streams { .. }
+            | Event::Thumb { .. }
+            | Event::Enriched { .. }
+            | Event::ExtraArt { .. }) => self.detail_event(ui, ev),
+            Event::OpenTitle(it) => {
+                let id = self.home.add_item(*it);
+                if let Some(d) = self.detail.as_ref() {
+                    self.detail_back.push((d.item, None, d.progress));
+                }
+                self.open_detail(ui, id, None, None);
             }
         }
     }
@@ -1015,6 +1075,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         detail: None,
         detail_thumbs: HashMap::new(),
         thumbs_requested: HashSet::new(),
+        extras_art: HashMap::new(),
+        detail_back: Vec::new(),
         menu: None,
     }));
 

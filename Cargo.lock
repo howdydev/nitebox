@@ -262,6 +262,8 @@ dependencies = [
  "gilrs",
  "image",
  "mp-core",
+ "mp-meta",
+ "mp-settings",
  "reqwest 0.13.5",
  "serde_json",
  "slint",

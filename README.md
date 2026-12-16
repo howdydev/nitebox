@@ -18,6 +18,7 @@ player. Windows first; an Android TV app is planned on the same core.
 | `crates/player` | libmpv player: control handle + OpenGL renderer |
 | `crates/streams`, `library`, `net`, `sync`, `torrent` | stubs |
 | `crates/pairing` | pair PC and TV on the local network (code or QR), then sync add-ons, settings and, if allowed, debrid sign-ins |
+| `crates/meta` | optional TMDB / OMDb / MDBList / Fanart.tv enrichment: ratings, cast, trailers, logos, similar titles |
 | `crates/devtool` | developer CLI |
 | `crates/app-desktop` | Slint desktop app |
 
@@ -70,6 +71,29 @@ with any of them.
 
 Held directions repeat (gamepad included). Posters open the title's detail
 page; *Continue watching* cards resume directly.
+
+## Ratings, cast and trailers (optional)
+
+Add-ons give the basics. For more, paste your own free API key for any of
+these services (Settings > Metadata):
+
+| service | adds | key |
+|---|---|---|
+| TMDB | cast with photos, directors and writers, trailers, tagline, age rating, title logos, backdrops, *More like this* | <https://www.themoviedb.org/settings/api> (v3 key or v4 read token) |
+| OMDb | IMDb, Rotten Tomatoes and Metacritic ratings, awards | <https://www.omdbapi.com/apikey.aspx> |
+| MDBList | IMDb, Rotten Tomatoes critics and audience, Metacritic, Letterboxd, Trakt ratings | <https://mdblist.com/preferences/> |
+| Fanart.tv | hand-picked HD title logos | <https://fanart.tv/get-an-api-key/> |
+
+With no keys the app works exactly as before. Keys live in the OS
+credential store and sync to a paired TV. Answers are cached on disk
+(TMDB 7 days, OMDb 3, MDBList 1, Fanart.tv 14). For development the keys
+can also come from `MP_TMDB_KEY`, `MP_OMDB_KEY`, `MP_MDBLIST_KEY` and
+`MP_FANART_KEY`.
+
+**Trailers** are YouTube videos. With [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+on `PATH` or next to the app's executable they will play in the app's own
+player (through mpv's built-in ytdl hook); without it they open in the
+browser.
 
 ## License
 

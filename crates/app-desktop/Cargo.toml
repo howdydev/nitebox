@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 mp-core.workspace = true
+mp-meta.workspace = true
+mp-settings.workspace = true
 slint.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
