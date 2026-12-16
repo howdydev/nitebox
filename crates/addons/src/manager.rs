@@ -26,9 +26,15 @@ pub enum ManagerError {
     #[error("reorder must list every installed add-on exactly once")]
     BadOrder,
     #[error("i/o error on {path}: {source}")]
-    Io { path: PathBuf, source: std::io::Error },
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     #[error("corrupt add-on list {path}: {source}")]
-    Corrupt { path: PathBuf, source: serde_json::Error },
+    Corrupt {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
 }
 
 /// A problem found in a manifest.
@@ -108,10 +114,16 @@ pub fn validate_manifest(m: &Manifest) -> Result<(), ValidationError> {
             return Err(ValidationError::CatalogIncomplete(i));
         }
         if !seen.insert((c.type_.as_str(), c.id.as_str())) {
-            return Err(ValidationError::DuplicateCatalog { type_: c.type_.clone(), id: c.id.clone() });
+            return Err(ValidationError::DuplicateCatalog {
+                type_: c.type_.clone(),
+                id: c.id.clone(),
+            });
         }
         if c.extra.iter().any(|e| e.name.trim().is_empty()) {
-            return Err(ValidationError::CatalogExtraUnnamed { type_: c.type_.clone(), id: c.id.clone() });
+            return Err(ValidationError::CatalogExtraUnnamed {
+                type_: c.type_.clone(),
+                id: c.id.clone(),
+            });
         }
     }
     Ok(())
@@ -175,14 +187,21 @@ impl AddonManager {
         let path = data_dir.join(ADDONS_FILE);
         let addons = match std::fs::read(&path) {
             Ok(bytes) => {
-                let file: AddonsFile = serde_json::from_slice(&bytes)
-                    .map_err(|source| ManagerError::Corrupt { path: path.clone(), source })?;
+                let file: AddonsFile =
+                    serde_json::from_slice(&bytes).map_err(|source| ManagerError::Corrupt {
+                        path: path.clone(),
+                        source,
+                    })?;
                 file.addons
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(source) => return Err(ManagerError::Io { path, source }),
         };
-        Ok(Self { data_dir, http, addons })
+        Ok(Self {
+            data_dir,
+            http,
+            addons,
+        })
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -229,8 +248,14 @@ impl AddonManager {
         on_dup: OnDuplicate,
     ) -> Result<InstallOutcome, ManagerError> {
         validate_manifest(&manifest)?;
-        let outcome = match self.addons.iter_mut().find(|a| a.manifest.id == manifest.id) {
-            Some(_) if on_dup == OnDuplicate::Reject => return Err(ManagerError::Duplicate(manifest.id)),
+        let outcome = match self
+            .addons
+            .iter_mut()
+            .find(|a| a.manifest.id == manifest.id)
+        {
+            Some(_) if on_dup == OnDuplicate::Reject => {
+                return Err(ManagerError::Duplicate(manifest.id));
+            }
             Some(existing) => {
                 let previous_version = std::mem::replace(&mut existing.manifest, manifest).version;
                 existing.transport_url = transport_url.to_owned();
@@ -301,7 +326,10 @@ impl AddonManager {
         std::fs::create_dir_all(&self.data_dir).map_err(io(&self.data_dir))?;
         let path = self.data_dir.join(ADDONS_FILE);
         let tmp = self.data_dir.join(format!("{ADDONS_FILE}.tmp"));
-        let file = AddonsFile { version: FORMAT_VERSION, addons: self.addons.clone() };
+        let file = AddonsFile {
+            version: FORMAT_VERSION,
+            addons: self.addons.clone(),
+        };
         let json = serde_json::to_vec_pretty(&file).expect("add-on list serializes");
         std::fs::write(&tmp, json).map_err(io(&tmp))?;
         std::fs::rename(&tmp, &path).map_err(io(&path))?;

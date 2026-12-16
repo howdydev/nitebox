@@ -194,7 +194,11 @@ pub fn format_size(bytes: u64) -> String {
         v /= 1024.0;
         unit += 1;
     }
-    if unit == 0 { format!("{bytes} B") } else { format!("{v:.1} {}", UNITS[unit]) }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[unit])
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,7 +210,9 @@ pub struct RankingConfig {
 
 impl Default for RankingConfig {
     fn default() -> Self {
-        Self { codec_preference: vec![VideoCodec::Hevc, VideoCodec::Av1, VideoCodec::H264] }
+        Self {
+            codec_preference: vec![VideoCodec::Hevc, VideoCodec::Av1, VideoCodec::H264],
+        }
     }
 }
 
@@ -236,18 +242,27 @@ pub fn info_hash(stream: &Stream) -> Option<String> {
 
 /// Parse attributes of one stream. `cached_hashes` should be lower-case.
 pub fn parse_attributes(stream: &Stream, cached_hashes: &HashSet<String>) -> StreamAttributes {
-    let text = [&stream.name, &stream.title, &stream.description, &stream.behavior_hints.filename]
-        .into_iter()
-        .flatten()
-        .map(|s| s.to_lowercase())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text = [
+        &stream.name,
+        &stream.title,
+        &stream.description,
+        &stream.behavior_hints.filename,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|s| s.to_lowercase())
+    .collect::<Vec<_>>()
+    .join("\n");
     StreamAttributes {
         cached: info_hash(stream).is_some_and(|h| cached_hashes.contains(&h)),
         resolution: parse_resolution(&text),
         hdr: parse_hdr(&text),
         codec: parse_codec(&text),
-        size_bytes: stream.behavior_hints.video_size.filter(|s| *s > 0).or_else(|| parse_size(&text)),
+        size_bytes: stream
+            .behavior_hints
+            .video_size
+            .filter(|s| *s > 0)
+            .or_else(|| parse_size(&text)),
         audio: parse_audio(&text),
         channels: parse_channels(&text),
     }
@@ -270,21 +285,34 @@ pub fn rank_by<T>(
     cached_hashes: &HashSet<String>,
     config: &RankingConfig,
 ) -> Vec<Ranked<T>> {
-    let cached: HashSet<String> = cached_hashes.iter().map(|h| h.to_ascii_lowercase()).collect();
+    let cached: HashSet<String> = cached_hashes
+        .iter()
+        .map(|h| h.to_ascii_lowercase())
+        .collect();
     let mut ranked: Vec<Ranked<T>> = items
         .into_iter()
         .enumerate()
         .map(|(i, item)| {
             let attrs = parse_attributes(stream_of(&item), &cached);
-            Ranked { item, attrs, original_index: i }
+            Ranked {
+                item,
+                attrs,
+                original_index: i,
+            }
         })
         .collect();
-    ranked.sort_by(|a, b| compare(&a.attrs, &b.attrs, config).then(a.original_index.cmp(&b.original_index)));
+    ranked.sort_by(|a, b| {
+        compare(&a.attrs, &b.attrs, config).then(a.original_index.cmp(&b.original_index))
+    });
     ranked
 }
 
 /// Rank plain streams.
-pub fn rank_streams(streams: Vec<Stream>, cached_hashes: &HashSet<String>, config: &RankingConfig) -> Vec<Ranked<Stream>> {
+pub fn rank_streams(
+    streams: Vec<Stream>,
+    cached_hashes: &HashSet<String>,
+    config: &RankingConfig,
+) -> Vec<Ranked<Stream>> {
     rank_by(streams, |s| s, cached_hashes, config)
 }
 
@@ -297,12 +325,20 @@ pub fn rank_streams(streams: Vec<Stream>, cached_hashes: &HashSet<String>, confi
 /// corresponding check.
 fn has_token(hay: &str, needle: &str) -> bool {
     let bytes = hay.as_bytes();
-    let check_lead = needle.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric);
-    let check_trail = needle.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric);
+    let check_lead = needle
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric);
+    let check_trail = needle
+        .as_bytes()
+        .last()
+        .is_some_and(u8::is_ascii_alphanumeric);
     hay.match_indices(needle).any(|(i, _)| {
         let end = i + needle.len();
         let lead_ok = !check_lead || i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-        let trail_ok = !check_trail || end >= bytes.len() || !(bytes[end].is_ascii_alphabetic() || bytes[end] == b'+');
+        let trail_ok = !check_trail
+            || end >= bytes.len()
+            || !(bytes[end].is_ascii_alphabetic() || bytes[end] == b'+');
         lead_ok && trail_ok
     })
 }
@@ -324,10 +360,15 @@ fn parse_resolution(text: &str) -> Option<Resolution> {
             }
             let after = bytes.get(i).copied();
             let after2 = bytes.get(i + 1).copied();
-            if matches!(after, Some(b'p' | b'i')) && !after2.is_some_and(|c| c.is_ascii_alphabetic())
-                && let Some(r) = text[start..i].parse().ok().and_then(Resolution::from_height) {
-                    best = best.max(Some(r));
-                }
+            if matches!(after, Some(b'p' | b'i'))
+                && !after2.is_some_and(|c| c.is_ascii_alphabetic())
+                && let Some(r) = text[start..i]
+                    .parse()
+                    .ok()
+                    .and_then(Resolution::from_height)
+            {
+                best = best.max(Some(r));
+            }
         } else {
             i += 1;
         }
@@ -348,7 +389,10 @@ fn parse_resolution(text: &str) -> Option<Resolution> {
 
 const CODEC_TOKENS: [(VideoCodec, &[&str]); 6] = [
     (VideoCodec::Av1, &["av1"]),
-    (VideoCodec::Hevc, &["hevc", "x265", "h265", "h.265", "h 265"]),
+    (
+        VideoCodec::Hevc,
+        &["hevc", "x265", "h265", "h.265", "h 265"],
+    ),
     (VideoCodec::H264, &["x264", "h264", "h.264", "h 264", "avc"]),
     (VideoCodec::Vp9, &["vp9"]),
     (VideoCodec::Mpeg4, &["xvid", "divx"]),
@@ -356,12 +400,25 @@ const CODEC_TOKENS: [(VideoCodec, &[&str]); 6] = [
 ];
 
 fn parse_codec(text: &str) -> Option<VideoCodec> {
-    CODEC_TOKENS.iter().find(|(_, toks)| any_token(text, toks)).map(|(c, _)| *c)
+    CODEC_TOKENS
+        .iter()
+        .find(|(_, toks)| any_token(text, toks))
+        .map(|(c, _)| *c)
 }
 
 fn parse_hdr(text: &str) -> Vec<HdrFormat> {
     let mut out = Vec::new();
-    if any_token(text, &["dv", "dovi", "dolby vision", "dolby.vision", "dolbyvision", "dolby-vision"]) {
+    if any_token(
+        text,
+        &[
+            "dv",
+            "dovi",
+            "dolby vision",
+            "dolby.vision",
+            "dolbyvision",
+            "dolby-vision",
+        ],
+    ) {
         out.push(HdrFormat::DolbyVision);
     }
     if any_token(text, &["hdr10+", "hdr10plus", "hdr10 plus"]) {
@@ -373,7 +430,11 @@ fn parse_hdr(text: &str) -> Vec<HdrFormat> {
     if has_token(text, "hlg") {
         out.push(HdrFormat::Hlg);
     }
-    if !out.iter().any(|h| matches!(h, HdrFormat::Hdr10 | HdrFormat::Hdr10Plus)) && has_token(text, "hdr") {
+    if !out
+        .iter()
+        .any(|h| matches!(h, HdrFormat::Hdr10 | HdrFormat::Hdr10Plus))
+        && has_token(text, "hdr")
+    {
         // Plain "HDR" (also matches inside "hdr10", which is handled above).
         out.push(HdrFormat::Hdr);
     }
@@ -393,10 +454,26 @@ fn parse_audio(text: &str) -> Vec<AudioFormat> {
     let dts_hd = any_token(text, &["dts-hd", "dtshd", "dts-hdma", "dts-ma"]);
     push(dts_x, AudioFormat::DtsX);
     push(dts_hd, AudioFormat::DtsHdMa);
-    push(!dts_x && !dts_hd && has_token(text, "dts"), AudioFormat::Dts);
-    let eac3 = any_token(text, &["ddp", "dd+", "eac3", "e-ac-3", "e-ac3", "dolby digital plus"]);
+    push(
+        !dts_x && !dts_hd && has_token(text, "dts"),
+        AudioFormat::Dts,
+    );
+    let eac3 = any_token(
+        text,
+        &[
+            "ddp",
+            "dd+",
+            "eac3",
+            "e-ac-3",
+            "e-ac3",
+            "dolby digital plus",
+        ],
+    );
     push(eac3, AudioFormat::Eac3);
-    push(!eac3 && any_token(text, &["dd", "ac3", "ac-3", "dolby digital"]), AudioFormat::Ac3);
+    push(
+        !eac3 && any_token(text, &["dd", "ac3", "ac-3", "dolby digital"]),
+        AudioFormat::Ac3,
+    );
     push(has_token(text, "aac"), AudioFormat::Aac);
     push(has_token(text, "flac"), AudioFormat::Flac);
     push(has_token(text, "opus"), AudioFormat::Opus);
@@ -409,7 +486,8 @@ fn parse_channels(text: &str) -> Option<String> {
         for (i, _) in text.match_indices(ch) {
             let end = i + ch.len();
             let lead_ok = i == 0 || !(bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'.');
-            let trail_ok = end >= bytes.len() || !(bytes[end].is_ascii_digit() || bytes[end] == b'.');
+            let trail_ok =
+                end >= bytes.len() || !(bytes[end].is_ascii_digit() || bytes[end] == b'.');
             if lead_ok && trail_ok {
                 return Some(ch.to_owned());
             }
@@ -423,12 +501,15 @@ fn parse_size(text: &str) -> Option<u64> {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if !bytes[i].is_ascii_digit() || (i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'.')) {
+        if !bytes[i].is_ascii_digit()
+            || (i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'.'))
+        {
             i += 1;
             continue;
         }
         let start = i;
-        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.' || bytes[i] == b',') {
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.' || bytes[i] == b',')
+        {
             i += 1;
         }
         let number = text[start..i].replace(',', ".");
@@ -448,9 +529,10 @@ fn parse_size(text: &str) -> Option<u64> {
             _ => None,
         };
         if let (Some(mult), Ok(n)) = (mult, number.parse::<f64>())
-            && n > 0.0 {
-                return Some((n * mult as f64).round() as u64);
-            }
+            && n > 0.0
+        {
+            return Some((n * mult as f64).round() as u64);
+        }
     }
     None
 }
@@ -462,7 +544,9 @@ mod tests {
 
     fn stream(name: &str, title: &str) -> Stream {
         Stream {
-            source: StreamSource::Url { url: "https://media.example/v.mkv".into() },
+            source: StreamSource::Url {
+                url: "https://media.example/v.mkv".into(),
+            },
             name: Some(name.into()),
             title: Some(title.into()),
             description: None,
@@ -473,7 +557,11 @@ mod tests {
 
     fn torrent(hash: &str, title: &str) -> Stream {
         Stream {
-            source: StreamSource::Torrent { info_hash: hash.into(), file_idx: None, sources: vec![] },
+            source: StreamSource::Torrent {
+                info_hash: hash.into(),
+                file_idx: None,
+                sources: vec![],
+            },
             ..stream("", title)
         }
     }
@@ -484,8 +572,14 @@ mod tests {
 
     #[test]
     fn resolutions() {
-        assert_eq!(attrs("Movie.2019.2160p.WEB-DL").resolution, Some(Resolution::P2160));
-        assert_eq!(attrs("Some Film 4K HDR").resolution, Some(Resolution::P2160));
+        assert_eq!(
+            attrs("Movie.2019.2160p.WEB-DL").resolution,
+            Some(Resolution::P2160)
+        );
+        assert_eq!(
+            attrs("Some Film 4K HDR").resolution,
+            Some(Resolution::P2160)
+        );
         assert_eq!(attrs("UHD BluRay").resolution, Some(Resolution::P2160));
         assert_eq!(attrs("film_1080p_x264").resolution, Some(Resolution::P1080));
         assert_eq!(attrs("film [1080i]").resolution, Some(Resolution::P1080));
@@ -495,7 +589,10 @@ mod tests {
         assert_eq!(attrs("no resolution here 1080").resolution, None);
         assert_eq!(attrs("x1080p").resolution, None, "glued to a letter");
         assert_eq!(attrs("a4k").resolution, None);
-        assert_eq!(attrs("1080p (from 2160p source)").resolution, Some(Resolution::P2160));
+        assert_eq!(
+            attrs("1080p (from 2160p source)").resolution,
+            Some(Resolution::P2160)
+        );
     }
 
     #[test]
@@ -536,7 +633,10 @@ mod tests {
 
     #[test]
     fn sizes() {
-        assert_eq!(attrs("Film 12.3 GB").size_bytes, Some((12.3 * (1u64 << 30) as f64).round() as u64));
+        assert_eq!(
+            attrs("Film 12.3 GB").size_bytes,
+            Some((12.3 * (1u64 << 30) as f64).round() as u64)
+        );
         assert_eq!(attrs("Film 850MB").size_bytes, Some(850 << 20));
         assert_eq!(attrs("Film 1,5 GiB").size_bytes, Some(3 << 29));
         assert_eq!(attrs("Film 💾 2 GB 👤 5").size_bytes, Some(2 << 30));
@@ -545,7 +645,11 @@ mod tests {
 
         let mut s = stream("", "Film 1 GB");
         s.behavior_hints.video_size = Some(42);
-        assert_eq!(parse_attributes(&s, &HashSet::new()).size_bytes, Some(42), "videoSize wins");
+        assert_eq!(
+            parse_attributes(&s, &HashSet::new()).size_bytes,
+            Some(42),
+            "videoSize wins"
+        );
         assert_eq!(format_size(42), "42 B");
         assert_eq!(format_size(13_207_024_435), "12.3 GB");
     }
@@ -565,8 +669,15 @@ mod tests {
     fn badges() {
         let hash = "ABCDEF0123456789ABCDEF0123456789ABCDEF01";
         let cached: HashSet<String> = [hash.to_owned()].into();
-        let ranked = rank_streams(vec![torrent(hash, "Film 2160p DV x265 12.3 GB Atmos 7.1")], &cached, &RankingConfig::default());
-        assert_eq!(ranked[0].attrs.badges(), ["Cached", "4K", "DV", "HEVC", "12.3 GB", "Atmos", "7.1"]);
+        let ranked = rank_streams(
+            vec![torrent(hash, "Film 2160p DV x265 12.3 GB Atmos 7.1")],
+            &cached,
+            &RankingConfig::default(),
+        );
+        assert_eq!(
+            ranked[0].attrs.badges(),
+            ["Cached", "4K", "DV", "HEVC", "12.3 GB", "Atmos", "7.1"]
+        );
     }
 
     fn order(titles: &[&str], cached: &[&str], config: &RankingConfig) -> Vec<usize> {
@@ -576,25 +687,53 @@ mod tests {
             .map(|(i, t)| torrent(&format!("{i:040}"), t))
             .collect();
         let cached = cached.iter().map(|s| (*s).to_owned()).collect();
-        rank_streams(streams, &cached, config).iter().map(|r| r.original_index).collect()
+        rank_streams(streams, &cached, config)
+            .iter()
+            .map(|r| r.original_index)
+            .collect()
     }
 
     #[test]
     fn ranks_by_cached_resolution_size_codec_then_input_order() {
         let cfg = RankingConfig::default();
         // Resolution beats size.
-        assert_eq!(order(&["720p 30 GB", "2160p 5 GB", "1080p 10 GB", "unknown 50 GB"], &[], &cfg), [1, 2, 0, 3]);
+        assert_eq!(
+            order(
+                &["720p 30 GB", "2160p 5 GB", "1080p 10 GB", "unknown 50 GB"],
+                &[],
+                &cfg
+            ),
+            [1, 2, 0, 3]
+        );
         // Cached beats resolution.
         let h1 = format!("{:040}", 1);
         assert_eq!(order(&["2160p", "720p"], &[&h1], &cfg), [1, 0]);
         // Size within a resolution; unknown size last.
-        assert_eq!(order(&["1080p", "1080p 2 GB", "1080p 8 GB"], &[], &cfg), [2, 1, 0]);
+        assert_eq!(
+            order(&["1080p", "1080p 2 GB", "1080p 8 GB"], &[], &cfg),
+            [2, 1, 0]
+        );
         // Codec preference within same resolution and size.
-        assert_eq!(order(&["1080p x264", "1080p AV1", "1080p HEVC", "1080p"], &[], &cfg), [2, 1, 0, 3]);
-        let h264_first = RankingConfig { codec_preference: vec![VideoCodec::H264, VideoCodec::Hevc] };
-        assert_eq!(order(&["1080p AV1", "1080p HEVC", "1080p x264"], &[], &h264_first), [2, 1, 0]);
+        assert_eq!(
+            order(
+                &["1080p x264", "1080p AV1", "1080p HEVC", "1080p"],
+                &[],
+                &cfg
+            ),
+            [2, 1, 0, 3]
+        );
+        let h264_first = RankingConfig {
+            codec_preference: vec![VideoCodec::H264, VideoCodec::Hevc],
+        };
+        assert_eq!(
+            order(&["1080p AV1", "1080p HEVC", "1080p x264"], &[], &h264_first),
+            [2, 1, 0]
+        );
         // Stable tie-break.
-        assert_eq!(order(&["1080p a", "1080p b", "1080p c"], &[], &cfg), [0, 1, 2]);
+        assert_eq!(
+            order(&["1080p a", "1080p b", "1080p c"], &[], &cfg),
+            [0, 1, 2]
+        );
     }
 
     #[test]
@@ -602,7 +741,11 @@ mod tests {
         let upper = "ABCDEF0123456789ABCDEF0123456789ABCDEF01";
         let cached: HashSet<String> = [upper.to_ascii_lowercase()].into();
         assert!(parse_attributes(&torrent(upper, ""), &cached).cached);
-        let ranked = rank_streams(vec![torrent(&upper.to_ascii_lowercase(), "")], &[upper.to_owned()].into(), &RankingConfig::default());
+        let ranked = rank_streams(
+            vec![torrent(&upper.to_ascii_lowercase(), "")],
+            &[upper.to_owned()].into(),
+            &RankingConfig::default(),
+        );
         assert!(ranked[0].attrs.cached);
         assert!(!parse_attributes(&stream("", upper), &cached).cached);
     }

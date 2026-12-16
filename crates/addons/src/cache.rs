@@ -107,7 +107,10 @@ impl CacheEntry {
 }
 
 pub fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone)]
@@ -118,7 +121,10 @@ pub struct ResponseCache {
 
 impl ResponseCache {
     pub fn new(dir: impl Into<PathBuf>, policy: CachePolicy) -> Self {
-        Self { dir: dir.into(), policy }
+        Self {
+            dir: dir.into(),
+            policy,
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -126,7 +132,8 @@ impl ResponseCache {
     }
 
     fn path_for(&self, url: &str) -> PathBuf {
-        self.dir.join(format!("{:016x}.json", fnv1a64(url.as_bytes())))
+        self.dir
+            .join(format!("{:016x}.json", fnv1a64(url.as_bytes())))
     }
 
     /// Look up an entry regardless of freshness.
@@ -217,7 +224,11 @@ mod tests {
         assert_eq!(e.freshness(1015), Freshness::StaleIfError);
         assert_eq!(e.freshness(1029), Freshness::StaleIfError);
         assert_eq!(e.freshness(1030), Freshness::Expired);
-        assert_eq!(e.freshness(500), Freshness::Fresh, "clock skew counts as fresh");
+        assert_eq!(
+            e.freshness(500),
+            Freshness::Fresh,
+            "clock skew counts as fresh"
+        );
     }
 
     #[test]
@@ -225,15 +236,37 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let c = cache(dir.path());
         let e = c
-            .store("https://a.example/stream/movie/x.json", "stream", br#"{"streams":[],"cacheMaxAge":120,"staleError":600}"#, 50)
+            .store(
+                "https://a.example/stream/movie/x.json",
+                "stream",
+                br#"{"streams":[],"cacheMaxAge":120,"staleError":600}"#,
+                50,
+            )
             .unwrap();
-        assert_eq!((e.max_age, e.stale_revalidate, e.stale_error), (120, 0, 600));
+        assert_eq!(
+            (e.max_age, e.stale_revalidate, e.stale_error),
+            (120, 0, 600)
+        );
         assert_eq!(c.load("https://a.example/stream/movie/x.json").unwrap(), e);
 
-        let d = c.store("https://a.example/meta/movie/x.json", "meta", br#"{"meta":{}}"#, 50).unwrap();
+        let d = c
+            .store(
+                "https://a.example/meta/movie/x.json",
+                "meta",
+                br#"{"meta":{}}"#,
+                50,
+            )
+            .unwrap();
         assert_eq!(d.max_age, CachePolicy::default().meta_ttl.as_secs());
 
-        let huge = c.store("https://a.example/c.json", "catalog", br#"{"cacheMaxAge":999999999999}"#, 0).unwrap();
+        let huge = c
+            .store(
+                "https://a.example/c.json",
+                "catalog",
+                br#"{"cacheMaxAge":999999999999}"#,
+                0,
+            )
+            .unwrap();
         assert_eq!(huge.max_age, CachePolicy::default().max_ttl.as_secs());
     }
 
@@ -244,7 +277,10 @@ mod tests {
         let url = "https://a.example/catalog/movie/top.json";
         assert!(c.store(url, "catalog", br#"{"metas":[]}"#, 0).is_some());
         assert!(c.load(url).is_some());
-        assert!(c.store(url, "catalog", br#"{"metas":[],"cacheMaxAge":0}"#, 0).is_none());
+        assert!(
+            c.store(url, "catalog", br#"{"metas":[],"cacheMaxAge":0}"#, 0)
+                .is_none()
+        );
         assert!(c.load(url).is_none());
     }
 
@@ -252,7 +288,10 @@ mod tests {
     fn non_json_is_not_cached() {
         let dir = tempfile::tempdir().unwrap();
         let c = cache(dir.path());
-        assert!(c.store("https://a.example/x.json", "meta", b"<html>", 0).is_none());
+        assert!(
+            c.store("https://a.example/x.json", "meta", b"<html>", 0)
+                .is_none()
+        );
         assert!(c.load("https://a.example/x.json").is_none());
         c.clear().unwrap();
         c.clear().unwrap();

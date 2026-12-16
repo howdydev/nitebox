@@ -20,6 +20,7 @@ mp-player = { path = "crates/player" }
 mp-library = { path = "crates/library" }
 mp-net = { path = "crates/net" }
 mp-sync = { path = "crates/sync" }
+mp-pairing = { path = "crates/pairing" }
 mp-torrent = { path = "crates/torrent" }
 mp-subtitles = { path = "crates/subtitles" }
 mp-skip = { path = "crates/skip" }

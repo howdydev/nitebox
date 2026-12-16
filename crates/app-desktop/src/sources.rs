@@ -5,7 +5,9 @@
 
 use crate::catalog::{self, Catalog};
 use futures_util::StreamExt;
-use mp_core::addons::{AddonManager, Aggregator, CachePolicy, CatalogPage, OnDuplicate, ResponseCache};
+use mp_core::addons::{
+    AddonManager, Aggregator, CachePolicy, CatalogPage, OnDuplicate, ResponseCache,
+};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -33,10 +35,18 @@ pub enum Event {
     Home(Catalog),
     /// Every enabled add-on failed (offline, timeouts...).
     LoadFailed(String),
-    Installed { name: String },
+    Installed {
+        name: String,
+    },
     InstallFailed(String),
-    Poster { item: u32, image: SharedPixelBuffer<Rgba8Pixel> },
-    Backdrop { item: u32, image: SharedPixelBuffer<Rgba8Pixel> },
+    Poster {
+        item: u32,
+        image: SharedPixelBuffer<Rgba8Pixel>,
+    },
+    Backdrop {
+        item: u32,
+        image: SharedPixelBuffer<Rgba8Pixel>,
+    },
 }
 
 /// Where the add-on list and caches live. `MP_DATA_DIR` overrides it (used
@@ -45,12 +55,16 @@ pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("MP_DATA_DIR") {
         return PathBuf::from(d);
     }
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("media-player")
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("media-player")
 }
 
 /// Start the worker. `wake` is called after each event is queued, so the UI
 /// can poll right away instead of on a busy timer.
-pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> (mpsc::Sender<Request>, mpsc::Receiver<Event>) {
+pub fn spawn(
+    wake: impl Fn() + Send + Sync + 'static,
+) -> (mpsc::Sender<Request>, mpsc::Receiver<Event>) {
     let (req_tx, req_rx) = mpsc::channel::<Request>();
     let (ev_tx, ev_rx) = mpsc::channel::<Event>();
     std::thread::Builder::new()
@@ -94,17 +108,29 @@ impl Worker {
             .user_agent(concat!("media-player/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
-        let agg = Aggregator::new(http.clone()).with_cache(ResponseCache::new(dir.join("cache"), CachePolicy::default()));
+        let agg = Aggregator::new(http.clone()).with_cache(ResponseCache::new(
+            dir.join("cache"),
+            CachePolicy::default(),
+        ));
         Self { dir, http, agg }
     }
 
-    async fn handle(&self, req: Request, rt: &tokio::runtime::Runtime, send: impl Fn(Event) -> bool + Clone + Send + Sync + 'static) {
+    async fn handle(
+        &self,
+        req: Request,
+        rt: &tokio::runtime::Runtime,
+        send: impl Fn(Event) -> bool + Clone + Send + Sync + 'static,
+    ) {
         match req {
             Request::LoadHome => self.load_home(rt, send).await,
             Request::Install(url) => {
                 let result = async {
-                    let mut mgr = AddonManager::open(&self.dir, self.http.clone()).map_err(|e| e.to_string())?;
-                    let (id, _) = mgr.install(url.trim(), OnDuplicate::Update).await.map_err(|e| e.to_string())?;
+                    let mut mgr = AddonManager::open(&self.dir, self.http.clone())
+                        .map_err(|e| e.to_string())?;
+                    let (id, _) = mgr
+                        .install(url.trim(), OnDuplicate::Update)
+                        .await
+                        .map_err(|e| e.to_string())?;
                     Ok::<_, String>(mgr.get(&id).map_or(id, |a| a.manifest.name.clone()))
                 }
                 .await;
@@ -131,7 +157,11 @@ impl Worker {
         }
     }
 
-    async fn load_home(&self, rt: &tokio::runtime::Runtime, send: impl Fn(Event) -> bool + Clone + Send + Sync + 'static) {
+    async fn load_home(
+        &self,
+        rt: &tokio::runtime::Runtime,
+        send: impl Fn(Event) -> bool + Clone + Send + Sync + 'static,
+    ) {
         let mgr = match AddonManager::open(&self.dir, self.http.clone()) {
             Ok(m) => m,
             Err(e) => {
@@ -155,7 +185,9 @@ impl Worker {
             }
         }
         let results = futures_util::future::join_all(
-            types.iter().map(|t| async { (t.clone(), self.agg.catalogs(&addons, t, None, &[]).await) }),
+            types
+                .iter()
+                .map(|t| async { (t.clone(), self.agg.catalogs(&addons, t, None, &[]).await) }),
         )
         .await;
 
@@ -165,14 +197,20 @@ impl Worker {
         for (type_, agg) in results {
             errors.extend(agg.errors.iter().map(|e| e.to_string()));
             for tagged in agg.results {
-                let Some(ai) = addons.iter().position(|a| a.manifest.id == tagged.addon_id) else { continue };
+                let Some(ai) = addons.iter().position(|a| a.manifest.id == tagged.addon_id) else {
+                    continue;
+                };
                 let ci = addons[ai]
                     .manifest
                     .catalogs
                     .iter()
                     .position(|c| c.id == tagged.value.catalog_id && c.type_ == type_)
                     .unwrap_or(usize::MAX);
-                let title = catalog::row_title(tagged.value.catalog_name.as_deref(), &type_, &tagged.addon_name);
+                let title = catalog::row_title(
+                    tagged.value.catalog_name.as_deref(),
+                    &type_,
+                    &tagged.addon_name,
+                );
                 pages.push((ai, ci, title, tagged.value));
             }
         }
@@ -182,7 +220,10 @@ impl Worker {
         }
         let catalog = Catalog::from_pages(pages.into_iter().map(|(_, _, t, p)| (t, p)).collect());
         if catalog.rows.is_empty() {
-            let why = errors.first().cloned().unwrap_or_else(|| "the installed add-ons returned no catalogs".into());
+            let why = errors
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "the installed add-ons returned no catalogs".into());
             send(Event::LoadFailed(why));
             return;
         }
@@ -194,9 +235,18 @@ impl Worker {
             .iter()
             .flat_map(|r| r.entries.iter().map(|e| e.item))
             .filter(|id| seen.insert(*id))
-            .filter_map(|id| catalog.item(id).and_then(|i| i.poster_url.clone()).map(|u| (id, u)))
+            .filter_map(|id| {
+                catalog
+                    .item(id)
+                    .and_then(|i| i.poster_url.clone())
+                    .map(|u| (id, u))
+            })
             .collect();
-        tracing::info!(rows = catalog.rows.len(), items = catalog.items.len(), "home catalog loaded");
+        tracing::info!(
+            rows = catalog.rows.len(),
+            items = catalog.items.len(),
+            "home catalog loaded"
+        );
         if !send(Event::Home(catalog)) {
             return;
         }
@@ -221,16 +271,35 @@ impl Worker {
 
 /// Download, decode and scale an image to cover `size`. Decoding runs on a
 /// blocking thread.
-async fn fetch_image(http: &reqwest::Client, url: &str, size: (u32, u32)) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
-    let bytes = async { http.get(url).send().await?.error_for_status()?.bytes().await }
-        .await
-        .map_err(|e| tracing::debug!("image {url}: {e}"))
-        .ok()?;
+async fn fetch_image(
+    http: &reqwest::Client,
+    url: &str,
+    size: (u32, u32),
+) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let bytes = async {
+        http.get(url)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await
+    }
+    .await
+    .map_err(|e| tracing::debug!("image {url}: {e}"))
+    .ok()?;
     let url = url.to_owned();
     tokio::task::spawn_blocking(move || {
-        let img = image::load_from_memory(&bytes).map_err(|e| tracing::debug!("decode {url}: {e}")).ok()?;
-        let img = img.resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle).to_rgba8();
-        Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height()))
+        let img = image::load_from_memory(&bytes)
+            .map_err(|e| tracing::debug!("decode {url}: {e}"))
+            .ok()?;
+        let img = img
+            .resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle)
+            .to_rgba8();
+        Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+        ))
     })
     .await
     .ok()

@@ -1,0 +1,30 @@
+[package]
+name = "mp-pairing"
+description = "Pair devices on the local network and sync add-ons, settings and (optionally) sign-ins between them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mp-addons.workspace = true
+mp-settings.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+url.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "rt"] }
+snow = "0.10.3"
+spake2 = "0.4.0"
+mdns-sd = "0.23.0"
+qrcode = { version = "0.15.0", default-features = false, features = ["std", "svg"] }
+sha2 = "0.11.3"
+base64 = "0.23.1"
+rand = "0.9"
+if-addrs = "0.15"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
