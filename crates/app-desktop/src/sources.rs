@@ -106,6 +106,9 @@ pub enum Request {
         query: String,
         now: bool,
     },
+    /// Scan the local library folders and look up new titles; `full` also
+    /// retries titles that found nothing before (Settings > Scan now).
+    ScanLocal { full: bool },
 }
 
 /// Which extra image of the detail page an [`Event::ExtraArt`] is.
@@ -201,6 +204,12 @@ pub enum Event {
     SearchPoster {
         url: String,
         image: SharedPixelBuffer<Rgba8Pixel>,
+    },
+    /// The local library scan moved on (see `local::status`).
+    LocalProgress,
+    /// A local library scan finished; `changed` when the rows need a reload.
+    LocalScanned {
+        changed: bool,
     },
 }
 
@@ -429,6 +438,27 @@ impl Worker {
     ) {
         match req {
             Request::LoadHome => self.load_home(rt, send).await,
+            Request::ScanLocal { full } => {
+                let w = self.clone();
+                rt.spawn(async move {
+                    // Its own search engine: a long scan must not hold the
+                    // one the search screen uses.
+                    let mut engine = mp_search::SearchEngine::new(w.http.clone());
+                    engine.set_tmdb(
+                        tmdb_key().map(|k| mp_search::TmdbSearch::new(w.http.clone(), k)),
+                    );
+                    let addons = w.enabled_addons().unwrap_or_default();
+                    send(Event::LocalProgress);
+                    let progress = {
+                        let send = send.clone();
+                        move || {
+                            send(Event::LocalProgress);
+                        }
+                    };
+                    let changed = crate::local::scan(&engine, &addons, full, &progress).await;
+                    send(Event::LocalScanned { changed });
+                });
+            }
             Request::Install(url) => {
                 let result = async {
                     let mut mgr = AddonManager::open(&self.dir, self.http.clone())
@@ -586,6 +616,10 @@ impl Worker {
     /// The richest meta any add-on has for this item (most episodes, then
     /// add-on order).
     async fn meta(&self, type_: &str, id: &str) -> Result<MetaItem, String> {
+        if crate::local::is_local(id) {
+            return crate::local::meta(id)
+                .ok_or_else(|| "this file is no longer in your library".into());
+        }
         let addons = self.enabled_addons()?;
         let agg = self.agg.meta(&addons, type_, id).await;
         let best = agg
@@ -610,6 +644,9 @@ impl Worker {
         genre: Option<&str>,
         skip: usize,
     ) -> Result<Vec<mp_core::addons::MetaPreview>, String> {
+        if src.addon_id == crate::local::ADDON_ID {
+            return Ok(crate::local::browse(&src.id, skip));
+        }
         let addons: Vec<_> = self
             .enabled_addons()?
             .into_iter()
@@ -649,9 +686,15 @@ impl Worker {
         meta_id: &str,
     ) -> Result<Vec<StreamRow>, String> {
         use mp_core::streams::{Capabilities, Resolver, Route, candidates};
-        let addons = self.enabled_addons()?;
+        // Files from the local library come first, then the add-ons'.
+        let mut flat = crate::local::streams(type_, id);
+        let addons = match self.enabled_addons() {
+            Ok(a) => a,
+            Err(_) if !flat.is_empty() => Vec::new(),
+            Err(e) => return Err(e),
+        };
         let agg = self.agg.streams(&addons, type_, id).await;
-        let flat = agg.flatten_streams();
+        flat.extend(agg.flatten_streams());
         if flat.is_empty() {
             return match agg.errors.first() {
                 Some(e) => Err(e.to_string()),
@@ -677,7 +720,8 @@ impl Worker {
         };
         let total = flat.len();
         let cached = resolver.cached_hashes(&flat).await;
-        let list = candidates(flat, &cached, &RankingConfig::default(), caps);
+        let mut list = candidates(flat, &cached, &RankingConfig::default(), caps);
+        crate::local::local_first(&mut list, |c| &c.addon_id);
         if list.is_empty() {
             return Err(if caps.debrid || caps.torrent_engine {
                 format!("None of the {total} sources can be played here.")
@@ -703,6 +747,9 @@ impl Worker {
                     badges.push("Last used".to_owned());
                 }
                 match &c.route {
+                    Route::Direct { .. } if c.addon_id == crate::local::ADDON_ID => {
+                        badges.push(crate::local::ROUTE_LABEL.into())
+                    }
                     Route::Direct { .. } => badges.push("Direct".into()),
                     Route::Debrid(_) => {
                         badges.push(provider.unwrap_or("Debrid").to_owned());
@@ -749,7 +796,9 @@ impl Worker {
             }
         };
         let addons = mgr.addons().to_vec();
-        if !addons.iter().any(|a| a.enabled) {
+        // The local library's rows ("My movies", "My series").
+        let local_pages = crate::local::home_pages();
+        if !addons.iter().any(|a| a.enabled) && local_pages.is_empty() {
             send(Event::NoAddons);
             return;
         }
@@ -771,7 +820,7 @@ impl Worker {
         .await;
 
         // Every browsable catalog, in add-on order (Discover, See all).
-        let sources: Vec<CatalogSource> = addons
+        let mut sources: Vec<CatalogSource> = addons
             .iter()
             .filter(|a| a.enabled)
             .flat_map(|a| {
@@ -810,6 +859,17 @@ impl Worker {
             }
         }
         pages.sort_by_key(|(ai, ci, ..)| (*ai, *ci));
+        // Local rows first, right after Continue watching; their catalogs
+        // go last in Discover.
+        let local_sources = crate::local::catalog_sources();
+        for (i, (title, catalog_id, page)) in local_pages.into_iter().enumerate() {
+            let src = local_sources
+                .iter()
+                .position(|s| s.id == catalog_id)
+                .map(|j| sources.len() + j);
+            pages.insert(i, (0, 0, title, src, page));
+        }
+        sources.extend(local_sources);
         for e in &errors {
             tracing::warn!("catalog: {e}");
         }
@@ -1080,6 +1140,9 @@ fn stream_info(
             .map(mp_core::addons::ranking::format_size)
             .unwrap_or_default(),
         route: match &c.route {
+            mp_core::streams::Route::Direct { .. } if c.addon_id == crate::local::ADDON_ID => {
+                crate::local::ROUTE_LABEL.into()
+            }
             mp_core::streams::Route::Direct { .. } => "Direct".into(),
             mp_core::streams::Route::Debrid(_) => provider.unwrap_or("Debrid").to_owned(),
             mp_core::streams::Route::Torrent(_) => "P2P".into(),

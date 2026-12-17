@@ -478,6 +478,18 @@ impl Home {
                         entries: resume,
                     });
                 }
+                // The local library ("My movies", "My series"), with See all.
+                rows.extend(preview(
+                    self.full_rows
+                        .iter()
+                        .filter(|r| {
+                            r.source
+                                .and_then(|i| self.sources.get(i))
+                                .is_some_and(|s| s.addon_id == crate::local::ADDON_ID)
+                        })
+                        .cloned()
+                        .collect(),
+                ));
                 let ordered = |set: &HashSet<u32>| {
                     let mut ids: Vec<u32> = set
                         .iter()

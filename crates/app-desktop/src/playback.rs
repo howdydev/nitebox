@@ -314,7 +314,7 @@ impl JobCtx {
         prefer: Option<PreferStream>,
     ) {
         let addons = self.addons();
-        if addons.is_empty() {
+        if addons.is_empty() && !crate::local::has(&meta.id) {
             return self.fail(
                 seq,
                 "Install an add-on first: sources come from your add-ons.",
@@ -325,6 +325,9 @@ impl JobCtx {
         let mut video = VideoRef::movie(&meta.id);
         let mut full = full;
         if meta.kind != "movie" {
+            if full.is_none() && crate::local::is_local(&meta.id) {
+                full = crate::local::meta(&meta.id);
+            }
             if full.is_none() {
                 self.status(seq, "Loading episodes…");
                 let agg = self.agg.meta(&addons, &meta.kind, &meta.id).await;
@@ -348,8 +351,10 @@ impl JobCtx {
         });
 
         self.status(seq, "Finding sources…");
+        // Files from the local library first, then the add-ons'.
+        let mut streams = crate::local::streams(&meta.kind, &video.video_id);
         let agg = self.agg.streams(&addons, &meta.kind, &video.video_id).await;
-        let streams = agg.flatten_streams();
+        streams.extend(agg.flatten_streams());
         if streams.is_empty() {
             let why = agg
                 .errors
@@ -366,6 +371,7 @@ impl JobCtx {
             .resolver
             .candidates(streams, &RankingConfig::default())
             .await;
+        crate::local::local_first(&mut list, |c| &c.addon_id);
         // Season packs: the file must be this episode.
         let wanted = video.season.zip(video.episode);
         for c in &mut list {

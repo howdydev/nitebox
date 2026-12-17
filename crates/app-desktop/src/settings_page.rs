@@ -69,6 +69,10 @@ pub enum RowId {
     UpdateOnStart,
     /// Saved crash reports: report or open the folder.
     CrashReports,
+    /// Local library: add a folder, scan, and each folder.
+    LocalAdd,
+    LocalScan,
+    LocalFolder(usize),
 }
 
 /// A sidebar entry.
@@ -76,6 +80,8 @@ pub enum RowId {
 pub enum Section {
     Accounts,
     Addons,
+    /// The local library ("My files").
+    Library,
     Playback,
     AudioSubtitles,
     Play,
@@ -88,9 +94,10 @@ pub enum Section {
 const ANDROID: bool = cfg!(target_os = "android");
 
 impl Section {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Accounts,
         Self::Addons,
+        Self::Library,
         Self::Playback,
         Self::AudioSubtitles,
         Self::Play,
@@ -103,6 +110,7 @@ impl Section {
         match self {
             Self::Accounts => "Accounts",
             Self::Addons => "Add-ons",
+            Self::Library => "My files",
             Self::Playback => "Playback",
             Self::AudioSubtitles => "Audio & subtitles",
             Self::Play => "Links & files",
@@ -117,6 +125,7 @@ impl Section {
         match self {
             Self::Accounts => "user",
             Self::Addons => "puzzle",
+            Self::Library => "folder",
             Self::Playback => "play",
             Self::AudioSubtitles => "subtitles",
             Self::Play => "link",
@@ -134,7 +143,8 @@ impl Section {
     /// Whether the section means anything on this platform (Discord and
     /// the like are desktop-only).
     fn on_this_platform(self) -> bool {
-        !(ANDROID && matches!(self, Self::Integrations))
+        // The TV can't read folders yet (needs storage access or SMB).
+        !(ANDROID && matches!(self, Self::Integrations | Self::Library))
     }
 
     /// The sections in the sidebar: unfinished ones only with experimental
@@ -278,6 +288,23 @@ pub enum CloudAction {
 pub enum AddonDialog {
     Install,
     Manage(String),
+}
+
+/// A local library dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LocalDialog {
+    /// Typing a folder's path.
+    Add,
+    /// One folder: remove it, or close.
+    Folder(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LocalAction {
+    AddFolder(String),
+    RemoveFolder(String),
+    /// Scan now (also retries titles not found before).
+    Scan,
 }
 
 const COUNTDOWNS: &[u32] = &[5, 10, 15, 20, 30];
@@ -426,6 +453,7 @@ pub struct Dialog {
     /// The "Play a link" field.
     pub link_entry: bool,
     pub addon: Option<AddonDialog>,
+    pub local: Option<LocalDialog>,
     /// An update or crash report prompt (About).
     pub about: Option<AboutDialog>,
     /// The cloud account sign-in.
@@ -459,6 +487,7 @@ pub enum Action {
     },
     Account(AccountAction),
     Addon(AddonAction),
+    Local(LocalAction),
     Cloud(CloudAction),
     /// The Nitebox cloud account.
     CloudAccount(crate::cloud::Request),
@@ -512,6 +541,9 @@ pub struct SettingsPage {
     pub persistent: bool,
     pub torrent_compiled_in: bool,
     pub addons: Vec<AddonView>,
+    /// Local library folders, and its status line.
+    pub local_folders: Vec<String>,
+    pub local_status: String,
     /// The signed-in debrid service, for "My … files".
     pub debrid_name: Option<String>,
     pub files: Option<Files>,
@@ -553,6 +585,8 @@ impl SettingsPage {
             persistent: true,
             torrent_compiled_in: true,
             addons: Vec::new(),
+            local_folders: Vec::new(),
+            local_status: String::new(),
             debrid_name: None,
             files: None,
             keys_set: Default::default(),
@@ -611,6 +645,14 @@ impl SettingsPage {
                 rows.extend(
                     (0..self.addons.len())
                         .map(|i| (RowId::Addon(i), if i == 0 { "Installed" } else { "" })),
+                );
+                rows
+            }
+            Section::Library => {
+                let mut rows = vec![(RowId::LocalAdd, ""), (RowId::LocalScan, "")];
+                rows.extend(
+                    (0..self.local_folders.len())
+                        .map(|i| (RowId::LocalFolder(i), if i == 0 { "Folders" } else { "" })),
                 );
                 rows
             }
@@ -1123,6 +1165,34 @@ impl SettingsPage {
                     on: false,
                 }
             }
+            RowId::LocalAdd => RowView {
+                section,
+                label: "Add a folder".into(),
+                value: "Add".into(),
+                detail: "Movies and shows on this PC, a USB drive or a network share".into(),
+                kind: 2,
+                on: false,
+            },
+            RowId::LocalScan => RowView {
+                section,
+                label: "Scan for new videos".into(),
+                value: if crate::local::scanning() {
+                    "Scanning".into()
+                } else {
+                    "Scan now".into()
+                },
+                detail: self.local_status.clone(),
+                kind: 2,
+                on: false,
+            },
+            RowId::LocalFolder(i) => RowView {
+                section,
+                label: self.local_folders.get(i).cloned().unwrap_or_default(),
+                value: "Manage".into(),
+                detail: String::new(),
+                kind: 2,
+                on: false,
+            },
             RowId::AddAddon => RowView {
                 section,
                 label: "Install an add-on".into(),
@@ -1340,6 +1410,13 @@ impl SettingsPage {
                 _ => Vec::new(),
             };
         }
+        if let Some(LocalDialog::Folder(path)) = d.local.clone() {
+            self.dialog = None;
+            return match button {
+                0 => vec![Action::Local(LocalAction::RemoveFolder(path))],
+                _ => Vec::new(),
+            };
+        }
         let Some(AddonDialog::Manage(id)) = d.addon.clone() else {
             self.dialog = None;
             return Vec::new();
@@ -1448,6 +1525,12 @@ impl SettingsPage {
             }
             self.dialog = None;
             return vec![Action::SaveKey(k, key.trim().to_owned())];
+        }
+        if d.local == Some(LocalDialog::Add) {
+            if key.trim().is_empty() {
+                return Vec::new();
+            }
+            return vec![Action::Local(LocalAction::AddFolder(key.trim().to_owned()))];
         }
         if d.addon == Some(AddonDialog::Install) {
             if d.busy || key.trim().is_empty() {
@@ -1653,6 +1736,32 @@ impl SettingsPage {
                 }
             }
             RowId::CloudStatus => Vec::new(),
+            RowId::LocalAdd => {
+                self.dialog = Some(local_add_dialog(String::new(), false));
+                Vec::new()
+            }
+            RowId::LocalScan => {
+                if crate::local::scanning() {
+                    return Vec::new();
+                }
+                self.local_status = "Scanning…".into();
+                vec![Action::Local(LocalAction::Scan)]
+            }
+            RowId::LocalFolder(i) => {
+                let Some(f) = self.local_folders.get(i).cloned() else {
+                    return Vec::new();
+                };
+                self.dialog = Some(Dialog {
+                    local: Some(LocalDialog::Folder(f.clone())),
+                    title: f,
+                    body:
+                        "Its videos leave your library (the files themselves stay where they are)."
+                            .into(),
+                    buttons: vec!["Remove from library".into(), "Close".into()],
+                    ..Default::default()
+                });
+                Vec::new()
+            }
             RowId::AddAddon => {
                 self.dialog = Some(Dialog {
                     addon: Some(AddonDialog::Install),
@@ -1716,6 +1825,9 @@ impl SettingsPage {
             }
             RowId::NiteboxAccount
             | RowId::AddAddon
+            | RowId::LocalAdd
+            | RowId::LocalScan
+            | RowId::LocalFolder(_)
             | RowId::PlayLink
             | RowId::MyFiles
             | RowId::CloudItem(_)
@@ -1930,6 +2042,17 @@ impl SettingsPage {
                 body: format!("{name} is ready. Its catalogs are loading on the home screen."),
                 ..Default::default()
             });
+        }
+    }
+
+    /// A folder couldn't be added: say why, keep the dialog open.
+    pub fn local_failed(&mut self, message: String) {
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.local == Some(LocalDialog::Add))
+        {
+            self.dialog = Some(local_add_dialog(message, true));
         }
     }
 
@@ -2296,6 +2419,24 @@ fn nearest(values: impl Iterator<Item = u32>, v: u32) -> usize {
         .map_or(0, |(i, _)| i)
 }
 
+/// The "Add a folder" dialog, with `message` (an error) in place of the
+/// help text when given.
+fn local_add_dialog(message: String, error: bool) -> Dialog {
+    Dialog {
+        local: Some(LocalDialog::Add),
+        title: "Add a folder".into(),
+        body: if message.is_empty() {
+            "Type or paste the folder's path, like D:\\Movies or \\\\nas\\Videos for a network share. Nitebox finds the videos inside (subfolders too) and looks up their titles.".into()
+        } else {
+            message
+        },
+        key_entry: true,
+        plain_entry: true,
+        error,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2324,6 +2465,8 @@ mod tests {
         p.command(Command::Down);
         assert_eq!(p.section, Section::Addons);
         p.command(Command::Down);
+        assert_eq!(p.section, Section::Library);
+        p.command(Command::Down);
         assert_eq!(p.section, Section::Playback);
         assert_eq!(p.row(), RowId::Torrent);
         p.command(Command::Right);
@@ -2338,9 +2481,9 @@ mod tests {
         assert!(p.sidebar);
         assert_eq!(p.section, Section::Playback);
         // Hovering an entry highlights it without switching.
-        p.hover(5, 1);
-        assert_eq!((p.sidebar_focus, p.section), (5, Section::Playback));
-        p.click(5, 1);
+        p.hover(6, 1);
+        assert_eq!((p.sidebar_focus, p.section), (6, Section::Playback));
+        p.click(6, 1);
         assert_eq!(p.section, Section::Keys);
         p.hover(0, 0);
         assert!(!p.sidebar);

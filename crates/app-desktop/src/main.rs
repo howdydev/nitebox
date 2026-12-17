@@ -20,6 +20,7 @@ mod gamepad;
 mod home;
 mod input;
 mod links;
+mod local;
 mod menu;
 mod modal_tick;
 mod perf;
@@ -707,6 +708,7 @@ impl App {
                     let _ = self.play.send(playback::Request::Reconfigure);
                 }
                 Action::Addon(a) => self.addon_action(a),
+                Action::Local(a) => self.local_action(a),
                 Action::Update(u) => self.update_action(u),
                 Action::Crash(c) => self.crash_action(c),
                 Action::Cloud(c) => {
@@ -951,6 +953,37 @@ impl App {
             .collect()
     }
 
+    fn local_action(&mut self, a: settings_page::LocalAction) {
+        use settings_page::LocalAction as L;
+        let scan = |full: bool, requests: &Option<std::sync::mpsc::Sender<Request>>| {
+            if let Some(tx) = requests {
+                let _ = tx.send(Request::ScanLocal { full });
+            }
+        };
+        match a {
+            L::AddFolder(path) => match local::add_folder(&path) {
+                Ok(_) => {
+                    if let Some(p) = self.settings.as_mut() {
+                        p.dialog = None;
+                    }
+                    scan(false, &self.requests);
+                }
+                Err(e) => {
+                    if let Some(p) = self.settings.as_mut() {
+                        p.local_failed(e);
+                    }
+                }
+            },
+            L::RemoveFolder(path) => {
+                if let Err(e) = local::remove_folder(&path) {
+                    tracing::warn!("local library: {e}");
+                }
+                scan(false, &self.requests);
+            }
+            L::Scan => scan(true, &self.requests),
+        }
+    }
+
     fn addon_action(&mut self, a: settings_page::AddonAction) {
         use settings_page::AddonAction as A;
         if let A::Install(url) = &a {
@@ -1121,6 +1154,10 @@ impl App {
         {
             let img = self.qr_image(&t);
             self.qr = Some((t, img));
+        }
+        if let Some(p) = self.settings.as_mut() {
+            p.local_folders = local::folders();
+            p.local_status = local::status();
         }
         let Some(p) = self.settings.as_ref() else {
             return;
@@ -3201,6 +3238,19 @@ impl App {
             ev @ (Event::SearchStarted { .. }
             | Event::Search { .. }
             | Event::SearchPoster { .. }) => self.search_event(ui, ev),
+            Event::LocalProgress => {
+                if self.settings.is_some() {
+                    self.render_settings(ui);
+                }
+            }
+            Event::LocalScanned { changed } => {
+                if changed && let Some(tx) = &self.requests {
+                    let _ = tx.send(Request::LoadHome);
+                }
+                if self.settings.is_some() {
+                    self.render_settings(ui);
+                }
+            }
         }
     }
 
@@ -3531,6 +3581,10 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!(data_dir = %sources::data_dir().display(), "loading add-ons");
         let (tx, rx) = sources::spawn(Some(services.clone()), || {});
         let _ = tx.send(Request::LoadHome);
+        // Pick up new or removed files in the local library.
+        if !local::folders().is_empty() {
+            let _ = tx.send(Request::ScanLocal { full: false });
+        }
         (
             Home::placeholder(Mode::Loading, tx.clone()),
             Some(tx),

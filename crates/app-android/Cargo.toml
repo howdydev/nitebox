@@ -32,6 +32,7 @@ mp-search = { path = "../search" }
 mp-pairing = { path = "../pairing" }
 mp-thumbs = { path = "../thumbs" }
 mp-cloud = { path = "../cloud" }
+mp-localfiles = { path = "../localfiles" }
 slint = { version = "1.19", features = ["backend-android-activity-06", "renderer-skia-opengl"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

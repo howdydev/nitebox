@@ -31,6 +31,7 @@ mp-meta = { path = "crates/meta" }
 mp-search = { path = "crates/search" }
 mp-thumbs = { path = "crates/thumbs" }
 mp-cloud = { path = "crates/cloud" }
+mp-localfiles = { path = "crates/localfiles" }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2"] }
 serde = { version = "1.0", features = ["derive"] }

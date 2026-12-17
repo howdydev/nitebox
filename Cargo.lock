@@ -293,6 +293,7 @@ dependencies = [
  "image",
  "mp-cloud",
  "mp-core",
+ "mp-localfiles",
  "mp-meta",
  "mp-pairing",
  "mp-search",
@@ -4503,6 +4504,16 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "mp-localfiles"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
  "tracing",
 ]
 
