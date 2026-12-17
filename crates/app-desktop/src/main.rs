@@ -1222,6 +1222,11 @@ impl App {
     /// flag and minimum size follow `PlayerView.pip` in app.slint; the size
     /// change waits a moment so the smaller minimum size applies first.
     fn set_pip(&mut self, ui: &AppWindow, on: bool) {
+        // Android apps fill the screen: no picture-in-picture window.
+        #[cfg(target_os = "android")]
+        if on {
+            return;
+        }
         let w = ui.window();
         if on {
             if self.pip_restore.is_none() {
@@ -1263,6 +1268,11 @@ impl App {
             let Some(ui) = weak.upgrade() else { return };
             let w = ui.window();
             match restore {
+                // Android has no windows to place: picture-in-picture is a
+                // desktop feature.
+                #[cfg(target_os = "android")]
+                None => {}
+                #[cfg(not(target_os = "android"))]
                 None => {
                     use slint::winit_030::WinitWindowAccessor;
                     let (min, max) = (PIP_MIN_WIDTH * scale, PIP_MAX_WIDTH * scale);
@@ -1340,6 +1350,7 @@ impl App {
             self.set_pip(ui, false);
         }
         set_awake(false);
+        #[cfg(not(target_os = "android"))]
         if std::mem::take(&mut self.cursor_hidden) {
             use slint::winit_030::WinitWindowAccessor;
             ui.window()
@@ -2887,9 +2898,12 @@ impl App {
             .is_some_and(|s| !s.overlay && !s.paused && s.panel == session::Panel::None);
         if hide_cursor != self.cursor_hidden {
             self.cursor_hidden = hide_cursor;
-            use slint::winit_030::WinitWindowAccessor;
-            ui.window()
-                .with_winit_window(|w| w.set_cursor_visible(!hide_cursor));
+            #[cfg(not(target_os = "android"))]
+            {
+                use slint::winit_030::WinitWindowAccessor;
+                ui.window()
+                    .with_winit_window(|w| w.set_cursor_visible(!hide_cursor));
+            }
         }
         // Keep the screen on while something plays.
         set_awake(
@@ -3807,6 +3821,9 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         let a = app.clone();
         pb.on_pip_resize(move |dir| {
+            #[cfg(target_os = "android")]
+            let _ = (&a, dir);
+            #[cfg(not(target_os = "android"))]
             if let Ok(a) = a.try_borrow()
                 && let Some(ui) = a.ui()
             {
@@ -3835,6 +3852,9 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         let a = app.clone();
         pb.on_pip_drag(move || {
+            #[cfg(target_os = "android")]
+            let _ = &a;
+            #[cfg(not(target_os = "android"))]
             if let Ok(a) = a.try_borrow()
                 && let Some(ui) = a.ui()
             {
@@ -4153,6 +4173,7 @@ fn toggle_fullscreen(ui: &AppWindow) {
 }
 
 /// Width of the picture-in-picture window, logical pixels (16:9).
+#[cfg_attr(target_os = "android", allow(dead_code))]
 const PIP_WIDTH: f32 = 480.0;
 /// Picture-in-picture width limits while resizing, logical pixels.
 const PIP_MIN_WIDTH: f32 = 256.0;
@@ -4172,6 +4193,7 @@ impl PipGeometry {
         sources::data_dir().join("pip.json")
     }
 
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     fn load() -> Option<Self> {
         let v: serde_json::Value =
             serde_json::from_slice(&std::fs::read(Self::path()).ok()?).ok()?;
