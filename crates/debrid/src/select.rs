@@ -193,26 +193,24 @@ mod tests {
     #[test]
     fn season_pack_filename_beats_a_mismatched_index() {
         // fileIdx 0 is E01 in torrent order, but the provider's 0 is E03.
-        let t = t()
+        let r = t()
             .with_file_idx(0)
             .with_filename("Show.S01E01.1080p.mkv")
             .with_episode(1, 1);
-        assert_eq!(pick_file(&pack(), &t).unwrap(), 1);
+        assert_eq!(pick_file(&pack(), &r).unwrap(), 1);
     }
 
     #[test]
     fn season_pack_index_naming_another_episode_is_skipped() {
-        let t = t().with_file_idx(0).with_episode(1, 2);
-        assert_eq!(pick_file(&pack(), &t).unwrap(), 2);
+        let r = t().with_file_idx(0).with_episode(1, 2);
+        assert_eq!(pick_file(&pack(), &r).unwrap(), 2);
     }
 
     #[test]
     fn season_pack_by_episode_never_by_size() {
-        let t = t().with_episode(1, 1);
-        assert_eq!(pick_file(&pack(), &t).unwrap(), 1);
+        assert_eq!(pick_file(&pack(), &t().with_episode(1, 1)).unwrap(), 1);
         // Episode not in the pack: nothing named for another episode.
-        let t = t().with_episode(1, 9);
-        assert!(pick_file(&pack(), &t).is_err());
+        assert!(pick_file(&pack(), &t().with_episode(1, 9)).is_err());
     }
 
     #[test]

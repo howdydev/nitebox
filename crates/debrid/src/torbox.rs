@@ -229,7 +229,8 @@ impl DebridProvider for TorBox {
             }
         })
         .await?;
-        // TorBox file ids follow torrent order.
+        // TorBox file ids are its own numbering, not always torrent order:
+        // pick_file trusts the file name and episode over the index.
         let candidates: Vec<CandidateFile> = t
             .files
             .iter()
