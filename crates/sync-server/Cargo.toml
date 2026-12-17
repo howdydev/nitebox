@@ -1,0 +1,29 @@
+[package]
+name = "nitebox-sync"
+description = "Nitebox cloud sync server: stores end-to-end encrypted blobs, never content"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Its own workspace and lock file: the server shares no code with the app
+# and deploys on its own (Dockerfile here, railway.toml at the repo root).
+[workspace]
+
+[[bin]]
+name = "nitebox-sync"
+path = "src/main.rs"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "time", "net", "signal"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "migrate", "macros"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sha2 = "0.10"
+rand = "0.9"
+base64 = "0.22"

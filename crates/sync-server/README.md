@@ -1,0 +1,29 @@
+# nitebox-sync
+
+The Nitebox cloud sync server. Devices sign in with an emailed 6-digit code
+(or, on a TV, a code approved from a signed-in device) and store **end-to-end
+encrypted** blobs: library, settings, add-ons, sign-ins and wrapped keys.
+The server can't read them, and it never stores or proxies media, links or
+sources. Guest mode in the app never talks to it.
+
+## Run it
+
+Environment:
+
+| Variable | |
+|---|---|
+| `DATABASE_URL` | Postgres connection string (required). Tables are created on start. |
+| `PORT` | Listen port, default 8080. |
+| `RESEND_API_KEY` | Optional. Sends sign-in codes through Resend. Without it codes go to the log (testing only). |
+| `MAIL_FROM` | Optional sender, e.g. `Nitebox <login@example.com>` (a domain verified in Resend). |
+
+Docker, from the repository root:
+
+```
+docker build -f crates/sync-server/Dockerfile -t nitebox-sync .
+docker run -e DATABASE_URL=postgres://... -p 8080:8080 nitebox-sync
+```
+
+The hosted service runs on Railway using `railway.toml` at the repository root.
+
+The API is described at the top of `src/api.rs`.

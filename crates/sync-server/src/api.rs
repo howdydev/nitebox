@@ -1,0 +1,733 @@
+//! HTTP API, version 1.
+//!
+//! Auth:
+//! - `POST /v1/auth/email/start {email}`: email a 6-digit code.
+//! - `POST /v1/auth/email/verify {email, code, device_name, public_key?}`:
+//!   create the account if new, sign this device in, return its token.
+//! - `POST /v1/auth/device/start {device_name, public_key?}`: a TV asks to
+//!   sign in; returns a secret `device_code` and a short `user_code`.
+//! - `POST /v1/auth/device/poll {device_code}`: 202 until approved, then the
+//!   token and the account key sealed to the TV's public key.
+//! - `GET /v1/auth/device/pending/{user_code}` and
+//!   `POST /v1/auth/device/approve {user_code, sealed_key?}`: a signed-in
+//!   device looks up and approves the TV.
+//! - `POST /v1/auth/logout`: forget this device.
+//!
+//! Data (Bearer token):
+//! - `GET /v1/blobs/{kind}`: the blob, `ETag: "<version>"`; 304 on a matching
+//!   `If-None-Match`, 404 if none yet.
+//! - `PUT /v1/blobs/{kind}` with `If-Match: "<version>"` (`"0"` to create):
+//!   200 `{version}`, or 412 if another device wrote first (fetch, merge,
+//!   retry).
+//! - `GET /v1/devices`, `DELETE /v1/devices/{id}`.
+//! - `GET /v1/account`, `GET /v1/account/export`, `DELETE /v1/account`.
+
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use base64::Engine;
+use rand::{Rng, RngCore};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::AppState;
+
+/// Blob kinds a device may store.
+const KINDS: &[&str] = &["library", "settings", "addons", "secrets", "keys"];
+/// Largest blob (already compressed and encrypted).
+const MAX_BLOB: usize = 2 * 1024 * 1024;
+const CODE_TTL: i64 = 10 * 60;
+const CODE_TRIES: i32 = 5;
+const RESEND_AFTER: i64 = 30;
+const SENDS_PER_HOUR: i32 = 5;
+const DEVICE_CODE_TTL: i64 = 10 * 60;
+const POLL_SECS: i64 = 5;
+const USER_CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/v1/auth/email/start", post(email_start))
+        .route("/v1/auth/email/verify", post(email_verify))
+        .route("/v1/auth/device/start", post(device_start))
+        .route("/v1/auth/device/poll", post(device_poll))
+        .route("/v1/auth/device/pending/{user_code}", get(device_pending))
+        .route("/v1/auth/device/approve", post(device_approve))
+        .route("/v1/auth/logout", post(logout))
+        .route("/v1/blobs/{kind}", get(get_blob).put(put_blob))
+        .route("/v1/devices", get(list_devices))
+        .route("/v1/devices/{id}", delete(remove_device))
+        .route("/v1/account", get(account_info).delete(delete_account))
+        .route("/v1/account/export", get(export_account))
+        .layer(DefaultBodyLimit::max(MAX_BLOB + 1024))
+        .with_state(state)
+}
+
+// ---------- errors ----------
+
+pub struct ApiError(StatusCode, &'static str);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(e: sqlx::Error) -> Self {
+        tracing::error!("database: {e}");
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "server_error")
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+fn bad(msg: &'static str) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, msg)
+}
+
+// ---------- helpers ----------
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn sha(parts: &[&[u8]]) -> Vec<u8> {
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update((p.len() as u64).to_le_bytes());
+        h.update(p);
+    }
+    h.finalize().to_vec()
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut b = vec![0u8; bytes];
+    rand::rng().fill_bytes(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn user_code() -> String {
+    let mut rng = rand::rng();
+    let mut s = String::with_capacity(9);
+    for i in 0..8 {
+        if i == 4 {
+            s.push('-');
+        }
+        s.push(USER_CODE_ALPHABET[rng.random_range(0..USER_CODE_ALPHABET.len())] as char);
+    }
+    s
+}
+
+fn normalize_email(e: &str) -> ApiResult<String> {
+    let e = e.trim().to_lowercase();
+    let ok = e.len() <= 254
+        && e.split_once('@')
+            .is_some_and(|(u, d)| !u.is_empty() && d.contains('.') && !d.starts_with('.'))
+        && !e.chars().any(char::is_whitespace);
+    if ok { Ok(e) } else { Err(bad("invalid_email")) }
+}
+
+fn clean_name(n: &str) -> String {
+    let n: String = n
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect();
+    if n.is_empty() { "Device".into() } else { n }
+}
+
+fn clean_key(k: Option<String>) -> ApiResult<Option<String>> {
+    match k {
+        Some(k) if k.len() > 128 => Err(bad("public_key_too_long")),
+        k => Ok(k.filter(|k| !k.is_empty())),
+    }
+}
+
+/// Create a device for `user` and return `(device_id, token)`.
+async fn new_device(
+    db: &sqlx::PgPool,
+    user: i64,
+    name: &str,
+    public_key: Option<&str>,
+) -> ApiResult<(i64, String)> {
+    let token = random_hex(32);
+    let t = now();
+    let (id,): (i64,) = sqlx::query_as(
+        "INSERT INTO devices (user_id, name, public_key, token_hash, created_at, last_seen)
+         VALUES ($1, $2, $3, $4, $5, $5) RETURNING id",
+    )
+    .bind(user)
+    .bind(name)
+    .bind(public_key)
+    .bind(sha(&[token.as_bytes()]))
+    .bind(t)
+    .fetch_one(db)
+    .await?;
+    Ok((id, token))
+}
+
+/// Deletes expired codes now and then.
+pub async fn cleanup_loop(db: sqlx::PgPool) {
+    loop {
+        let t = now();
+        let _ = sqlx::query("DELETE FROM login_codes WHERE expires_at < $1 AND window_start < $2")
+            .bind(t)
+            .bind(t - 3600)
+            .execute(&db)
+            .await;
+        let _ = sqlx::query("DELETE FROM device_codes WHERE expires_at < $1")
+            .bind(t)
+            .execute(&db)
+            .await;
+        tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+    }
+}
+
+// ---------- the signed-in device ----------
+
+#[derive(Clone, Copy)]
+pub struct Authed {
+    user: i64,
+    device: i64,
+}
+
+impl FromRequestParts<AppState> for Authed {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, st: &AppState) -> ApiResult<Self> {
+        let unauthorized = ApiError(StatusCode::UNAUTHORIZED, "unauthorized");
+        let token = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .ok_or(unauthorized)?;
+        let row: Option<(i64, i64)> = sqlx::query_as(
+            "UPDATE devices SET last_seen = $2 WHERE token_hash = $1 RETURNING id, user_id",
+        )
+        .bind(sha(&[token.trim().as_bytes()]))
+        .bind(now())
+        .fetch_optional(&st.db)
+        .await?;
+        let (device, user) = row.ok_or(ApiError(StatusCode::UNAUTHORIZED, "unauthorized"))?;
+        Ok(Authed { user, device })
+    }
+}
+
+#[derive(Serialize)]
+struct SignedIn {
+    token: String,
+    user_id: i64,
+    device_id: i64,
+    /// The account had no devices before this one (set up encryption).
+    new_account: bool,
+    /// Account key sealed to this device's public key (device-code sign-in).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sealed_key: Option<String>,
+}
+
+// ---------- email code ----------
+
+#[derive(Deserialize)]
+struct EmailStart {
+    email: String,
+}
+
+async fn email_start(
+    State(st): State<AppState>,
+    Json(req): Json<EmailStart>,
+) -> ApiResult<StatusCode> {
+    let email = normalize_email(&req.email)?;
+    let t = now();
+    let prev: Option<(i64, i64, i32)> = sqlx::query_as(
+        "SELECT last_sent, window_start, sent_in_window FROM login_codes WHERE email = $1",
+    )
+    .bind(&email)
+    .fetch_optional(&st.db)
+    .await?;
+    let (window_start, sent) = match prev {
+        Some((last, _, _)) if t - last < RESEND_AFTER => {
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "wait_before_resending",
+            ));
+        }
+        Some((_, ws, n)) if t - ws < 3600 => {
+            if n >= SENDS_PER_HOUR {
+                return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "too_many_codes"));
+            }
+            (ws, n + 1)
+        }
+        _ => (t, 1),
+    };
+    let code = format!("{:06}", rand::rng().random_range(0..1_000_000u32));
+    sqlx::query(
+        "INSERT INTO login_codes (email, code_hash, expires_at, attempts, last_sent, window_start, sent_in_window)
+         VALUES ($1, $2, $3, 0, $4, $5, $6)
+         ON CONFLICT (email) DO UPDATE SET code_hash = $2, expires_at = $3, attempts = 0,
+             last_sent = $4, window_start = $5, sent_in_window = $6",
+    )
+    .bind(&email)
+    .bind(sha(&[email.as_bytes(), code.as_bytes()]))
+    .bind(t + CODE_TTL)
+    .bind(t)
+    .bind(window_start)
+    .bind(sent)
+    .execute(&st.db)
+    .await?;
+    if let Err(e) = st.mail.send_code(&email, &code).await {
+        tracing::error!("sending code: {e}");
+        return Err(ApiError(StatusCode::BAD_GATEWAY, "email_failed"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct EmailVerify {
+    email: String,
+    code: String,
+    device_name: String,
+    public_key: Option<String>,
+}
+
+async fn email_verify(
+    State(st): State<AppState>,
+    Json(req): Json<EmailVerify>,
+) -> ApiResult<Json<SignedIn>> {
+    let email = normalize_email(&req.email)?;
+    let public_key = clean_key(req.public_key)?;
+    let t = now();
+    let wrong = ApiError(StatusCode::UNAUTHORIZED, "wrong_or_expired_code");
+    let row: Option<(Vec<u8>, i64, i32)> = sqlx::query_as(
+        "UPDATE login_codes SET attempts = attempts + 1 WHERE email = $1
+         RETURNING code_hash, expires_at, attempts",
+    )
+    .bind(&email)
+    .fetch_optional(&st.db)
+    .await?;
+    let Some((hash, expires, attempts)) = row else {
+        return Err(wrong);
+    };
+    let code = req.code.trim();
+    if expires < t || attempts > CODE_TRIES || hash != sha(&[email.as_bytes(), code.as_bytes()]) {
+        return Err(wrong);
+    }
+    // One use only; keep the row's send counters for rate limiting.
+    sqlx::query("UPDATE login_codes SET expires_at = 0 WHERE email = $1")
+        .bind(&email)
+        .execute(&st.db)
+        .await?;
+    let (user,): (i64,) = sqlx::query_as(
+        "INSERT INTO users (email, created_at) VALUES ($1, $2)
+         ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id",
+    )
+    .bind(&email)
+    .bind(t)
+    .fetch_one(&st.db)
+    .await?;
+    let (others,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM devices WHERE user_id = $1")
+        .bind(user)
+        .fetch_one(&st.db)
+        .await?;
+    let (has_keys,): (bool,) =
+        sqlx::query_as("SELECT EXISTS (SELECT 1 FROM blobs WHERE user_id = $1 AND kind = 'keys')")
+            .bind(user)
+            .fetch_one(&st.db)
+            .await?;
+    let name = clean_name(&req.device_name);
+    let (device_id, token) = new_device(&st.db, user, &name, public_key.as_deref()).await?;
+    Ok(Json(SignedIn {
+        token,
+        user_id: user,
+        device_id,
+        new_account: others == 0 && !has_keys,
+        sealed_key: None,
+    }))
+}
+
+// ---------- device code (TV) ----------
+
+#[derive(Deserialize)]
+struct DeviceStart {
+    device_name: String,
+    public_key: Option<String>,
+}
+
+async fn device_start(
+    State(st): State<AppState>,
+    Json(req): Json<DeviceStart>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let public_key = clean_key(req.public_key)?;
+    let device_code = random_hex(32);
+    let t = now();
+    for _ in 0..5 {
+        let code = user_code();
+        let res = sqlx::query(
+            "INSERT INTO device_codes (device_code_hash, user_code, name, public_key, expires_at)
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (user_code) DO NOTHING",
+        )
+        .bind(sha(&[device_code.as_bytes()]))
+        .bind(&code)
+        .bind(clean_name(&req.device_name))
+        .bind(&public_key)
+        .bind(t + DEVICE_CODE_TTL)
+        .execute(&st.db)
+        .await?;
+        if res.rows_affected() == 1 {
+            return Ok(Json(json!({
+                "device_code": device_code,
+                "user_code": code,
+                "expires_in": DEVICE_CODE_TTL,
+                "interval": POLL_SECS,
+            })));
+        }
+    }
+    Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "try_again"))
+}
+
+#[derive(Deserialize)]
+struct DevicePoll {
+    device_code: String,
+}
+
+async fn device_poll(
+    State(st): State<AppState>,
+    Json(req): Json<DevicePoll>,
+) -> ApiResult<Response> {
+    let hash = sha(&[req.device_code.trim().as_bytes()]);
+    let row: Option<(String, Option<String>, i64, Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT name, public_key, expires_at, approved_user, sealed_key
+         FROM device_codes WHERE device_code_hash = $1",
+    )
+    .bind(&hash)
+    .fetch_optional(&st.db)
+    .await?;
+    let Some((name, public_key, expires, approved, sealed_key)) = row else {
+        return Err(ApiError(StatusCode::GONE, "expired"));
+    };
+    let Some(user) = approved else {
+        if expires < now() {
+            return Err(ApiError(StatusCode::GONE, "expired"));
+        }
+        return Ok((StatusCode::ACCEPTED, Json(json!({ "status": "pending" }))).into_response());
+    };
+    // Claim it once.
+    let claimed = sqlx::query("DELETE FROM device_codes WHERE device_code_hash = $1")
+        .bind(&hash)
+        .execute(&st.db)
+        .await?;
+    if claimed.rows_affected() != 1 {
+        return Err(ApiError(StatusCode::GONE, "expired"));
+    }
+    let (device_id, token) = new_device(&st.db, user, &name, public_key.as_deref()).await?;
+    Ok(Json(SignedIn {
+        token,
+        user_id: user,
+        device_id,
+        new_account: false,
+        sealed_key,
+    })
+    .into_response())
+}
+
+async fn device_pending(
+    State(st): State<AppState>,
+    _me: Authed,
+    Path(code): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT name, public_key FROM device_codes
+         WHERE user_code = $1 AND expires_at >= $2 AND approved_user IS NULL",
+    )
+    .bind(code.trim().to_uppercase())
+    .bind(now())
+    .fetch_optional(&st.db)
+    .await?;
+    let (name, public_key) = row.ok_or(ApiError(StatusCode::NOT_FOUND, "no_such_code"))?;
+    Ok(Json(
+        json!({ "device_name": name, "public_key": public_key }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct DeviceApprove {
+    user_code: String,
+    sealed_key: Option<String>,
+}
+
+async fn device_approve(
+    State(st): State<AppState>,
+    me: Authed,
+    Json(req): Json<DeviceApprove>,
+) -> ApiResult<StatusCode> {
+    if req.sealed_key.as_ref().is_some_and(|k| k.len() > 512) {
+        return Err(bad("sealed_key_too_long"));
+    }
+    let res = sqlx::query(
+        "UPDATE device_codes SET approved_user = $1, sealed_key = $2
+         WHERE user_code = $3 AND expires_at >= $4 AND approved_user IS NULL",
+    )
+    .bind(me.user)
+    .bind(&req.sealed_key)
+    .bind(req.user_code.trim().to_uppercase())
+    .bind(now())
+    .execute(&st.db)
+    .await?;
+    if res.rows_affected() == 1 {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND, "no_such_code"))
+    }
+}
+
+async fn logout(State(st): State<AppState>, me: Authed) -> ApiResult<StatusCode> {
+    sqlx::query("DELETE FROM devices WHERE id = $1")
+        .bind(me.device)
+        .execute(&st.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------- blobs ----------
+
+fn check_kind(kind: &str) -> ApiResult<()> {
+    if KINDS.contains(&kind) {
+        Ok(())
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND, "unknown_kind"))
+    }
+}
+
+fn etag(version: i64) -> HeaderValue {
+    HeaderValue::from_str(&format!("\"{version}\"")).expect("ascii")
+}
+
+fn parse_tag(v: Option<&HeaderValue>) -> Option<i64> {
+    v?.to_str()
+        .ok()?
+        .trim()
+        .trim_start_matches("W/")
+        .trim_matches('"')
+        .parse()
+        .ok()
+}
+
+async fn get_blob(
+    State(st): State<AppState>,
+    me: Authed,
+    Path(kind): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    check_kind(&kind)?;
+    let have = parse_tag(headers.get(header::IF_NONE_MATCH));
+    let (version,): (i64,) =
+        match sqlx::query_as("SELECT version FROM blobs WHERE user_id = $1 AND kind = $2")
+            .bind(me.user)
+            .bind(&kind)
+            .fetch_optional(&st.db)
+            .await?
+        {
+            Some(v) => v,
+            None => return Err(ApiError(StatusCode::NOT_FOUND, "no_data")),
+        };
+    if have == Some(version) {
+        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag(version))]).into_response());
+    }
+    let (version, data): (i64, Vec<u8>) =
+        sqlx::query_as("SELECT version, data FROM blobs WHERE user_id = $1 AND kind = $2")
+            .bind(me.user)
+            .bind(&kind)
+            .fetch_one(&st.db)
+            .await?;
+    Ok((
+        [
+            (header::ETAG, etag(version)),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            ),
+        ],
+        data,
+    )
+        .into_response())
+}
+
+async fn put_blob(
+    State(st): State<AppState>,
+    me: Authed,
+    Path(kind): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult<Response> {
+    check_kind(&kind)?;
+    if body.len() > MAX_BLOB {
+        return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "too_large"));
+    }
+    let expected = parse_tag(headers.get(header::IF_MATCH)).ok_or(ApiError(
+        StatusCode::PRECONDITION_REQUIRED,
+        "if_match_required",
+    ))?;
+    let t = now();
+    let res = if expected == 0 {
+        sqlx::query(
+            "INSERT INTO blobs (user_id, kind, version, data, updated_at) VALUES ($1, $2, 1, $3, $4)
+             ON CONFLICT (user_id, kind) DO NOTHING",
+        )
+        .bind(me.user)
+        .bind(&kind)
+        .bind(body.as_ref())
+        .bind(t)
+        .execute(&st.db)
+        .await?
+    } else {
+        sqlx::query(
+            "UPDATE blobs SET data = $3, version = version + 1, updated_at = $4
+             WHERE user_id = $1 AND kind = $2 AND version = $5",
+        )
+        .bind(me.user)
+        .bind(&kind)
+        .bind(body.as_ref())
+        .bind(t)
+        .bind(expected)
+        .execute(&st.db)
+        .await?
+    };
+    if res.rows_affected() != 1 {
+        return Err(ApiError(
+            StatusCode::PRECONDITION_FAILED,
+            "changed_elsewhere",
+        ));
+    }
+    let version = expected + 1;
+    Ok((
+        [(header::ETAG, etag(version))],
+        Json(json!({ "version": version })),
+    )
+        .into_response())
+}
+
+// ---------- devices and account ----------
+
+async fn list_devices(
+    State(st): State<AppState>,
+    me: Authed,
+) -> ApiResult<Json<serde_json::Value>> {
+    let rows: Vec<(i64, String, i64, i64)> = sqlx::query_as(
+        "SELECT id, name, created_at, last_seen FROM devices WHERE user_id = $1 ORDER BY id",
+    )
+    .bind(me.user)
+    .fetch_all(&st.db)
+    .await?;
+    let list: Vec<_> = rows
+        .into_iter()
+        .map(|(id, name, created, seen)| {
+            json!({ "id": id, "name": name, "created_at": created, "last_seen": seen, "this_device": id == me.device })
+        })
+        .collect();
+    Ok(Json(json!({ "devices": list })))
+}
+
+async fn remove_device(
+    State(st): State<AppState>,
+    me: Authed,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    let res = sqlx::query("DELETE FROM devices WHERE id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(me.user)
+        .execute(&st.db)
+        .await?;
+    if res.rows_affected() == 1 {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND, "no_such_device"))
+    }
+}
+
+async fn account_info(
+    State(st): State<AppState>,
+    me: Authed,
+) -> ApiResult<Json<serde_json::Value>> {
+    let (email, created): (String, i64) =
+        sqlx::query_as("SELECT email, created_at FROM users WHERE id = $1")
+            .bind(me.user)
+            .fetch_one(&st.db)
+            .await?;
+    Ok(Json(json!({ "email": email, "created_at": created })))
+}
+
+/// Everything held about the account (blobs stay encrypted).
+async fn export_account(
+    State(st): State<AppState>,
+    me: Authed,
+) -> ApiResult<Json<serde_json::Value>> {
+    let Json(account) = account_info(State(st.clone()), me).await?;
+    let blobs: Vec<(String, i64, Vec<u8>, i64)> = sqlx::query_as(
+        "SELECT kind, version, data, updated_at FROM blobs WHERE user_id = $1 ORDER BY kind",
+    )
+    .bind(me.user)
+    .fetch_all(&st.db)
+    .await?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let blobs: Vec<_> = blobs
+        .into_iter()
+        .map(|(kind, version, data, at)| {
+            json!({ "kind": kind, "version": version, "updated_at": at, "data_base64": b64.encode(data) })
+        })
+        .collect();
+    let Json(devices) = list_devices(State(st), me).await?;
+    Ok(Json(
+        json!({ "account": account, "devices": devices["devices"], "blobs": blobs }),
+    ))
+}
+
+/// Delete the account and everything stored for it, now.
+async fn delete_account(State(st): State<AppState>, me: Authed) -> ApiResult<StatusCode> {
+    let (email,): (String,) = sqlx::query_as("SELECT email FROM users WHERE id = $1")
+        .bind(me.user)
+        .fetch_one(&st.db)
+        .await?;
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(me.user)
+        .execute(&st.db)
+        .await?;
+    sqlx::query("DELETE FROM login_codes WHERE email = $1")
+        .bind(email)
+        .execute(&st.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emails() {
+        assert_eq!(normalize_email(" A@B.co ").ok().as_deref(), Some("a@b.co"));
+        assert!(normalize_email("nope").is_err());
+        assert!(normalize_email("a@b").is_err());
+        assert!(normalize_email("a b@c.d").is_err());
+    }
+
+    #[test]
+    fn codes() {
+        let c = user_code();
+        assert_eq!(c.len(), 9);
+        assert_eq!(&c[4..5], "-");
+        assert_eq!(random_hex(32).len(), 64);
+        assert_eq!(parse_tag(Some(&HeaderValue::from_static("\"7\""))), Some(7));
+        assert_eq!(
+            parse_tag(Some(&HeaderValue::from_static("W/\"3\""))),
+            Some(3)
+        );
+    }
+}

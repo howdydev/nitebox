@@ -3,7 +3,9 @@ resolver = "3"
 members = ["crates/*"]
 # The Android build is its own workspace (Android-only dependencies, its own
 # lock file), so desktop `cargo build/clippy --workspace` never touches it.
-exclude = ["crates/app-android"]
+# The sync server (crates/sync-server) is its own workspace too: it shares no
+# code with the app and deploys on its own.
+exclude = ["crates/app-android", "crates/sync-server"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,10 @@
+# Railway deploy of the Nitebox sync server (crates/sync-server).
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "crates/sync-server/Dockerfile"
+watchPatterns = ["crates/sync-server/**", "railway.toml"]
+
+[deploy]
+healthcheckPath = "/healthz"
+healthcheckTimeout = 60
+restartPolicyType = "ON_FAILURE"
