@@ -13,7 +13,7 @@ mp-settings.workspace = true
 mp-search.workspace = true
 mp-pairing.workspace = true
 mp-thumbs.workspace = true
-slint.workspace = true
+slint = { workspace = true, features = ["raw-window-handle-06"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tokio.workspace = true
@@ -24,6 +24,10 @@ dirs = "6"
 serde_json.workspace = true
 async-trait = "0.1"
 gilrs = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 serde_json.workspace = true

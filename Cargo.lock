@@ -286,6 +286,7 @@ dependencies = [
  "mp-search",
  "mp-settings",
  "mp-thumbs",
+ "raw-window-handle",
  "reqwest 0.13.5",
  "serde_json",
  "slint",
@@ -293,6 +294,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6751,6 +6753,7 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "vtable",
 ]

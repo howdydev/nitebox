@@ -148,14 +148,14 @@ export component PlayerScreen inherits Rectangle {
                 padding-top: Space.sm;
                 spacing: Space.lg;
                 Text {
-                    text: Fmt.time(root.view.position);
+                    text: Fmt.time(seek-bar.shown-time);
                     min-width: 110px * Theme.s;
                     font-size: Type.label;
                     font-weight: Type.semibold;
                     color: Palette.text;
                     vertical-alignment: center;
                 }
-                SeekBar {
+                seek-bar := SeekBar {
                     horizontal-stretch: 1;
                     position: root.view.position;
                     duration: root.view.duration;
@@ -167,7 +167,7 @@ export component PlayerScreen inherits Rectangle {
                     scrubbing(b) => { PlayerBridge.scrubbing(b); }
                 }
                 Text {
-                    text: "-" + Fmt.time(root.view.duration - root.view.position);
+                    text: "-" + Fmt.time(root.view.duration - seek-bar.shown-time);
                     min-width: 110px * Theme.s;
                     horizontal-alignment: right;
                     font-size: Type.label;

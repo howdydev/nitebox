@@ -18,6 +18,7 @@ mod home;
 mod input;
 mod links;
 mod menu;
+mod modal_tick;
 mod perf;
 mod playback;
 mod search;
@@ -3062,6 +3063,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let _perf_timer = perf::init();
+    modal_tick::install(&ui.as_weak());
     ui.run()?;
     Ok(())
 }
