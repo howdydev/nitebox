@@ -57,11 +57,15 @@ jobs:
           fi
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk"
           crates/app-android/scripts/build-apk.sh arm64-v8a armeabi-v7a
+          # Same APK with experimental features (device pairing) on.
+          crates/app-android/scripts/build-apk.sh --experimental arm64-v8a armeabi-v7a
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$apksigner" verify --print-certs crates/app-android/target/apk/nitebox-debug.apk | grep SHA-256
 
       - uses: actions/upload-artifact@v4
         with:
           name: nitebox-android
-          path: crates/app-android/target/apk/nitebox-debug.apk
+          path: crates/app-android/target/apk/nitebox-debug*.apk
           if-no-files-found: error
 
       # A direct download link for sideloading (Downloader app, adb): the
@@ -70,8 +74,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          apk=crates/app-android/target/apk/nitebox-debug.apk
-          cp "$apk" nitebox-android-debug.apk
+          cp crates/app-android/target/apk/nitebox-debug.apk nitebox-android-debug.apk
+          cp crates/app-android/target/apk/nitebox-debug-experimental.apk nitebox-android-debug-experimental.apk
           if gh release view android-latest >/dev/null 2>&1; then
             git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/tags/android-latest"
           else
@@ -79,4 +83,4 @@ jobs:
               --title "Android TV (latest debug build)" \
               --notes "Debug APK for Android TV (arm64-v8a + armeabi-v7a). Rebuilt by the Android APK workflow."
           fi
-          gh release upload android-latest nitebox-android-debug.apk --clobber
+          gh release upload android-latest nitebox-android-debug.apk nitebox-android-debug-experimental.apk --clobber

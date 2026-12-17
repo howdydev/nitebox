@@ -45,6 +45,7 @@ serde_json = "1.0"
 async-trait = "0.1"
 sha2 = "0.10"
 ndk-context = "0.1"
+jni = "0.21"
 
 # libmpv2-sys ships bindings generated for 64-bit targets only; regenerate
 # them for 32-bit ARM (armeabi-v7a). Needs libclang (cargo-ndk passes the

@@ -522,6 +522,8 @@ pub struct SettingsPage {
     /// Crash reports kept, and how many are new.
     pub crash_count: usize,
     pub crash_new: usize,
+    /// Presses on the version row (see `experimental::TAPS`).
+    version_taps: u8,
 }
 
 impl SettingsPage {
@@ -548,6 +550,7 @@ impl SettingsPage {
             update: Default::default(),
             crash_count: 0,
             crash_new: 0,
+            version_taps: 0,
         }
     }
 
@@ -845,7 +848,14 @@ impl SettingsPage {
                 section,
                 label: format!("Nitebox {}", env!("CARGO_PKG_VERSION")),
                 value: String::new(),
-                detail: "Free software under the GPL 3.0 or later".into(),
+                detail: if self.version_taps > 0 && self.version_taps < crate::experimental::TAPS {
+                    let left = crate::experimental::TAPS - self.version_taps;
+                    format!("{left} more to switch experimental features")
+                } else if crate::experimental::enabled() {
+                    "Experimental features on. Restart Nitebox to start device sync".into()
+                } else {
+                    "Free software under the GPL 3.0 or later".into()
+                },
                 kind: 3,
                 on: false,
             },
@@ -1419,7 +1429,21 @@ impl SettingsPage {
     }
 
     fn activate(&mut self) -> Vec<Action> {
+        if self.row() != RowId::Version {
+            self.version_taps = 0;
+        }
         match self.row() {
+            RowId::Version => {
+                if crate::experimental::forced() {
+                    return Vec::new();
+                }
+                self.version_taps += 1;
+                if self.version_taps >= crate::experimental::TAPS {
+                    self.version_taps = 0;
+                    crate::experimental::toggle();
+                }
+                Vec::new()
+            }
             RowId::CheckUpdates => {
                 use crate::update::Status as U;
                 match &self.update {
