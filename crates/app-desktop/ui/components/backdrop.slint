@@ -22,9 +22,9 @@ export component Backdrop {
         animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
     }
     // Scrims: left for the hero text, bottom for the rows, top for the bar.
-    Rectangle { background: @linear-gradient(90deg, #0e1015f5 0%, #0e1015c8 32%, #0e101540 62%, #0e101500 85%); }
-    Rectangle { background: @linear-gradient(180deg, #0e101500 0%, #0e101500 34%, #0e1015d9 60%, #0e1015 78%); }
-    Rectangle { background: @linear-gradient(180deg, #0a0b0ea6 0%, #0a0b0e00 16%); }
+    Rectangle { background: @linear-gradient(90deg, Palette.base.with-alpha(0.96) 0%, Palette.base.with-alpha(0.78) 32%, Palette.base.with-alpha(0.25) 62%, Palette.base.with-alpha(0.0) 85%); }
+    Rectangle { background: @linear-gradient(180deg, Palette.base.with-alpha(0.0) 0%, Palette.base.with-alpha(0.0) 34%, Palette.base.with-alpha(0.85) 60%, Palette.base 78%); }
+    Rectangle { background: @linear-gradient(180deg, Palette.ink.with-alpha(0.65) 0%, Palette.ink.with-alpha(0.0) 16%); }
 }
 
 // Small outlined tag, e.g. an age rating.

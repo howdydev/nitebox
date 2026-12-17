@@ -48,7 +48,7 @@ component NavTab {
         width: root.active ? Space.lg : 0;
         height: max(2px, 4px * (Sizes.control-sm / 52px));
         border-radius: self.height / 2;
-        background: Palette.accent;
+        background: Palette.accent-fill;
         opacity: root.active && !root.pill ? 1 : 0;
         animate width, opacity { duration: Motion.base; easing: Motion.emphasized; }
     }

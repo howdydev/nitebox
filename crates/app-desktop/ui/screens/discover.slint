@@ -213,7 +213,7 @@ export component DiscoverScreen inherits Rectangle {
         y: 0;
         width: root.panel-x;
         height: root.top-h;
-        background: @linear-gradient(180deg, #0e1015ff 0%, #0e1015ff 75%, #0e101500 100%);
+        background: @linear-gradient(180deg, Palette.base.with-alpha(1.0) 0%, Palette.base.with-alpha(1.0) 75%, Palette.base.with-alpha(0.0) 100%);
         HorizontalLayout {
             padding-left: root.margin - Space.sm;
             padding-right: Space.lg;
@@ -303,7 +303,7 @@ export component DiscoverScreen inherits Rectangle {
             y: 0;
             width: parent.width;
             height: parent.width * 0.5625 + 2px;
-            background: @linear-gradient(180deg, #16192000 0%, #16192066 45%, #161920ff 100%);
+            background: @linear-gradient(180deg, Palette.raised.with-alpha(0.0) 0%, Palette.raised.with-alpha(0.4) 45%, Palette.raised.with-alpha(1.0) 100%);
         }
 
         if !root.view.panel: Text {

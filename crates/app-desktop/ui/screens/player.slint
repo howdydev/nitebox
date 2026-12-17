@@ -1,4 +1,4 @@
-import { Palette, Type, Space, Radius, Sizes, Motion, Theme } from "../theme/tokens.slint";
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing } from "../theme/tokens.slint";
 import { PlayerView, FocusState, FocusScopeId, PlayerBridge } from "../theme/types.slint";
 import { Button, IconButton } from "../components/buttons.slint";
 import { Icon } from "../components/icons.slint";
@@ -205,11 +205,11 @@ export component PlayerScreen inherits Rectangle {
                     width: Sizes.control;
                     height: Sizes.control;
                     border-radius: self.width / 2;
-                    background: play-touch.pressed ? Palette.accent-pressed : Palette.accent;
+                    background: play-touch.pressed ? Palette.accent-fill-pressed : Palette.accent-fill;
                     transform-scale: self.focused ? 1.34 : 1.25;
                     animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
                     drop-shadow-blur: self.focused ? 30px * Theme.s : 0;
-                    drop-shadow-color: #d6f45c66;
+                    drop-shadow-color: FocusRing.glow;
                     Rectangle {
                         x: -self.border-width - 3px;
                         y: self.x;

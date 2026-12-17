@@ -245,9 +245,9 @@ export component HomeScreen inherits Rectangle {
         y: 0;
         width: root.width;
         height: Sizes.nav-height;
-        background: @linear-gradient(180deg, #0a0b0eb8 0%, #0a0b0e00 100%);
+        background: @linear-gradient(180deg, Palette.ink.with-alpha(0.72) 0%, Palette.ink.with-alpha(0.0) 100%);
         Rectangle {
-            background: #0e1015f5;
+            background: Palette.base.with-alpha(0.96);
             opacity: root.scroll > Space.md ? 1 : 0;
             animate opacity { duration: Motion.base; }
         }

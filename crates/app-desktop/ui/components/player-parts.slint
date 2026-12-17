@@ -70,7 +70,7 @@ export component SeekBar {
         Rectangle {
             x: 0;
             width: parent.width * root.frac(root.shown-time);
-            background: Palette.accent;
+            background: Palette.accent-fill;
         }
         // Chapter marks: small gaps cut into the track.
         for c in root.chapters: Rectangle {
@@ -304,7 +304,7 @@ export component TrackPanel inherits Rectangle {
                     if item.detail != "": Text {
                         text: item.detail;
                         font-size: Type.caption;
-                        color: focused ? #3a3c44 : Palette.text-mute;
+                        color: focused ? Palette.surface-hi : Palette.text-mute;
                         overflow: elide;
                     }
                 }
@@ -361,7 +361,7 @@ export component NextEpisodeCard inherits Rectangle {
                 Rectangle {
                     x: 0;
                     width: parent.width * clamp(root.remaining, 0, 1);
-                    background: Palette.accent;
+                    background: Palette.accent-fill;
                     animate width { duration: 250ms; }
                 }
             }
@@ -426,7 +426,7 @@ export component StatsCard inherits Rectangle {
     width: 440px * Theme.s;
     height: col.preferred-height;
     border-radius: Radius.md;
-    background: #0a0b0ed9;
+    background: Palette.ink.with-alpha(0.85);
     border-width: 1px;
     border-color: Palette.outline;
     col := VerticalLayout {

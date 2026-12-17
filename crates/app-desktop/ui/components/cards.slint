@@ -14,7 +14,7 @@ export component ProgressBar inherits Rectangle {
         x: 0;
         width: parent.width * clamp(root.value, 0, 1);
         border-radius: parent.border-radius;
-        background: Palette.accent;
+        background: Palette.accent-fill;
     }
 }
 
@@ -40,8 +40,8 @@ component CardFrame {
         border-radius: root.radius;
         background: Palette.surface;
         drop-shadow-blur: root.focused ? Elevation.e3-blur : Elevation.e1-blur;
-        drop-shadow-offset-y: root.focused ? Elevation.e3-y : Elevation.e1-y;
-        drop-shadow-color: root.focused ? Elevation.e3-color : Elevation.e1-color;
+        drop-shadow-offset-y: Elevation.e1-y;
+        drop-shadow-color: root.focused ? FocusRing.card-glow : Elevation.e1-color;
         animate drop-shadow-blur, drop-shadow-offset-y { duration: Motion.base; easing: Motion.standard; }
 
         Rectangle {
@@ -85,7 +85,7 @@ component CardFrame {
             width: self.d;
             height: self.d;
             border-radius: self.d / 2;
-            background: #0e1015b3;
+            background: Palette.base.with-alpha(0.7);
             border-width: max(1px, 2px * (Sizes.poster-w / 216px));
             border-color: #ffffff59;
             opacity: root.play-hint && root.focused && root.pointer-over ? 1 : 0;
@@ -123,7 +123,7 @@ component CardFrame {
             width: self.d;
             height: self.d;
             border-radius: self.d / 2;
-            background: more.has-hover ? Palette.text : #0e1015e6;
+            background: more.has-hover ? Palette.text : Palette.base.with-alpha(0.9);
             border-width: max(1px, 2px * (Sizes.poster-w / 216px));
             border-color: more.has-hover ? Palette.text : #ffffff80;
             drop-shadow-blur: 8px;

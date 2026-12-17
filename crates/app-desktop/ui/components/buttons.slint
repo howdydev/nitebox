@@ -25,9 +25,9 @@ export component Button {
         transform-scale: root.focused ? FocusRing.control-scale : (touch.pressed ? 0.97 : 1.0);
         animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
         background: root.primary
-            ? (touch.pressed ? Palette.accent-pressed : Palette.accent)
+            ? (touch.pressed ? Palette.accent-fill-pressed : Palette.accent-fill)
             : (root.focused ? Palette.text
-                : root.kind == "glass" ? (touch.has-hover ? #1d2129e6 : Palette.glass)
+                : root.kind == "glass" ? (touch.has-hover ? Palette.surface.with-alpha(0.9) : Palette.glass)
                 : (touch.has-hover ? #ffffff33 : #ffffff1f));
         animate background { duration: Motion.fast; easing: Motion.standard; }
         drop-shadow-blur: root.focused ? Elevation.e2-blur : 0;

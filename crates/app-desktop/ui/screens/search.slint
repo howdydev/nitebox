@@ -209,7 +209,7 @@ export component SearchScreen inherits Rectangle {
 
     // A soft accent glow in the top-left corner.
     Rectangle {
-        background: @radial-gradient(circle, #d6f45c14 0%, #00000000 45%);
+        background: @radial-gradient(circle, Palette.accent.with-alpha(0.08) 0%, #00000000 45%);
         x: -parent.width * 0.35;
         y: -parent.height * 0.45;
         width: parent.width * 1.1;
@@ -240,7 +240,7 @@ export component SearchScreen inherits Rectangle {
                 border-radius: self.height / 2;
                 background: #ffffff10;
                 border-width: max(1px, 2px * Theme.s);
-                border-color: root.view.query != "" ? #d6f45c80 : Palette.outline;
+                border-color: root.view.query != "" ? Palette.accent.with-alpha(0.5) : Palette.outline;
                 animate border-color { duration: Motion.base; }
                 HorizontalLayout {
                     padding-left: Space.xl;
@@ -446,7 +446,7 @@ export component SearchScreen inherits Rectangle {
                     if root.view.footnote != "": Rectangle {
                         y: parent.height - self.height;
                         height: Space.xxl;
-                        background: @linear-gradient(180deg, #0e101500 0%, #0e1015 60%);
+                        background: @linear-gradient(180deg, Palette.base.with-alpha(0.0) 0%, Palette.base 60%);
                         Text {
                             x: Space.md;
                             text: root.view.footnote;

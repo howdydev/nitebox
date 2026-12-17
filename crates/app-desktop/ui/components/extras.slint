@@ -71,7 +71,7 @@ component PersonCard {
         transform-scale: root.focused ? FocusRing.card-scale : 1.0;
         drop-shadow-blur: root.focused ? Elevation.e3-blur : Elevation.e1-blur;
         drop-shadow-offset-y: root.focused ? Elevation.e3-y : Elevation.e1-y;
-        drop-shadow-color: root.focused ? Elevation.e3-color : Elevation.e1-color;
+        drop-shadow-color: root.focused ? FocusRing.card-glow : Elevation.e1-color;
         animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
         Rectangle {
             border-radius: parent.border-radius;

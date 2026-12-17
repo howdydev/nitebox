@@ -12,36 +12,41 @@ export global Theme {
     out property <float> s: max(0.6, min(1.5, min(self.window-width / 1920px, self.window-height / 1080px)));
 }
 
-// Dark palette: warm ink neutrals with a single chartreuse "signal" accent.
+// Dark palette matched to the Ardeo logo: charcoal neutrals, warm off-white
+// text and a single amber "ember" accent (amber #ff9a1f -> orange #ff6a00).
 export global Palette {
-    // Surfaces, darkest to lightest.
-    out property <color> ink: #0a0b0e;
-    out property <color> base: #0e1015;
-    out property <color> raised: #161920;
-    out property <color> surface: #1d2129;
-    out property <color> surface-hi: #272c36;
-    out property <color> glass: #12141acc;
-    out property <color> glass-strong: #0f1116f7;
-    out property <color> outline: #ffffff1f;
-    out property <color> outline-strong: #ffffff3d;
+    // Surfaces, darkest to lightest (charcoal, faintly warm).
+    out property <color> ink: #111214;
+    out property <color> base: #17181b;
+    out property <color> raised: #1e1f23;
+    out property <color> surface: #26272c;
+    out property <color> surface-hi: #313238;
+    out property <color> glass: #18191ccc;
+    out property <color> glass-strong: #141518f7;
+    out property <color> outline: #fff4e61f;
+    out property <color> outline-strong: #fff4e63d;
 
     // Content.
-    out property <color> text: #f4f2ec;
-    out property <color> text-dim: #bdb9b0;
-    out property <color> text-mute: #8a877f;
-    out property <color> on-accent: #12160a;
-    out property <color> on-light: #111216;
+    out property <color> text: #f2f0ea;
+    out property <color> text-dim: #c3beb3;
+    out property <color> text-mute: #8f8a80;
+    out property <color> on-accent: #1c1206;
+    out property <color> on-light: #17181b;
 
-    // Accent ("signal") and supporting hues.
-    out property <color> accent: #d6f45c;
-    out property <color> accent-soft: #d6f45c33;
-    out property <color> accent-pressed: #b9d644;
-    out property <color> cool: #8fd3e8;
-    out property <color> danger: #ff7a6b;
+    // Accent ("ember") and supporting hues.
+    out property <color> accent: #ff8c1a;
+    out property <color> accent-hi: #ffa53d;
+    out property <color> accent-soft: #ff8c1a33;
+    out property <color> accent-pressed: #e86a08;
+    out property <color> cool: #9ccfe0;
+    out property <color> danger: #ff6b5e;
+    // Ember gradient for filled accent surfaces (primary buttons, progress).
+    out property <brush> accent-fill: @linear-gradient(90deg, #ff9a1f 0%, #ff6a00 100%);
+    out property <brush> accent-fill-pressed: @linear-gradient(90deg, #ef8a10 0%, #e85d00 100%);
 
     // Track colours for progress and seek bars.
-    out property <color> track: #ffffff2e;
-    out property <color> track-buffered: #ffffff59;
+    out property <color> track: #fff4e62e;
+    out property <color> track-buffered: #fff4e659;
 }
 
 // Type scale (TV px at s = 1).
@@ -112,7 +117,11 @@ export global FocusRing {
     out property <length> gap: max(2px, 4px * Theme.s);
     out property <float> card-scale: 1.07;
     out property <float> control-scale: 1.06;
-    out property <color> glow: #d6f45c40;
+    // Warm ember glow around focused accent elements and cards.
+    out property <color> glow: #ff7a1a66;
+    out property <color> card-glow: #ff7a1a4d;
+    out property <color> halo: #ff8c1a40;
+    out property <length> halo-width: max(2px, 6px * Theme.s);
 }
 
 // Motion: durations and easings.

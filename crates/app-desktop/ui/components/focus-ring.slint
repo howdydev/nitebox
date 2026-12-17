@@ -1,6 +1,6 @@
 import { FocusRing, Motion } from "../theme/tokens.slint";
 
-// Accent ring drawn just outside an element. Place it as a child of the
+// Ember accent ring (with a soft glow halo) drawn just outside an element. Place it as a child of the
 // element it decorates and pass that element's size and corner radius.
 export component FocusRingFrame inherits Rectangle {
     in property <bool> shown;
@@ -17,4 +17,14 @@ export component FocusRingFrame inherits Rectangle {
     border-radius: self.radius + self.out;
     opacity: self.shown ? 1 : 0;
     animate opacity { duration: Motion.fast; easing: Motion.standard; }
+    // Soft ember halo just outside the ring.
+    Rectangle {
+        x: -FocusRing.halo-width;
+        y: -FocusRing.halo-width;
+        width: parent.width + 2 * FocusRing.halo-width;
+        height: parent.height + 2 * FocusRing.halo-width;
+        border-width: FocusRing.halo-width;
+        border-color: FocusRing.halo;
+        border-radius: parent.border-radius + FocusRing.halo-width;
+    }
 }

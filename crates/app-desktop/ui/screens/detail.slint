@@ -140,7 +140,7 @@ component SourceRow {
                 HorizontalLayout {
                     spacing: Space.xs;
                     alignment: start;
-                    for v in root.data.video: Pill { text: v; fg: Palette.cool; bg: #8fd3e81f; }
+                    for v in root.data.video: Pill { text: v; fg: Palette.cool; bg: Palette.cool.with-alpha(0.12); }
                     for a in root.data.audio: Pill { text: a; }
                     if root.data.size != "": Pill { text: root.data.size; fg: Palette.text; }
                     if root.data.seeders != "": Pill {
@@ -279,8 +279,8 @@ export component DetailScreen inherits Rectangle {
             opacity: self.source.width > 0 ? 1 : 0;
             animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
         }
-        Rectangle { background: @linear-gradient(90deg, #0e1015f7 0%, #0e1015d0 34%, #0e101560 64%, #0e101510 88%); }
-        Rectangle { background: @linear-gradient(180deg, #0e101500 0%, #0e101500 40%, #0e1015e0 78%, #0e1015 100%); }
+        Rectangle { background: @linear-gradient(90deg, Palette.base.with-alpha(0.97) 0%, Palette.base.with-alpha(0.82) 34%, Palette.base.with-alpha(0.38) 64%, Palette.base.with-alpha(0.06) 88%); }
+        Rectangle { background: @linear-gradient(180deg, Palette.base.with-alpha(0.0) 0%, Palette.base.with-alpha(0.0) 40%, Palette.base.with-alpha(0.88) 78%, Palette.base 100%); }
     }
 
     // Pointer: wheel steps through lanes; nothing reaches the page below.
@@ -556,12 +556,12 @@ export component DetailScreen inherits Rectangle {
         Rectangle {
             y: 0;
             height: Sizes.nav-height;
-            background: #0e1015fa;
+            background: Palette.base.with-alpha(0.98);
         }
         Rectangle {
             y: Sizes.nav-height;
             height: Space.xl;
-            background: @linear-gradient(180deg, #0e1015fa 0%, #0e101500 100%);
+            background: @linear-gradient(180deg, Palette.base.with-alpha(0.98) 0%, Palette.base.with-alpha(0.0) 100%);
         }
     }
     HorizontalLayout {
