@@ -52,7 +52,9 @@ export component PlayerScreen inherits Rectangle {
         Rectangle {
             height: parent.height * 0.5;
             y: parent.height - self.height;
-            background: @linear-gradient(180deg, #00000000 0%, #0000008c 45%, #000000e0 100%);
+            // Ends fully black, so the bottom letterbox bar of a wide
+            // film (pure black) doesn't show as a hard-edged band.
+            background: @linear-gradient(180deg, #00000000 0%, #0000008c 45%, #000000e0 80%, #000000 92%);
         }
     }
 

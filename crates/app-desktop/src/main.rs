@@ -1029,6 +1029,7 @@ impl App {
             let _ = self.devices.send(devices::Request::SyncSoon);
         }
         self.session = None;
+        set_awake(false);
         self.pending_subs.clear();
         if let Err(e) = self.player.stop() {
             tracing::warn!("stop: {e}");
@@ -2403,6 +2404,12 @@ impl App {
             s.fullscreen = full;
         }
         self.last_full = Some(full);
+        // Keep the screen on while something plays.
+        set_awake(
+            self.session
+                .as_ref()
+                .is_some_and(|s| !s.paused && self.loaded),
+        );
         if self.session.is_none() {
             self.was_minimized = false;
             return;
@@ -3339,6 +3346,31 @@ fn hit_subtitle(h: &mp_search::SearchHit) -> String {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// Ask Windows not to dim the screen or sleep while video plays (and let
+/// it again on pause or stop). Elsewhere a no-op for now.
+fn set_awake(on: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static AWAKE: AtomicBool = AtomicBool::new(false);
+    if AWAKE.swap(on, Ordering::Relaxed) == on {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Power::{
+            ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+        };
+        let flags = if on {
+            ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
+        } else {
+            ES_CONTINUOUS
+        };
+        // SAFETY: plain Win32 call with valid flags; per thread, and this is
+        // always the UI thread.
+        unsafe { SetThreadExecutionState(flags) };
+    }
+    tracing::debug!(on, "keep screen awake");
 }
 
 /// One source row for the picker.
