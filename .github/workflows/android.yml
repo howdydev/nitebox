@@ -14,6 +14,9 @@ on:
       - "crates/app-android/**"
       - ".github/workflows/android.yml"
 
+permissions:
+  contents: write   # publish the APK on the android-latest pre-release
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -60,3 +63,20 @@ jobs:
           name: nitebox-android
           path: crates/app-android/target/apk/nitebox-debug.apk
           if-no-files-found: error
+
+      # A direct download link for sideloading (Downloader app, adb): the
+      # "android-latest" pre-release always holds the newest build.
+      - name: Publish to the android-latest pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk=crates/app-android/target/apk/nitebox-debug.apk
+          cp "$apk" nitebox-android-debug.apk
+          if gh release view android-latest >/dev/null 2>&1; then
+            git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/tags/android-latest"
+          else
+            gh release create android-latest --prerelease --target "$GITHUB_SHA" \
+              --title "Android TV (latest debug build)" \
+              --notes "Debug APK for Android TV (arm64-v8a + armeabi-v7a). Rebuilt by the Android APK workflow."
+          fi
+          gh release upload android-latest nitebox-android-debug.apk --clobber
