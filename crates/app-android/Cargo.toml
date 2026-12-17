@@ -60,6 +60,11 @@ slint-build = "1.19"
 [dev-dependencies]
 serde_json = "1.0"
 
+# Release APKs: smaller and faster. Symbols are stripped by build-apk.sh.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
 [profile.dev.package."*"]
 opt-level = 2
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build a debug APK of the Android TV app, without Gradle.
+# Build an APK of the Android TV app, without Gradle.
 #
-#   crates/app-android/scripts/build-apk.sh [--release] [abi...]
+#   crates/app-android/scripts/build-apk.sh [--release] [--experimental] [abi...]
 #
 # abi: arm64-v8a (default), armeabi-v7a, x86_64. --experimental turns on
 # the features hidden in releases (device pairing). Needs:
@@ -9,7 +9,10 @@
 #   ANDROID_NDK_HOME  NDK r27 (see README: newer NDKs break armv7 bindgen)
 #   MPV_ANDROID_DIR   libmpv for Android (scripts/fetch-libmpv.sh)
 #   cargo-ndk         cargo install cargo-ndk
-# Output: target/apk/nitebox-<profile>.apk, signed with a debug key.
+# Output: target/apk/nitebox-<profile>[-experimental][-<abi>].apk (the ABI
+# is in the name when only one is built). Signed with the release key when
+# RELEASE_KEYSTORE (a PKCS12 file) and RELEASE_KEYSTORE_PASS are set (CI,
+# from GitHub secrets), otherwise with the repo's debug key.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 crate="$here/.."
@@ -59,7 +62,9 @@ for abi in "${abis[@]}"; do
   mkdir -p "$stage/lib/$abi"
   # Debug info stays in target/; the APK gets a stripped copy. Only our
   # library: cargo also leaves dependency cdylibs in target/.
-  "$strip" --strip-debug -o "$stage/lib/$abi/libmediaplayer.so" \
+  strip_mode=--strip-debug
+  [ "$profile" = release ] && strip_mode=--strip-unneeded
+  "$strip" "$strip_mode" -o "$stage/lib/$abi/libmediaplayer.so" \
     "target/$triple/$profile/libmediaplayer.so"
   # libmpv needs mpv-android's libc++_shared.so; our library links its
   # C++ (Skia) statically, so there is one shared C++ runtime in the APK.
@@ -79,9 +84,18 @@ aapt2="$build_tools/aapt2"
 "$build_tools/zipalign" -f -P 16 4 "$stage/base.apk" "$stage/aligned.apk"
 # The repo's debug key (not a secret: debug builds only), so every build,
 # local or CI, can install over the previous one.
-ks="${DEBUG_KEYSTORE:-$crate/android/debug.keystore}"
-apk="$out/nitebox-$profile$suffix.apk"
-"$build_tools/apksigner" sign --ks "$ks" --ks-pass pass:android --key-pass pass:android \
-  --out "$apk" "$stage/aligned.apk"
+abi_suffix=""
+[ ${#abis[@]} -eq 1 ] && abi_suffix="-${abis[0]}"
+apk="$out/nitebox-$profile$suffix$abi_suffix.apk"
+if [ -n "${RELEASE_KEYSTORE:-}" ]; then
+  # Passwords through the environment, never on the command line.
+  "$build_tools/apksigner" sign --ks "$RELEASE_KEYSTORE" --ks-type PKCS12 \
+    --ks-pass env:RELEASE_KEYSTORE_PASS --key-pass env:RELEASE_KEYSTORE_PASS \
+    --out "$apk" "$stage/aligned.apk"
+else
+  ks="${DEBUG_KEYSTORE:-$crate/android/debug.keystore}"
+  "$build_tools/apksigner" sign --ks "$ks" --ks-pass pass:android --key-pass pass:android \
+    --out "$apk" "$stage/aligned.apk"
+fi
 "$build_tools/apksigner" verify "$apk"
 echo "built $apk ($(du -h "$apk" | cut -f1))"

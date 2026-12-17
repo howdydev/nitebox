@@ -2,7 +2,7 @@
 //!
 //! A check asks GitHub for the latest release of the repository and
 //! compares its tag (`v0.2.0`) with this build. Installing downloads the
-//! release's `Nitebox-Setup-*.exe`, checks its size and SHA-256 (GitHub lists
+//! release's `Nitebox-Setup-*.exe` (Android: see `latest` and `launch`), checks its size and SHA-256 (GitHub lists
 //! one for each asset), and runs it silently; the installer upgrades in
 //! place, keeps user data and starts Nitebox again. Nothing about the user is
 //! sent: only the request for the latest release.
@@ -153,7 +153,7 @@ pub fn spawn() -> (std_mpsc::Sender<Request>, std_mpsc::Receiver<Status>) {
 }
 
 /// Android: the newest build of main, on the "android-latest" pre-release,
-/// if it isn't this build. Builds are told apart by commit: CI compiles
+/// if it isn't this build (one APK per ABI). Builds are told apart by commit: CI compiles
 /// `GITHUB_SHA` in; a local build never offers updates.
 #[cfg(target_os = "android")]
 async fn latest(http: &reqwest::Client) -> Result<Option<Release>, String> {
@@ -186,10 +186,11 @@ async fn latest(http: &reqwest::Client) -> Result<Option<Release>, String> {
         return Err(format!("GitHub answered {}", r.status().as_u16()));
     }
     let v: serde_json::Value = r.json().await.map_err(|e| e.to_string())?;
-    let want = if cfg!(feature = "experimental") {
-        "nitebox-android-experimental.apk"
+    // The APK for the ABI this build runs as (what the device installed).
+    let want = if cfg!(target_arch = "aarch64") {
+        "nitebox-android-arm64-v8a.apk"
     } else {
-        "nitebox-android.apk"
+        "nitebox-android-armeabi-v7a.apk"
     };
     let Some(asset) = v["assets"]
         .as_array()

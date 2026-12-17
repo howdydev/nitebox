@@ -1,8 +1,12 @@
-# Android TV APK (debug), arm64-v8a + armeabi-v7a.
+# Android TV APKs: optimised release builds, one per ABI, signed with the
+# release key from secrets ANDROID_RELEASE_KEYSTORE_B64 (PKCS12, base64) and
+# ANDROID_RELEASE_KEYSTORE_PASS.
 #
-# Every push to main publishes it on the "android-latest" pre-release, at a
-# URL that never changes (type it into Downloader on a TV):
-#   https://github.com/howdydev/nitebox/releases/download/android-latest/nitebox-android.apk
+# Every push to main publishes them on the "android-latest" pre-release, at
+# URLs that never change (type one into Downloader on a TV):
+#   https://github.com/howdydev/nitebox/releases/download/android-latest/nitebox-android-armeabi-v7a.apk
+#   https://github.com/howdydev/nitebox/releases/download/android-latest/nitebox-android-arm64-v8a.apk
+# The app then updates itself from there (src/update.rs).
 # A v* tag also attaches it to that version's release. Branches only build
 # when the Android crate changes (artifact "nitebox-android").
 #
@@ -57,6 +61,8 @@ jobs:
       - name: Build APK
         env:
           MPV_ANDROID_DIR: ${{ runner.temp }}/mpv-android
+          RELEASE_KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
+          RELEASE_KEYSTORE_PASS: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASS }}
         run: |
           # NDK r27: newer NDK headers reject the unversioned clang target
           # bindgen uses for armv7 ("Unversioned target triples are not
@@ -66,16 +72,26 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" >/dev/null
           fi
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk"
-          crates/app-android/scripts/build-apk.sh arm64-v8a armeabi-v7a
-          # Same APK with experimental features (device pairing) on.
-          crates/app-android/scripts/build-apk.sh --experimental arm64-v8a armeabi-v7a
+          # Release key from GitHub secrets (never in the repository).
+          if [ -n "$RELEASE_KEYSTORE_B64" ]; then
+            echo "$RELEASE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+            export RELEASE_KEYSTORE="$RUNNER_TEMP/release.p12"
+          else
+            echo "::warning::No release key secret: signing with the debug key"
+          fi
+          # One optimised APK per ABI, so a TV downloads only its own
+          # (Google TV Streamer and many TVs run 32-bit armeabi-v7a).
+          crates/app-android/scripts/build-apk.sh --release arm64-v8a
+          crates/app-android/scripts/build-apk.sh --release armeabi-v7a
+          rm -f "$RUNNER_TEMP/release.p12"
           apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
-          "$apksigner" verify --print-certs crates/app-android/target/apk/nitebox-debug.apk | grep SHA-256
+          "$apksigner" verify --print-certs crates/app-android/target/apk/nitebox-release-arm64-v8a.apk | grep SHA-256
+          ls -lh crates/app-android/target/apk/*.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: nitebox-android
-          path: crates/app-android/target/apk/nitebox-debug*.apk
+          path: crates/app-android/target/apk/nitebox-release-*.apk
           if-no-files-found: error
 
       # A fixed download link for sideloading (Downloader app, adb): the
@@ -85,18 +101,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp crates/app-android/target/apk/nitebox-debug.apk nitebox-android.apk
-          cp crates/app-android/target/apk/nitebox-debug-experimental.apk nitebox-android-experimental.apk
+          for abi in arm64-v8a armeabi-v7a; do
+            cp "crates/app-android/target/apk/nitebox-release-$abi.apk" "nitebox-android-$abi.apk"
+          done
           if gh release view android-latest >/dev/null 2>&1; then
             git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/tags/android-latest"
           else
             gh release create android-latest --prerelease --target "$GITHUB_SHA" \
               --title "Android TV (latest build)" \
-              --notes "Newest Nitebox for Android TV (arm64-v8a + armeabi-v7a), rebuilt from main. On the TV, type this into Downloader: https://github.com/howdydev/nitebox/releases/download/android-latest/nitebox-android.apk"
+              --notes "Newest Nitebox for Android TV, rebuilt from main. Most TVs (Google TV Streamer, Chromecast, Fire TV): https://github.com/howdydev/nitebox/releases/download/android-latest/nitebox-android-armeabi-v7a.apk . 64-bit devices (Shield, phones): nitebox-android-arm64-v8a.apk. The app updates itself after that."
           fi
-          gh release upload android-latest nitebox-android.apk nitebox-android-experimental.apk --clobber
-          # Older asset names.
-          for old in nitebox-android-debug.apk nitebox-android-debug-experimental.apk; do
+          gh release upload android-latest nitebox-android-arm64-v8a.apk nitebox-android-armeabi-v7a.apk --clobber
+          # Older asset names (debug builds).
+          for old in nitebox-android.apk nitebox-android-experimental.apk nitebox-android-debug.apk nitebox-android-debug-experimental.apk; do
             gh release delete-asset android-latest "$old" -y 2>/dev/null || true
           done
 
@@ -108,9 +125,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${GITHUB_REF#refs/tags/}"
-          cp crates/app-android/target/apk/nitebox-debug.apk "nitebox-android-$tag.apk"
+          for abi in arm64-v8a armeabi-v7a; do
+            cp "crates/app-android/target/apk/nitebox-release-$abi.apk" "nitebox-android-$tag-$abi.apk"
+          done
           for i in $(seq 1 60); do
             gh release view "$tag" >/dev/null 2>&1 && break
             sleep 30
           done
-          gh release upload "$tag" "nitebox-android-$tag.apk" --clobber
+          gh release upload "$tag" nitebox-android-"$tag"-*.apk --clobber
