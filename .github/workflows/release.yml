@@ -1,7 +1,7 @@
 name: Release build
 
 # Builds the Windows app and uploads a zip and an installer
-# (Ardeo-Setup-<version>.exe) as workflow artifacts.
+# (Nitebox-Setup-<version>.exe) as workflow artifacts.
 # Runs on version tags (v*) and on demand.
 on:
   push:
@@ -58,7 +58,7 @@ jobs:
         run: scripts/make-installer.ps1 -MpvDir "$env:MPV_DIR" -SkipBuild -Out dist
       - uses: actions/upload-artifact@v4
         with:
-          name: Ardeo-Setup
+          name: Nitebox-Setup
           path: ${{ steps.setup.outputs.setup }}
           if-no-files-found: error
           compression-level: 0

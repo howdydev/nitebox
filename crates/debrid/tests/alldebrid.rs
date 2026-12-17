@@ -26,7 +26,7 @@ async fn resolve_waits_then_unlocks_biggest_video() {
     Mock::given(method("POST"))
         .and(path("/v4/magnet/upload"))
         .and(header("authorization", "Bearer KEY"))
-        .and(query_param("agent", "ardeo"))
+        .and(query_param("agent", "nitebox"))
         .and(body_string_contains(format!("btih%3A{HASH}")))
         .respond_with(ok(
             json!({"magnets": [{"magnet": "m", "hash": HASH, "id": 42, "ready": false}]}),

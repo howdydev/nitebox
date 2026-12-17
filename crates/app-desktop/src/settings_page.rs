@@ -776,7 +776,7 @@ impl SettingsPage {
             }
             RowId::Version => RowView {
                 section,
-                label: format!("Ardeo {}", env!("CARGO_PKG_VERSION")),
+                label: format!("Nitebox {}", env!("CARGO_PKG_VERSION")),
                 value: String::new(),
                 detail: "Free software under the GPL 3.0 or later".into(),
                 kind: 3,
@@ -1779,7 +1779,7 @@ impl SettingsPage {
         let (k, body) = if !self.keys_set.contains(&ApiKey::TraktId) {
             (
                 ApiKey::TraktId,
-                "Trakt sign-in needs a Trakt app (free, once). At the address below create an app named Ardeo, with urn:ietf:wg:oauth:2.0:oob as its redirect URI, then paste its Client ID here.",
+                "Trakt sign-in needs a Trakt app (free, once). At the address below create an app named Nitebox, with urn:ietf:wg:oauth:2.0:oob as its redirect URI, then paste its Client ID here.",
             )
         } else {
             (

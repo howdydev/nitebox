@@ -113,7 +113,7 @@ fn activity(p: &Presence) -> Activity<'_> {
         .activity_type(ActivityType::Watching)
         .status_display_type(StatusDisplayType::Details)
         .details(p.title.clone())
-        .assets(Assets::new().large_image("ardeo").large_text("Ardeo"));
+        .assets(Assets::new().large_image("nitebox").large_text("Nitebox"));
     if !state.is_empty() {
         a = a.state(state);
     }

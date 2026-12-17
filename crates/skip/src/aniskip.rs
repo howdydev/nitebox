@@ -60,7 +60,7 @@ impl Default for AniSkip {
 impl AniSkip {
     pub fn new() -> Self {
         let http = Client::builder()
-            .user_agent(concat!("Ardeo/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Nitebox/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap_or_default();

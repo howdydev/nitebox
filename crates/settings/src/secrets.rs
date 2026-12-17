@@ -13,12 +13,12 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// Prefix of every entry, so the app's entries group together in
-/// Credential Manager ("Ardeo/trakt").
-pub const SERVICE: &str = "Ardeo";
+/// Credential Manager ("Nitebox/trakt").
+pub const SERVICE: &str = "Nitebox";
 
-/// Prefix used before the app was named Ardeo. Entries found only there are
-/// moved to [`SERVICE`] the first time they are read.
-pub const LEGACY_SERVICE: &str = "MediaPlayer";
+/// Prefixes used by earlier builds, newest first. Entries found only there
+/// are moved to [`SERVICE`] the first time they are read.
+pub const LEGACY_SERVICES: [&str; 2] = ["Ardeo", "MediaPlayer"];
 
 /// Windows limits a credential blob to 2560 bytes; stay under it everywhere
 /// so behaviour doesn't differ by platform.
@@ -96,7 +96,7 @@ fn check_size(secret: &str) -> Result<(), SecretError> {
 pub struct KeyringStore {
     store: Arc<keyring_core::CredentialStore>,
     service: String,
-    legacy: Option<String>,
+    legacy: Vec<String>,
 }
 
 impl std::fmt::Debug for KeyringStore {
@@ -112,14 +112,14 @@ impl KeyringStore {
         Self {
             store,
             service: service.into(),
-            legacy: None,
+            legacy: Vec::new(),
         }
     }
 
     /// Also look under an older service prefix: a secret found only there
     /// is copied to the current prefix and the old entry removed.
     pub fn with_legacy(mut self, service: impl Into<String>) -> Self {
-        self.legacy = Some(service.into());
+        self.legacy.push(service.into());
         self
     }
 
@@ -127,7 +127,9 @@ impl KeyringStore {
     #[cfg(windows)]
     pub fn os() -> Result<Self, SecretError> {
         let store = windows_native_keyring_store::Store::new().map_err(map_err)?;
-        Ok(Self::new(store, SERVICE).with_legacy(LEGACY_SERVICE))
+        Ok(LEGACY_SERVICES
+            .iter()
+            .fold(Self::new(store, SERVICE), |s, l| s.with_legacy(*l)))
     }
 
     /// Android: SharedPreferences encrypted with a Keystore key. Needs
@@ -135,7 +137,9 @@ impl KeyringStore {
     #[cfg(target_os = "android")]
     pub fn os() -> Result<Self, SecretError> {
         let store = android_native_keyring_store::Store::new().map_err(map_err)?;
-        Ok(Self::new(store, SERVICE).with_legacy(LEGACY_SERVICE))
+        Ok(LEGACY_SERVICES
+            .iter()
+            .fold(Self::new(store, SERVICE), |s, l| s.with_legacy(*l)))
     }
 
     /// No OS store is wired up on this platform yet.
@@ -160,20 +164,20 @@ impl KeyringStore {
 
     /// A secret stored only under the legacy prefix, moved to the current one.
     fn migrate(&self, key: &str) -> Result<Option<String>, SecretError> {
-        let Some(legacy) = &self.legacy else {
-            return Ok(None);
-        };
-        let old = Self::entry_in(&self.store, legacy, key)?;
-        let secret = match old.get_password() {
-            Ok(s) => s,
-            Err(keyring_core::Error::NoEntry) => return Ok(None),
-            Err(e) => return Err(map_err(e)),
-        };
-        // Best effort: if the copy fails the old entry is still read next time.
-        if self.entry(key)?.set_password(&secret).is_ok() {
-            let _ = old.delete_credential();
+        for legacy in &self.legacy {
+            let old = Self::entry_in(&self.store, legacy, key)?;
+            let secret = match old.get_password() {
+                Ok(s) => s,
+                Err(keyring_core::Error::NoEntry) => continue,
+                Err(e) => return Err(map_err(e)),
+            };
+            // Best effort: if the copy fails the old entry is still read next time.
+            if self.entry(key)?.set_password(&secret).is_ok() {
+                let _ = old.delete_credential();
+            }
+            return Ok(Some(secret));
         }
-        Ok(Some(secret))
+        Ok(None)
     }
 }
 
@@ -200,7 +204,7 @@ impl SecretStore for KeyringStore {
         self.entry(key)?.set_password(secret).map_err(map_err)
     }
     fn delete(&self, key: &str) -> Result<(), SecretError> {
-        if let Some(legacy) = &self.legacy {
+        for legacy in &self.legacy {
             let _ = Self::entry_in(&self.store, legacy, key)?.delete_credential();
         }
         match self.entry(key)?.delete_credential() {
