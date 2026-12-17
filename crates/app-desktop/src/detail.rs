@@ -644,7 +644,12 @@ pub fn sample_streams(item: u32, episode: Option<(u32, u32)>) -> Vec<StreamRow> 
         ("480p", &["480p", "H.264", "AAC", "2.0"], 0.7),
     ];
     let addons = ["Sample source A", "Sample source B"];
-    let n = 4 + seed % 3;
+    // Dev aid: MP_MANY_SOURCES=1 gives 60, to test the picker's lazy loading.
+    let n = if std::env::var("MP_MANY_SOURCES").is_ok() {
+        60
+    } else {
+        4 + seed % 3
+    };
     (0..n)
         .map(|i| {
             let (name, badges, gb) = variants[(i + seed % 2) % variants.len()];

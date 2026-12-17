@@ -716,9 +716,9 @@ export component DetailScreen inherits Rectangle {
                 }
                 flick := Flickable {
                     visible: root.view.streams-state == 0;
-                    // Room for every source, filled or not, so the
-                    // scroll range doesn't jump as rows load.
-                    content-height: SourceList.total * root.stream-stride - StreamMetrics.gap + picker.ring * 2;
+                    // Only the loaded rows: a taller content area left the
+                    // list empty on Windows. More rows load near the end.
+                    content-height: list.preferred-height;
                     changed content-y => { picker.check-more(); }
                     list := VerticalLayout {
                         width: flick.width;
