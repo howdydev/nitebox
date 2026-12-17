@@ -13,9 +13,6 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- In-app updates open the system installer for the new APK. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- Device pairing finds the PC/TV with mDNS, which needs multicast. -->
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <!-- Installable on TVs (no touchscreen) and on phones/tablets. -->
     <uses-feature android:name="android.software.leanback" android:required="false" />

@@ -912,6 +912,12 @@ impl Home {
         (handled, HomeAction::None)
     }
 
+    /// Focus is on the nav bar: Back has nowhere further to go.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn at_top(&self) -> bool {
+        self.focus.focus().is_none_or(|f| f.lane == NAV_LANE)
+    }
+
     /// Back: first to the start of the row, then up to the nav bar.
     fn back(&mut self) -> bool {
         let Some(f) = self.focus.focus() else {

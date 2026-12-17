@@ -253,6 +253,11 @@ impl App {
             self.render_discover(&ui);
             return handled;
         }
+        #[cfg(target_os = "android")]
+        if cmd == Command::Back && self.home.at_top() {
+            android::leave();
+            return true;
+        }
         let (handled, action) = self.home.command(&ui, cmd);
         self.home_action(&ui, action);
         handled
