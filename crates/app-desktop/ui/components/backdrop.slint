@@ -25,6 +25,14 @@ export component Backdrop {
     Rectangle { background: @linear-gradient(90deg, Palette.base.with-alpha(0.96) 0%, Palette.base.with-alpha(0.78) 32%, Palette.base.with-alpha(0.25) 62%, Palette.base.with-alpha(0.0) 85%); }
     Rectangle { background: @linear-gradient(180deg, Palette.base.with-alpha(0.0) 0%, Palette.base.with-alpha(0.0) 34%, Palette.base.with-alpha(0.85) 60%, Palette.base 78%); }
     Rectangle { background: @linear-gradient(180deg, Palette.ink.with-alpha(0.65) 0%, Palette.ink.with-alpha(0.0) 16%); }
+    // The image and the scrim end on the same, often fractional, pixel row;
+    // anti-aliasing both edges let a faint line of the image show through.
+    // A solid strip of page colour straddling the edge hides the seam.
+    Rectangle {
+        y: parent.height - 4px;
+        height: 8px;
+        background: Palette.base;
+    }
 }
 
 // Small outlined tag, e.g. an age rating.
