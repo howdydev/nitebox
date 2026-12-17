@@ -54,7 +54,7 @@ use std::time::{Duration, Instant};
 
 slint::include_modules!();
 
-/// Big Buck Bunny trailer (c) Blender Foundation, CC BY 3.0.
+/// `--mock` only: Big Buck Bunny trailer (c) Blender Foundation, CC BY 3.0.
 const DEFAULT_VIDEO: &str = "https://download.blender.org/peach/trailer/trailer_1080p.mov";
 
 /// Push the shared focus state to the window.
@@ -78,8 +78,10 @@ struct App {
     ui: slint::Weak<AppWindow>,
     home: Home,
     player: Player,
-    /// Played when a title has no playable stream yet (test video).
-    video_url: String,
+    /// Development only: the video the `--mock` catalog plays (or a URL
+    /// given on the command line). Normal runs have none: every title plays
+    /// through its add-on sources.
+    video_url: Option<String>,
     /// What the player is showing now.
     current_url: String,
     /// The URL waiting for mpv's render context (vo=libmpv needs it first).
@@ -404,7 +406,8 @@ impl App {
         }
     }
 
-    /// Start playback. `url`: a resolved stream; otherwise the test video.
+    /// Start playback. Add-on titles go through the playback worker (sources,
+    /// debrid, torrents). `url`: a stream picked directly.
     /// `episodes`: the episode list when the detail page has a real one.
     fn play(
         &mut self,
@@ -426,13 +429,27 @@ impl App {
         if let Some((type_, id)) = it.source.clone() {
             return self.open_live(ui, item, &it, type_, id, episode, prefer);
         }
-        self.current_url = match url {
+        self.current_url = match url.or_else(|| self.video_url.clone()) {
             Some(u) => u,
             None => {
-                if let Some((type_, id)) = &it.source {
-                    tracing::info!(%type_, %id, "no direct stream picked: playing the test video");
-                }
-                self.video_url.clone()
+                // Never fall back to a sample video in a normal run.
+                tracing::warn!(title = %it.title, "title has no add-on source: nothing to play");
+                let mut session =
+                    Session::new(it.title.to_owned(), String::new(), Vec::new(), None, 0.0);
+                session.live = true;
+                session.opts = self.session_options();
+                session.set_status(
+                    Some(
+                        "No source for this title. Install a stream add-on in Settings > Add-ons."
+                            .into(),
+                    ),
+                    true,
+                );
+                self.session = Some(session);
+                self.playing_item = item;
+                ui.set_player_open(true);
+                self.render_player(ui);
+                return;
             }
         };
         let episodes = episodes.unwrap_or_else(|| catalog::episodes(&it));
@@ -2587,11 +2604,13 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mock = args.iter().any(|a| a == "--mock")
         || std::env::var("MP_MOCK_CATALOG").is_ok_and(|v| v == "1");
+    // The sample video is for `--mock` only (or a URL passed by hand).
     let video_url = args
         .iter()
         .find(|a| !a.starts_with("--"))
         .cloned()
-        .unwrap_or_else(|| DEFAULT_VIDEO.to_owned());
+        .or_else(|| mock.then(|| DEFAULT_VIDEO.to_owned()));
+    tracing::info!(mock, build = env!("CARGO_PKG_VERSION"), "starting");
 
     // Dev aid for screenshots and testing: MP_WINDOW_SIZE=1920x1080.
     if let Some((w, h)) = std::env::var("MP_WINDOW_SIZE").ok().and_then(|v| {
@@ -2632,7 +2651,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui: ui.as_weak(),
         home,
         player: player.clone(),
-        current_url: video_url.clone(),
+        current_url: video_url.clone().unwrap_or_default(),
         video_url,
         pending_url: pending_url.clone(),
         renderer_ready: renderer_ready.clone(),
