@@ -8,6 +8,7 @@
 mod accounts;
 mod art;
 mod catalog;
+mod crash;
 mod detail;
 mod devices;
 mod discord;
@@ -29,6 +30,7 @@ mod session;
 mod settings_page;
 mod skipfind;
 mod sources;
+mod update;
 
 // The Android build (crates/app-android) uses this file as its crate root.
 #[cfg(target_os = "android")]
@@ -158,6 +160,21 @@ struct App {
     recents: Option<mp_search::RecentSearches>,
     /// Seek bar preview frames for the stream playing.
     previews: SeekPreviews,
+    /// Update worker, and the last thing it reported.
+    updates: std::sync::mpsc::Sender<update::Request>,
+    update_status: update::Status,
+    /// Crash reports from earlier runs not looked at yet, and their folder.
+    crash_dir: std::path::PathBuf,
+    crash_new: Vec<crash::Report>,
+    /// The notice in the corner (crash report or update), if any.
+    notice: Option<Notice>,
+}
+
+/// A non-blocking notice shown over the home screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Notice {
+    Crash,
+    Update,
 }
 
 impl App {
@@ -574,6 +591,9 @@ impl App {
         page.trakt_available = svc.app_config().trakt().is_some();
         page.discord_available = self.discord_id.is_some();
         page.data_dir = svc.paths.data_dir.display().to_string();
+        page.update = self.update_status.clone();
+        page.crash_count = crash::count(&self.crash_dir);
+        page.crash_new = self.crash_new.len();
         page.persistent = svc.accounts_persistent;
         page.torrent_compiled_in = mp_core::torrent::TorrentEngine::is_compiled_in();
         page.devices = self.devices_state.clone();
@@ -670,6 +690,8 @@ impl App {
                     let _ = self.play.send(playback::Request::Reconfigure);
                 }
                 Action::Addon(a) => self.addon_action(a),
+                Action::Update(u) => self.update_action(u),
+                Action::Crash(c) => self.crash_action(c),
                 Action::Cloud(c) => {
                     use settings_page::CloudAction as C;
                     match c {
@@ -696,6 +718,170 @@ impl App {
                         }
                     }
                 }
+            }
+        }
+        self.render_settings(ui);
+    }
+
+    fn update_action(&mut self, a: settings_page::UpdateAction) {
+        use settings_page::UpdateAction as U;
+        match a {
+            U::Check => {
+                self.update_status = update::Status::Checking;
+                let _ = self.updates.send(update::Request::Check { quiet: false });
+            }
+            U::Install => {
+                if let update::Status::Available(r) = &self.update_status {
+                    let _ = self.updates.send(update::Request::Install(r.clone()));
+                    self.update_status = update::Status::Downloading(0, r.size);
+                }
+            }
+            U::OpenPage => {
+                if let update::Status::Available(r) = &self.update_status
+                    && r.page.starts_with("https://")
+                {
+                    open_url(&r.page);
+                }
+            }
+        }
+        if let Some(p) = self.settings.as_mut() {
+            p.update = self.update_status.clone();
+        }
+    }
+
+    fn crash_action(&mut self, a: settings_page::CrashAction) {
+        use settings_page::CrashAction as C;
+        match a {
+            C::Report => {
+                if let Some(r) = self.crash_new.first() {
+                    open_url(&crash::issue_url(r));
+                }
+            }
+            C::OpenFolder => {
+                let _ = std::fs::create_dir_all(&self.crash_dir);
+                open_folder(&self.crash_dir);
+            }
+            C::Dismiss => {
+                crash::mark_seen(&self.crash_new);
+                self.crash_new.clear();
+                if self.notice == Some(Notice::Crash) {
+                    self.notice = None;
+                }
+            }
+        }
+        if let Some(p) = self.settings.as_mut() {
+            p.crash_new = self.crash_new.len();
+            p.crash_count = crash::count(&self.crash_dir);
+        }
+        if let Some(ui) = self.ui() {
+            self.render_notice(&ui);
+        }
+    }
+
+    /// The update worker reported in.
+    fn update_event(&mut self, ui: &AppWindow, status: update::Status) {
+        if matches!(status, update::Status::Available(_)) && self.notice.is_none() {
+            self.notice = Some(Notice::Update);
+        }
+        let installing = status == update::Status::Installing;
+        self.update_status = status;
+        if let Some(p) = self.settings.as_mut() {
+            p.update = self.update_status.clone();
+            self.render_settings(ui);
+        }
+        self.render_notice(ui);
+        if installing {
+            // The installer replaces the files and starts Ardeo again.
+            tracing::info!("closing for the update");
+            let _ = slint::quit_event_loop();
+        }
+    }
+
+    /// Show (or hide) the corner notice.
+    fn render_notice(&self, ui: &AppWindow) {
+        let (title, body, buttons): (String, String, &[&str]) = match self.notice {
+            Some(Notice::Crash) => (
+                "Ardeo closed unexpectedly".into(),
+                "A crash report was saved on this computer. Nothing is sent unless you choose to."
+                    .into(),
+                &["Report", "Details", "Dismiss"],
+            ),
+            Some(Notice::Update) => match &self.update_status {
+                update::Status::Available(r) => (
+                    format!("Ardeo {} is available", r.version),
+                    "Update now, or later from Settings > About.".into(),
+                    &["Update now", "What's new", "Later"],
+                ),
+                s @ (update::Status::Downloading(..) | update::Status::Installing) => {
+                    ("Updating Ardeo".into(), s.describe(), &["Hide"])
+                }
+                update::Status::Failed(e) => ("Update failed".into(), e.clone(), &["Close"]),
+                _ => (String::new(), String::new(), &[]),
+            },
+            None => (String::new(), String::new(), &[]),
+        };
+        ui.set_notice_open(!title.is_empty());
+        ui.set_notice_title(title.into());
+        ui.set_notice_body(body.into());
+        ui.set_notice_buttons(ModelRc::new(VecModel::from(
+            buttons
+                .iter()
+                .map(|b| SharedString::from(*b))
+                .collect::<Vec<_>>(),
+        )));
+    }
+
+    /// A button on the corner notice was clicked.
+    fn notice_button(&mut self, ui: &AppWindow, i: usize) {
+        use settings_page::{CrashAction as C, UpdateAction as U};
+        let was = self.notice;
+        match (was, i) {
+            (Some(Notice::Crash), 0) => {
+                self.crash_action(C::Report);
+                self.crash_action(C::Dismiss);
+            }
+            (Some(Notice::Crash), 1) => {
+                self.notice = None;
+                self.open_about(ui, settings_page::AboutDialog::Crash);
+            }
+            (Some(Notice::Crash), _) => self.crash_action(C::Dismiss),
+            (Some(Notice::Update), 0)
+                if matches!(self.update_status, update::Status::Available(_)) =>
+            {
+                self.update_action(U::Install);
+            }
+            (Some(Notice::Update), 1)
+                if matches!(self.update_status, update::Status::Available(_)) =>
+            {
+                self.update_action(U::OpenPage);
+            }
+            _ => self.notice = None,
+        }
+        // An update found while the crash notice was up comes next.
+        if was == Some(Notice::Crash)
+            && self.notice.is_none()
+            && matches!(self.update_status, update::Status::Available(_))
+        {
+            self.notice = Some(Notice::Update);
+        }
+        self.render_notice(ui);
+    }
+
+    /// Open Settings > About with a prompt.
+    fn open_about(&mut self, ui: &AppWindow, dialog: settings_page::AboutDialog) {
+        if self.settings.is_none() {
+            self.open_settings(ui);
+        }
+        if let Some(p) = self.settings.as_mut() {
+            let about = settings_page::Section::ALL
+                .iter()
+                .position(|&s| s == settings_page::Section::About)
+                .unwrap_or(0);
+            p.select_section(about);
+            p.sidebar = false;
+            match dialog {
+                settings_page::AboutDialog::Crash => p.show_crash_dialog(),
+                settings_page::AboutDialog::Update => p.show_update_dialog(),
             }
         }
         self.render_settings(ui);
@@ -2786,6 +2972,9 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Carry settings, add-ons and library over from the pre-Ardeo folders.
     mp_settings::Paths::migrate_legacy();
+    // Panics and native crashes write a report (see crash.rs).
+    let crash_dir = crash::dir_in(&mp_settings::Paths::from_env().data_dir);
+    crash::install(crash_dir.clone());
 
     // The video is drawn with OpenGL, so require Slint's OpenGL renderer.
     // (On Android the platform is set up by `android_main` instead: Skia on
@@ -2804,6 +2993,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (play_tx, play_rx) = playback::spawn(services.clone());
     let (accounts_tx, accounts_rx) = accounts::spawn(services.clone());
     let (devices_tx, devices_rx) = devices::spawn(services.clone());
+    let (updates_tx, updates_rx) = update::spawn();
     let renderer: Rc<RefCell<Option<GlRenderer>>> = Rc::default();
     let pending_url: Rc<RefCell<Option<String>>> = Rc::default();
     let renderer_ready: Rc<Cell<bool>> = Rc::default();
@@ -2907,7 +3097,32 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         search_art: HashMap::new(),
         recents: None,
         previews: SeekPreviews::new(sources::data_dir().join("thumbs")),
+        updates: updates_tx,
+        update_status: update::Status::Idle,
+        crash_dir: crash_dir.clone(),
+        crash_new: crash::pending(&crash_dir),
+        notice: None,
     }));
+    {
+        let mut a = app.borrow_mut();
+        if !a.crash_new.is_empty() {
+            a.notice = Some(Notice::Crash);
+        }
+        a.render_notice(&ui);
+        if services.settings().updates.check_on_start && !mock {
+            let _ = a.updates.send(update::Request::Check { quiet: true });
+        }
+    }
+    {
+        let a = app.clone();
+        ui.on_notice_button(move |i| {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+            {
+                a.notice_button(&ui, i.max(0) as usize);
+            }
+        });
+    }
     ui.set_discover_items(ModelRc::from(discover_cards));
     {
         let db = ui.global::<DiscoverBridge>();
@@ -3279,6 +3494,9 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                 for ev in devices_rx.try_iter() {
                     a.device_event(&ui, ev);
                 }
+                for ev in updates_rx.try_iter() {
+                    a.update_event(&ui, ev);
+                }
             },
         );
     }
@@ -3326,6 +3544,19 @@ fn open_url(url: &str) {
     let r = std::process::Command::new("xdg-open").arg(url).spawn();
     if let Err(e) = r {
         tracing::warn!("open {url}: {e}");
+    }
+}
+
+/// Show a folder in the file manager.
+fn open_folder(path: &std::path::Path) {
+    #[cfg(windows)]
+    let r = std::process::Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(path).spawn();
+    if let Err(e) = r {
+        tracing::warn!("open {}: {e}", path.display());
     }
 }
 

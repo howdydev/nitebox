@@ -1,0 +1,356 @@
+//! App updates from GitHub Releases, on their own thread.
+//!
+//! A check asks GitHub for the latest release of the repository and
+//! compares its tag (`v0.2.0`) with this build. Installing downloads the
+//! release's `Ardeo-Setup-*.exe`, checks its size and SHA-256 (GitHub lists
+//! one for each asset), and runs it silently; the installer upgrades in
+//! place, keeps user data and starts Ardeo again. Nothing about the user is
+//! sent: only the request for the latest release.
+//!
+//! The repository must be public (or the release assets otherwise
+//! downloadable without signing in) for this to work.
+
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use std::sync::mpsc as std_mpsc;
+use std::time::{Duration, Instant};
+
+/// `owner/name` of the repository whose releases are checked. A build can
+/// point elsewhere with `ARDEO_UPDATE_REPO`.
+pub const REPO: &str = match option_env!("ARDEO_UPDATE_REPO") {
+    Some(r) => r,
+    None => "howdydev/media-player-project",
+};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Release {
+    /// "0.2.0", without the "v".
+    pub version: String,
+    /// Release notes (markdown), possibly empty.
+    pub notes: String,
+    /// The release page.
+    pub page: String,
+    pub asset_url: String,
+    pub asset_name: String,
+    pub size: u64,
+    /// "sha256:<hex>" when GitHub lists one.
+    pub digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Status {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Release),
+    /// Bytes so far, and the total.
+    Downloading(u64, u64),
+    /// The installer is running; the app should close.
+    Installing,
+    Failed(String),
+}
+
+impl Status {
+    /// One line for Settings > About.
+    pub fn describe(&self) -> String {
+        match self {
+            Status::Idle => "Updates come from the project's GitHub releases".into(),
+            Status::Checking => "Checking for updates…".into(),
+            Status::UpToDate => "You have the latest version".into(),
+            Status::Available(r) => format!("Ardeo {} is available", r.version),
+            Status::Downloading(done, total) if *total > 0 => {
+                format!("Downloading the update… {}%", done * 100 / total)
+            }
+            Status::Downloading(..) => "Downloading the update…".into(),
+            Status::Installing => "Installing the update…".into(),
+            Status::Failed(e) => format!("Update failed: {e}"),
+        }
+    }
+}
+
+pub enum Request {
+    /// Look for a newer release. `quiet`: a failure is logged, not shown
+    /// (the check on start).
+    Check {
+        quiet: bool,
+    },
+    Install(Release),
+}
+
+pub fn spawn() -> (std_mpsc::Sender<Request>, std_mpsc::Receiver<Status>) {
+    let (req_tx, req_rx) = std_mpsc::channel::<Request>();
+    let (ev_tx, ev_rx) = std_mpsc::channel::<Status>();
+    std::thread::Builder::new()
+        .name("updates".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    tracing::warn!("update thread: {e}");
+                    return;
+                }
+            };
+            let http = match reqwest::Client::builder()
+                .user_agent(concat!("Ardeo/", env!("CARGO_PKG_VERSION")))
+                .connect_timeout(Duration::from_secs(10))
+                .build()
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!("update client: {e}");
+                    return;
+                }
+            };
+            while let Ok(r) = req_rx.recv() {
+                match r {
+                    Request::Check { quiet } => {
+                        if !quiet {
+                            let _ = ev_tx.send(Status::Checking);
+                        }
+                        let status = match rt.block_on(latest(&http)) {
+                            Ok(Some(rel)) if is_newer(&rel.version, env!("CARGO_PKG_VERSION")) => {
+                                Status::Available(rel)
+                            }
+                            Ok(_) => Status::UpToDate,
+                            Err(e) => {
+                                tracing::info!("update check: {e}");
+                                if quiet {
+                                    Status::Idle
+                                } else {
+                                    Status::Failed(e)
+                                }
+                            }
+                        };
+                        if !(quiet && status == Status::UpToDate) {
+                            let _ = ev_tx.send(status);
+                        }
+                    }
+                    Request::Install(rel) => {
+                        let status = match rt.block_on(download(&http, &rel, &ev_tx)) {
+                            Ok(path) => match launch(&path) {
+                                Ok(()) => Status::Installing,
+                                Err(e) => Status::Failed(e),
+                            },
+                            Err(e) => Status::Failed(e),
+                        };
+                        if let Status::Failed(e) = &status {
+                            tracing::warn!("update install: {e}");
+                        }
+                        let _ = ev_tx.send(status);
+                    }
+                }
+            }
+        })
+        .expect("spawn update thread");
+    (req_tx, ev_rx)
+}
+
+/// The latest published release, if it has a Windows installer.
+async fn latest(http: &reqwest::Client) -> Result<Option<Release>, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let resp = http
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("couldn't reach GitHub ({e})"))?;
+    match resp.status().as_u16() {
+        200 => {}
+        // No release yet, or the repository isn't public.
+        404 => return Err("no published release found".into()),
+        403 | 429 => return Err("GitHub is limiting requests, try again later".into()),
+        s => return Err(format!("GitHub answered {s}")),
+    }
+    let v: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("unexpected answer from GitHub ({e})"))?;
+    Ok(parse_release(&v))
+}
+
+fn parse_release(v: &serde_json::Value) -> Option<Release> {
+    if v["draft"].as_bool() == Some(true) || v["prerelease"].as_bool() == Some(true) {
+        return None;
+    }
+    let tag = v["tag_name"].as_str()?;
+    let version = tag.trim_start_matches(['v', 'V']).to_owned();
+    let asset = v["assets"].as_array()?.iter().find(|a| {
+        a["name"].as_str().is_some_and(|n| {
+            let n = n.to_ascii_lowercase();
+            n.starts_with("ardeo-setup") && n.ends_with(".exe")
+        })
+    })?;
+    Some(Release {
+        version,
+        notes: v["body"].as_str().unwrap_or_default().to_owned(),
+        page: v["html_url"].as_str().unwrap_or_default().to_owned(),
+        asset_url: asset["browser_download_url"].as_str()?.to_owned(),
+        asset_name: asset["name"].as_str()?.to_owned(),
+        size: asset["size"].as_u64().unwrap_or(0),
+        digest: asset["digest"].as_str().map(str::to_owned),
+    })
+}
+
+/// Whether `candidate` ("1.2.10") is newer than `current` ("1.2.9").
+/// Pre-release suffixes ("-beta.1") are ignored.
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    fn parts(v: &str) -> Vec<u64> {
+        v.split(['-', '+'])
+            .next()
+            .unwrap_or_default()
+            .split('.')
+            .map(|p| p.trim().parse().unwrap_or(0))
+            .collect()
+    }
+    let (a, b) = (parts(candidate), parts(current));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (
+            a.get(i).copied().unwrap_or(0),
+            b.get(i).copied().unwrap_or(0),
+        );
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+/// Download the installer to the temp folder and check it.
+async fn download(
+    http: &reqwest::Client,
+    rel: &Release,
+    ev: &std_mpsc::Sender<Status>,
+) -> Result<PathBuf, String> {
+    // Only ever a plain file name in the temp folder.
+    let name: String = rel
+        .asset_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    let path = std::env::temp_dir().join(if name.is_empty() {
+        "Ardeo-Setup.exe".to_owned()
+    } else {
+        name
+    });
+    let _ = ev.send(Status::Downloading(0, rel.size));
+    let mut resp = http
+        .get(&rel.asset_url)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("download failed ({e})"))?;
+    let total = resp.content_length().unwrap_or(rel.size);
+    let mut data = Vec::with_capacity(total as usize);
+    let mut last = Instant::now();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("download failed ({e})"))?
+    {
+        data.extend_from_slice(&chunk);
+        if last.elapsed() > Duration::from_millis(250) {
+            last = Instant::now();
+            let _ = ev.send(Status::Downloading(data.len() as u64, total));
+        }
+    }
+    if rel.size > 0 && data.len() as u64 != rel.size {
+        return Err("the download was incomplete".into());
+    }
+    if let Some(want) = rel
+        .digest
+        .as_deref()
+        .and_then(|d| d.strip_prefix("sha256:"))
+    {
+        let got = Sha256::digest(&data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        if !got.eq_ignore_ascii_case(want) {
+            return Err("the download didn't match its checksum".into());
+        }
+    }
+    std::fs::write(&path, &data).map_err(|e| format!("saving the installer: {e}"))?;
+    Ok(path)
+}
+
+/// Run the installer silently. It closes Ardeo if needed, upgrades in
+/// place and starts it again (`/RELAUNCH=1`, see installer/ardeo.iss).
+#[cfg(windows)]
+fn launch(path: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let verb = wide("open".as_ref());
+    let file = wide(path.as_os_str());
+    let params =
+        wide("/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1".as_ref());
+    // ShellExecute (not CreateProcess) so Windows can ask for elevation:
+    // the installer writes to Program Files.
+    // SAFETY: all strings are NUL-terminated and live across the call.
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if r as usize > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "couldn't start the installer (error {})",
+            r as usize
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+fn launch(path: &std::path::Path) -> Result<(), String> {
+    Err(format!(
+        "updates install on Windows only; the installer is at {}",
+        path.display()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_compare() {
+        assert!(is_newer("0.2.0", "0.1.0"));
+        assert!(is_newer("0.1.10", "0.1.9"));
+        assert!(is_newer("1.0", "0.9.9"));
+        assert!(!is_newer("0.1.0", "0.1.0"));
+        assert!(!is_newer("0.1.0-beta.1", "0.1.0"));
+        assert!(!is_newer("0.0.9", "0.1.0"));
+    }
+
+    #[test]
+    fn release_needs_an_installer() {
+        let v = serde_json::json!({
+            "tag_name": "v0.2.0",
+            "html_url": "https://github.com/x/y/releases/tag/v0.2.0",
+            "body": "Notes",
+            "assets": [
+                {"name": "ardeo-windows.zip", "browser_download_url": "https://a/zip", "size": 1},
+                {"name": "Ardeo-Setup-0.2.0.exe", "browser_download_url": "https://a/exe", "size": 5, "digest": "sha256:ab"}
+            ]
+        });
+        let r = parse_release(&v).unwrap();
+        assert_eq!(r.version, "0.2.0");
+        assert_eq!(r.asset_url, "https://a/exe");
+        assert_eq!(r.digest.as_deref(), Some("sha256:ab"));
+        let none = serde_json::json!({"tag_name": "v1", "assets": []});
+        assert!(parse_release(&none).is_none());
+    }
+}

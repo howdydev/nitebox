@@ -1,0 +1,57 @@
+// A small card in the bottom-right corner: "Ardeo closed unexpectedly",
+// "Ardeo 0.2.0 is available". It never takes keyboard focus or blocks the
+// page; the same choices are in Settings > About for keyboard and remote.
+
+import { Palette, Type, Space, Radius, Sizes, Elevation } from "../theme/tokens.slint";
+import { Button } from "buttons.slint";
+
+export component Notice inherits Rectangle {
+    in property <string> title;
+    in property <string> body;
+    in property <[string]> buttons;
+    callback pressed(int);
+
+    width: 560px * (Sizes.control / 64px);
+    height: layout.preferred-height;
+    background: Palette.glass-strong;
+    border-radius: Radius.md;
+    border-width: 1px;
+    border-color: Palette.outline-strong;
+    drop-shadow-blur: Elevation.e2-blur;
+    drop-shadow-offset-y: Elevation.e2-y;
+    drop-shadow-color: Elevation.e2-color;
+
+    // Clicks on the card don't fall through to the page below.
+    TouchArea { }
+
+    layout := VerticalLayout {
+        padding: Space.lg;
+        spacing: Space.sm;
+        Text {
+            text: root.title;
+            font-family: Type.family-text;
+            font-size: Type.body;
+            font-weight: Type.semibold;
+            color: Palette.text;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.body;
+            font-family: Type.family-text;
+            font-size: Type.caption;
+            color: Palette.text-dim;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            padding-top: Space.xs;
+            spacing: Space.sm;
+            alignment: end;
+            for label[i] in root.buttons: Button {
+                text: label;
+                kind: i == 0 ? "primary" : "secondary";
+                button-height: Sizes.control-sm;
+                clicked => { root.pressed(i); }
+            }
+        }
+    }
+}

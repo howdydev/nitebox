@@ -3,7 +3,7 @@
 // The home screen is opaque and covers the video; the player screen is
 // transparent apart from its overlay.
 
-import { Theme, Palette } from "theme/tokens.slint";
+import { Theme, Palette, Space } from "theme/tokens.slint";
 import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingSection, SettingsDialog, SettingsBridge } from "theme/types.slint";
 import { SearchScreen } from "screens/search.slint";
 import { DetailScreen } from "screens/detail.slint";
@@ -13,6 +13,7 @@ import { HomeScreen } from "screens/home.slint";
 import { PlayerScreen } from "screens/player.slint";
 import { SettingsScreen } from "screens/settings.slint";
 import { SeekPreview } from "theme/seek-preview.slint";
+import { Notice } from "components/notice.slint";
 
 export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingsDialog, SettingsBridge, Theme, SeekPreview }
 
@@ -73,6 +74,14 @@ export component AppWindow inherits Window {
     // Player.
     in property <bool> player-open;
     in property <PlayerView> player;
+
+    // Corner notice (crash report, update available). Mouse only; the
+    // same choices are in Settings > About.
+    in property <bool> notice-open;
+    in property <string> notice-title;
+    in property <string> notice-body;
+    in property <[string]> notice-buttons;
+    callback notice-button(int);
 
     // Every key press goes to Rust as a NavKey (see src/input.rs).
     callback key(NavKey) -> bool;
@@ -174,6 +183,16 @@ export component AppWindow inherits Window {
             width: root.width;
             height: root.height;
             view: root.menu;
+        }
+
+        if root.notice-open && !root.player-open && !root.settings-open && !root.menu.open: notice := Notice {
+            width: min(560px * Theme.s, root.width - 2 * Space.lg);
+            x: root.width - self.width - Space.lg;
+            y: root.height - self.height - Space.lg;
+            title: root.notice-title;
+            body: root.notice-body;
+            buttons: root.notice-buttons;
+            pressed(i) => { root.notice-button(i); }
         }
     }
 }

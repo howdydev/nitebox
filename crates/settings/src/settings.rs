@@ -65,6 +65,7 @@ pub struct Settings {
     pub subtitles: Subtitles,
     pub languages: Languages,
     pub integrations: Integrations,
+    pub updates: Updates,
 }
 
 impl Default for Settings {
@@ -76,6 +77,7 @@ impl Default for Settings {
             subtitles: Subtitles::default(),
             languages: Languages::default(),
             integrations: Integrations::default(),
+            updates: Updates::default(),
         }
     }
 }
@@ -242,6 +244,23 @@ impl Default for Languages {
 pub struct Integrations {
     /// Show what is playing in Discord (Rich Presence). Off by default.
     pub discord_presence: bool,
+}
+
+/// App updates (GitHub Releases).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Updates {
+    /// Look for a newer release when the app starts. Only asks GitHub
+    /// for the latest release; nothing about the user is sent.
+    pub check_on_start: bool,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            check_on_start: true,
+        }
+    }
 }
 
 impl Settings {
@@ -443,6 +462,7 @@ fn from_value_lenient(doc: Value) -> Settings {
         subtitles: section(&doc, "subtitles"),
         languages: section(&doc, "languages"),
         integrations: section(&doc, "integrations"),
+        updates: section(&doc, "updates"),
     }
 }
 

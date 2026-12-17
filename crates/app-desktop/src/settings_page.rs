@@ -64,6 +64,12 @@ pub enum RowId {
     /// About: the version, and where data is kept.
     Version,
     DataFolder,
+    /// Check for (or install) an update.
+    CheckUpdates,
+    /// Check for updates when the app starts.
+    UpdateOnStart,
+    /// Saved crash reports: report or open the folder.
+    CrashReports,
 }
 
 /// A sidebar entry.
@@ -364,6 +370,13 @@ pub enum DeviceDialog {
     Info,
 }
 
+/// What an About dialog is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AboutDialog {
+    Update,
+    Crash,
+}
+
 /// A sign-in or device dialog.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Dialog {
@@ -372,6 +385,8 @@ pub struct Dialog {
     pub link_entry: bool,
     pub addon: Option<AddonDialog>,
     pub device: Option<DeviceDialog>,
+    /// An update or crash report prompt (About).
+    pub about: Option<AboutDialog>,
     /// Text for a QR code under the code.
     pub qr_text: String,
     /// The entry field shows what is typed (a pairing code, not a key).
@@ -405,7 +420,27 @@ pub enum Action {
     Cloud(CloudAction),
     /// Save (or, when empty, remove) a service key.
     SaveKey(ApiKey, String),
+    Update(UpdateAction),
+    Crash(CrashAction),
     Close,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UpdateAction {
+    Check,
+    /// Download and run the installer of the release on offer.
+    Install,
+    /// Open the release page in the browser.
+    OpenPage,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CrashAction {
+    /// Open a prefilled GitHub issue for the newest report.
+    Report,
+    OpenFolder,
+    /// Don't offer the new reports again.
+    Dismiss,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -445,6 +480,11 @@ pub struct SettingsPage {
     pub discord_available: bool,
     /// Where settings and the library are kept (About).
     pub data_dir: String,
+    /// The update check (About).
+    pub update: crate::update::Status,
+    /// Crash reports kept, and how many are new.
+    pub crash_count: usize,
+    pub crash_new: usize,
 }
 
 impl SettingsPage {
@@ -468,6 +508,9 @@ impl SettingsPage {
             trakt_setup: false,
             discord_available: false,
             data_dir: String::new(),
+            update: Default::default(),
+            crash_count: 0,
+            crash_new: 0,
         }
     }
 
@@ -556,7 +599,13 @@ impl SettingsPage {
                 rows
             }
             Section::Integrations => vec![(RowId::Discord, "")],
-            Section::About => vec![(RowId::Version, ""), (RowId::DataFolder, "")],
+            Section::About => vec![
+                (RowId::Version, ""),
+                (RowId::CheckUpdates, "Updates"),
+                (RowId::UpdateOnStart, ""),
+                (RowId::CrashReports, "Troubleshooting"),
+                (RowId::DataFolder, ""),
+            ],
         }
     }
 
@@ -759,6 +808,59 @@ impl SettingsPage {
                 kind: 3,
                 on: false,
             },
+            RowId::CheckUpdates => {
+                use crate::update::Status as U;
+                let value = match &self.update {
+                    U::Available(_) => "Update now",
+                    U::Checking | U::Downloading(..) | U::Installing => "Please wait",
+                    _ => "Check now",
+                };
+                RowView {
+                    section,
+                    label: "Check for updates".into(),
+                    value: value.into(),
+                    detail: self.update.describe(),
+                    kind: 2,
+                    on: matches!(self.update, U::Available(_)),
+                }
+            }
+            RowId::UpdateOnStart => switch(
+                "Check for updates on start",
+                s.updates.check_on_start,
+                "Only asks GitHub for the latest release; nothing about you is sent",
+            ),
+            RowId::CrashReports => {
+                let (value, detail) = if self.crash_new > 0 {
+                    (
+                        "Report",
+                        format!(
+                            "{} new since last time. Nothing is sent unless you choose to",
+                            self.crash_new
+                        ),
+                    )
+                } else if self.crash_count > 0 {
+                    (
+                        "Open folder",
+                        format!(
+                            "{} kept on this computer, never sent automatically",
+                            self.crash_count
+                        ),
+                    )
+                } else {
+                    (
+                        "Open folder",
+                        "None. Reports stay on this computer unless you send one".into(),
+                    )
+                };
+                RowView {
+                    section,
+                    label: "Crash reports".into(),
+                    value: value.into(),
+                    detail,
+                    kind: 2,
+                    on: self.crash_new > 0,
+                }
+            }
             RowId::DataFolder => RowView {
                 section,
                 label: "Data folder".into(),
@@ -1101,6 +1203,9 @@ impl SettingsPage {
             return Vec::new();
         };
         self.trakt_setup = false;
+        if d.about == Some(AboutDialog::Crash) {
+            return vec![Action::Crash(CrashAction::Dismiss)];
+        }
         if d.device == Some(DeviceDialog::Invite) {
             return vec![Action::Device(crate::devices::Request::CloseInvite)];
         }
@@ -1117,6 +1222,26 @@ impl SettingsPage {
         let Some(d) = self.dialog.as_ref() else {
             return Vec::new();
         };
+        if let Some(about) = d.about {
+            self.dialog = None;
+            return match (about, button) {
+                (AboutDialog::Update, 0) => {
+                    self.update = crate::update::Status::Downloading(0, 0);
+                    vec![Action::Update(UpdateAction::Install)]
+                }
+                (AboutDialog::Update, 1) => vec![Action::Update(UpdateAction::OpenPage)],
+                (AboutDialog::Crash, 0) => vec![
+                    Action::Crash(CrashAction::Report),
+                    Action::Crash(CrashAction::Dismiss),
+                ],
+                (AboutDialog::Crash, 1) => vec![
+                    Action::Crash(CrashAction::OpenFolder),
+                    Action::Crash(CrashAction::Dismiss),
+                ],
+                (AboutDialog::Crash, _) => vec![Action::Crash(CrashAction::Dismiss)],
+                _ => Vec::new(),
+            };
+        }
         if let Some(AddonDialog::Manage(id)) = d.addon.clone() {
             self.dialog = None;
             let enabled = self
@@ -1221,8 +1346,64 @@ impl SettingsPage {
         vec![Action::Account(AccountAction::ApiKey(t, key.to_owned()))]
     }
 
+    /// Offer the update found (Settings > About, or the notice on start).
+    pub fn show_update_dialog(&mut self) {
+        let crate::update::Status::Available(r) = &self.update else {
+            return;
+        };
+        let mut notes: String = r.notes.trim().chars().take(600).collect();
+        if notes.len() < r.notes.trim().len() {
+            notes.push('…');
+        }
+        if notes.is_empty() {
+            notes = "A new version is ready to install.".into();
+        }
+        self.dialog = Some(Dialog {
+            about: Some(AboutDialog::Update),
+            title: format!("Ardeo {} is available", r.version),
+            body: format!(
+                "{notes}\n\nUpdating downloads the installer and runs it. Ardeo closes and opens again; your library, settings and sign-ins are kept."
+            ),
+            buttons: vec!["Update now".into(), "Release notes".into(), "Later".into()],
+            ..Default::default()
+        });
+    }
+
+    /// Offer to report new crash reports.
+    pub fn show_crash_dialog(&mut self) {
+        self.dialog = Some(Dialog {
+            about: Some(AboutDialog::Crash),
+            title: "Ardeo closed unexpectedly".into(),
+            body: "A crash report was saved on this computer. Report on GitHub opens a prefilled issue in your browser that you can read and edit before sending. Nothing is sent otherwise.".into(),
+            buttons: vec!["Report on GitHub".into(), "Open folder".into(), "Dismiss".into()],
+            ..Default::default()
+        });
+    }
+
     fn activate(&mut self) -> Vec<Action> {
         match self.row() {
+            RowId::CheckUpdates => {
+                use crate::update::Status as U;
+                match &self.update {
+                    U::Available(_) => {
+                        self.show_update_dialog();
+                        Vec::new()
+                    }
+                    U::Checking | U::Downloading(..) | U::Installing => Vec::new(),
+                    _ => {
+                        self.update = U::Checking;
+                        vec![Action::Update(UpdateAction::Check)]
+                    }
+                }
+            }
+            RowId::CrashReports => {
+                if self.crash_new > 0 {
+                    self.show_crash_dialog();
+                    Vec::new()
+                } else {
+                    vec![Action::Crash(CrashAction::OpenFolder)]
+                }
+            }
             RowId::Debrid(d) => self.account_action(Target::Debrid(d)),
             RowId::Trakt => {
                 if !self.trakt_available && !self.signed_in.contains_key(&Target::Trakt) {
@@ -1408,7 +1589,9 @@ impl SettingsPage {
             | RowId::CloudStatus
             | RowId::Key(_)
             | RowId::Version
-            | RowId::DataFolder => return Vec::new(),
+            | RowId::DataFolder
+            | RowId::CheckUpdates
+            | RowId::CrashReports => return Vec::new(),
             RowId::Addon(i) => {
                 return match self.addons.get_mut(i) {
                     Some(a) => {
@@ -1455,6 +1638,7 @@ impl SettingsPage {
             }
             RowId::PauseMinimized => s.playback.pause_on_minimize = !s.playback.pause_on_minimize,
             RowId::Discord => s.integrations.discord_presence = !s.integrations.discord_presence,
+            RowId::UpdateOnStart => s.updates.check_on_start = !s.updates.check_on_start,
             RowId::AudioLanguage => {
                 let langs = &mut s.languages.audio;
                 let cur = langs.first().cloned().unwrap_or_else(|| "en".into());
