@@ -141,6 +141,9 @@ pub enum Event {
     },
     /// Every enabled add-on failed (offline, timeouts...).
     LoadFailed(String),
+    /// My List from the library (item ids in the home catalog), sent right
+    /// after `Home`.
+    MyList(Vec<u32>),
     Installed {
         name: String,
     },
@@ -822,6 +825,22 @@ impl Worker {
             .iter()
             .map(ContinueEntry::from_library)
             .collect();
+        // "Next episode" entries: find the real next episode (cached meta);
+        // drop the ones whose series has no next episode yet.
+        let resume: Vec<ContinueEntry> =
+            futures_util::future::join_all(resume.into_iter().map(|mut c| async move {
+                if c.next_after.is_some() {
+                    match self.meta(&c.meta.kind, &c.meta.id).await {
+                        Ok(m) if !c.resolve_next(&m) => return None,
+                        _ => {}
+                    }
+                }
+                Some(c)
+            }))
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
         let catalog = Catalog::from_parts(
             resume,
             pages
@@ -838,12 +857,40 @@ impl Worker {
             return;
         }
 
+        // My List, saved in the library: its titles join the catalog.
+        let mut catalog = catalog;
+        let my_list: Vec<u32> = self
+            .library
+            .as_ref()
+            .and_then(|l| l.library(None, Default::default()).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|it| {
+                let m = it.meta;
+                catalog.intern(mp_core::addons::MetaPreview {
+                    id: m.id,
+                    type_: m.kind,
+                    name: m.name,
+                    poster: m.poster,
+                    poster_shape: None,
+                    description: None,
+                    release_info: m.year,
+                    imdb_rating: None,
+                    genres: Vec::new(),
+                    background: m.background,
+                    logo: None,
+                    runtime: None,
+                })
+            })
+            .collect();
+
         // Poster jobs in row order, so the visible rows fill in first.
         let mut seen = std::collections::HashSet::new();
         let jobs: Vec<(u32, String)> = catalog
             .rows
             .iter()
             .flat_map(|r| r.entries.iter().map(|e| e.item))
+            .chain(my_list.iter().copied())
             .filter(|id| seen.insert(*id))
             .filter_map(|id| {
                 catalog
@@ -875,7 +922,7 @@ impl Worker {
                 )
             })
             .collect();
-        if !send(Event::Home(catalog, sources)) {
+        if !send(Event::Home(catalog, sources)) || !send(Event::MyList(my_list)) {
             return;
         }
         let w = self.clone();

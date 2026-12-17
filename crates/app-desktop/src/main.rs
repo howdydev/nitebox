@@ -145,6 +145,8 @@ struct App {
     /// The source picker's rows (SourceList.rows), and which title,
     /// sources version and row count they hold.
     picker_rows: Rc<VecModel<StreamData>>,
+    /// The pointer is hidden (playing, controls hidden).
+    cursor_hidden: bool,
     picker_key: ((u32, u64), usize),
     /// Full meta for the title selected in Discover (cast, trailer...).
     discover_meta: Option<(u32, Box<mp_core::addons::MetaItem>)>,
@@ -1030,6 +1032,11 @@ impl App {
         }
         self.session = None;
         set_awake(false);
+        if std::mem::take(&mut self.cursor_hidden) {
+            use slint::winit_030::WinitWindowAccessor;
+            ui.window()
+                .with_winit_window(|w| w.set_cursor_visible(true));
+        }
         self.pending_subs.clear();
         if let Err(e) = self.player.stop() {
             tracing::warn!("stop: {e}");
@@ -1256,7 +1263,7 @@ impl App {
                     open_url(&format!("https://www.youtube.com/watch?v={yt}"));
                 }
             }
-            DiscoverAction::ToggleList(id) => self.home.toggle_list(ui, id),
+            DiscoverAction::ToggleList(id) => self.toggle_list(ui, id),
             DiscoverAction::ToggleWatched(id) => self.home.toggle_watched(ui, id),
             DiscoverAction::Select(id) => {
                 self.discover_meta = None;
@@ -1427,7 +1434,7 @@ impl App {
                 }
                 self.play(ui, item, episode, url, episodes, prefer);
             }
-            DetailAction::ToggleList => self.home.toggle_list(ui, item),
+            DetailAction::ToggleList => self.toggle_list(ui, item),
             DetailAction::ToggleWatched => self.home.toggle_watched(ui, item),
             DetailAction::LoadStreams => self.request_streams(),
             DetailAction::PlayTrailer(n) => {
@@ -1641,17 +1648,28 @@ impl App {
         // Picker rows: only when the sources (or how many are shown)
         // changed, and only the new ones when more are shown.
         let key = (d.item, d.streams_version);
-        let shown = d.picker_rows();
+        let shown: Vec<&detail::StreamRow> = d.picker_rows().collect();
         if self.picker_key.0 != key || self.picker_key.1 > shown.len() {
             self.picker_rows
-                .set_vec(shown.iter().map(stream_data).collect::<Vec<_>>());
+                .set_vec(shown.iter().map(|r| stream_data(r)).collect::<Vec<_>>());
         } else {
             for r in &shown[self.picker_key.1..] {
                 self.picker_rows.push(stream_data(r));
             }
         }
         self.picker_key = (key, shown.len());
-        ui.global::<SourceList>().set_total(d.streams.len() as i32);
+        let sl = ui.global::<SourceList>();
+        sl.set_total(d.picker_count() as i32);
+        sl.set_all(d.streams.len() as i32);
+        let chips: Vec<ChipData> = d
+            .chips
+            .iter()
+            .map(|&c| ChipData {
+                label: d.chip_label(c).into(),
+                on: d.chips_on.contains(&c),
+            })
+            .collect();
+        sl.set_chips(ModelRc::new(VecModel::from(chips)));
         let seasons: Vec<SharedString> = d
             .seasons
             .iter()
@@ -2102,7 +2120,7 @@ impl App {
                     MenuAction::Play => self.choose_source(ui, m.item, m.episode),
                     MenuAction::Details => self.open_detail(ui, m.item, m.episode, progress),
                     MenuAction::ToggleList => {
-                        self.home.toggle_list(ui, m.item);
+                        self.toggle_list(ui, m.item);
                         self.sync_top(ui);
                     }
                     MenuAction::ToggleWatched => {
@@ -2114,6 +2132,32 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Add to or remove from My List, saved in the library (and shared
+    /// with paired devices).
+    fn toggle_list(&mut self, ui: &AppWindow, item: u32) {
+        self.home.toggle_list(ui, item);
+        let (Some(lib), Some(it)) = (self.services.library.as_ref(), self.home.item(item)) else {
+            return;
+        };
+        let Some((kind, id)) = it.source.clone() else {
+            return;
+        };
+        let now = mp_core::library::now_ms();
+        let r = if self.home.in_list(item) {
+            let mut meta = mp_core::library::ItemMeta::new(id, kind, it.title.clone());
+            meta.poster = it.poster_url.clone();
+            meta.background = it.backdrop_url.clone();
+            meta.year = (it.year > 0).then(|| it.year.to_string());
+            lib.add_to_library(&meta, now)
+        } else {
+            lib.remove_from_library(&id, now)
+        };
+        if let Err(e) = r {
+            tracing::warn!("my list: {e}");
+        }
+        let _ = self.devices.send(devices::Request::SyncSoon);
     }
 
     /// Remove a title from Continue watching, in the library too so it
@@ -2404,6 +2448,18 @@ impl App {
             s.fullscreen = full;
         }
         self.last_full = Some(full);
+        // Hide the pointer with the controls while playing (Slint's own
+        // cursor only changes on the next move, which shows them again).
+        let hide_cursor = self
+            .session
+            .as_ref()
+            .is_some_and(|s| !s.overlay && !s.paused && s.panel == session::Panel::None);
+        if hide_cursor != self.cursor_hidden {
+            self.cursor_hidden = hide_cursor;
+            use slint::winit_030::WinitWindowAccessor;
+            ui.window()
+                .with_winit_window(|w| w.set_cursor_visible(!hide_cursor));
+        }
         // Keep the screen on while something plays.
         set_awake(
             self.session
@@ -2517,6 +2573,7 @@ impl App {
                 ui.set_install_busy(false);
                 self.home.set_mode(ui, Mode::Empty);
             }
+            Event::MyList(ids) => self.home.set_my_list(ui, ids),
             Event::Home(catalog, sources) => {
                 ui.set_install_busy(false);
                 ui.set_install_message(SharedString::new());
@@ -2900,6 +2957,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         discover: None,
         discover_cards: discover_cards.clone(),
         picker_rows: picker_rows.clone(),
+        cursor_hidden: false,
         picker_key: ((u32::MAX, 0), 0),
         discover_meta: None,
         search: None,

@@ -604,6 +604,15 @@ impl Home {
 
     /// Add to or remove from My List. (Kept in memory until the library
     /// store is wired in.)
+    /// My List as saved in the library.
+    pub fn set_my_list(&mut self, ui: &AppWindow, ids: Vec<u32>) {
+        self.in_list = ids.into_iter().collect();
+        if self.active_tab == TAB_LIBRARY {
+            self.show_tab(ui, TAB_LIBRARY, false);
+        }
+        self.sync_hero(ui);
+    }
+
     pub fn toggle_list(&mut self, ui: &AppWindow, id: u32) {
         if !self.in_list.remove(&id) {
             self.in_list.insert(id);

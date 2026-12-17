@@ -18,7 +18,7 @@ mp-settings.workspace = true
 mp-search.workspace = true
 mp-pairing.workspace = true
 mp-thumbs.workspace = true
-slint = { workspace = true, features = ["raw-window-handle-06"] }
+slint = { workspace = true, features = ["raw-window-handle-06", "unstable-winit-030"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tokio.workspace = true

@@ -288,10 +288,19 @@ export global DiscoverBridge {
 // The source picker's rows, kept apart from DetailView so focus moves on
 // the page don't rebuild them. Only the first rows are filled; `more()`
 // asks for the next batch (scrolled near the end).
+export struct ChipData {
+    label: string,
+    on: bool,
+}
+
 export global SourceList {
     in property <[StreamData]> rows;
-    // All sources found (rows holds the first of them).
+    // Sources that pass the filters (rows holds the first of them).
     in property <int> total;
+    // All sources found, before filtering.
+    in property <int> all;
+    // Filter chips (quality, format, cached, add-on).
+    in property <[ChipData]> chips;
     callback more();
 }
 

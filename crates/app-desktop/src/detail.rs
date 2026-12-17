@@ -33,6 +33,24 @@ pub const LANE_STREAMS: usize = 4;
 /// [`LANE_PICKER_CLOSE`] (the scrim or the close button) closes it.
 pub const LANE_PICKER: usize = 1000;
 pub const LANE_PICKER_CLOSE: usize = 999;
+/// Filter chips above the picker's rows (lane `LANE_CHIPS + i`).
+pub const LANE_CHIPS: usize = 2000;
+
+/// A filter chip in the source picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chip {
+    /// "4K", "1080p", "720p", "SD": one at a time.
+    Quality(&'static str),
+    Hdr,
+    DolbyVision,
+    Hevc,
+    Av1,
+    Cached,
+    /// Sources of one add-on (index into the add-on names).
+    Addon(usize),
+}
+
+const QUALITIES: [&str; 4] = ["4K", "1080p", "720p", "SD"];
 
 /// Columns of the actions lane.
 pub const ACT_PLAY: usize = 0;
@@ -190,6 +208,16 @@ pub struct Detail {
     pub picker_sel: usize,
     /// How many sources the picker shows so far (more load on scroll).
     pub picker_limit: usize,
+    /// Indexes into `streams` that pass the filters, in order.
+    pub visible: Vec<usize>,
+    /// Filter chips offered (only ones that match some source) and which
+    /// are on.
+    pub chips: Vec<Chip>,
+    pub chips_on: Vec<Chip>,
+    /// Add-on names, for `Chip::Addon`.
+    pub chip_addons: Vec<String>,
+    /// Keyboard focus is on chip `i` (instead of a source row).
+    pub picker_chip: Option<usize>,
     /// Bumped whenever `streams` changes, so the UI rebuilds rows only then.
     pub streams_version: u64,
 }
@@ -223,6 +251,11 @@ impl Detail {
             picker_sel: 0,
             picker_limit: PICKER_BATCH,
             streams_version: 0,
+            visible: Vec::new(),
+            chips: Vec::new(),
+            chips_on: Vec::new(),
+            chip_addons: Vec::new(),
+            picker_chip: None,
         }
     }
 
@@ -312,6 +345,113 @@ impl Detail {
                 self.streams_load = Load::Failed(e);
             }
         }
+        self.build_chips();
+        self.apply_filters();
+    }
+
+    fn quality_of(r: &StreamRow) -> &'static str {
+        match r.info.resolution.as_str() {
+            "4K" | "2160p" => "4K",
+            "1080p" => "1080p",
+            "720p" => "720p",
+            _ => "SD",
+        }
+    }
+
+    fn chip_matches(&self, c: Chip, r: &StreamRow) -> bool {
+        let video = |l: &str| r.info.video.iter().any(|v| v.eq_ignore_ascii_case(l));
+        match c {
+            Chip::Quality(q) => Self::quality_of(r) == q,
+            Chip::Hdr => r
+                .info
+                .video
+                .iter()
+                .any(|v| v.starts_with("HDR") || v == "DV"),
+            Chip::DolbyVision => video("DV"),
+            Chip::Hevc => video("HEVC"),
+            Chip::Av1 => video("AV1"),
+            Chip::Cached => r.info.cached,
+            Chip::Addon(i) => self.chip_addons.get(i).is_some_and(|a| *a == r.addon),
+        }
+    }
+
+    /// Chips that match at least one source (and not all of them, except
+    /// qualities, which read as a summary).
+    fn build_chips(&mut self) {
+        let mut addons: Vec<String> = Vec::new();
+        for r in &self.streams {
+            if !addons.contains(&r.addon) {
+                addons.push(r.addon.clone());
+            }
+        }
+        self.chip_addons = addons;
+        let mut all: Vec<Chip> = QUALITIES.iter().map(|q| Chip::Quality(q)).collect();
+        all.extend([
+            Chip::Hdr,
+            Chip::DolbyVision,
+            Chip::Hevc,
+            Chip::Av1,
+            Chip::Cached,
+        ]);
+        if self.chip_addons.len() > 1 {
+            all.extend((0..self.chip_addons.len()).map(Chip::Addon));
+        }
+        let n = self.streams.len();
+        self.chips = all
+            .into_iter()
+            .filter(|&c| {
+                let m = self
+                    .streams
+                    .iter()
+                    .filter(|r| self.chip_matches(c, r))
+                    .count();
+                m > 0 && (m < n || matches!(c, Chip::Quality(_)))
+            })
+            .collect();
+        self.chips_on.retain(|c| self.chips.contains(c));
+        self.picker_chip = None;
+    }
+
+    fn apply_filters(&mut self) {
+        self.visible = (0..self.streams.len())
+            .filter(|&i| {
+                self.chips_on
+                    .iter()
+                    .all(|&c| self.chip_matches(c, &self.streams[i]))
+            })
+            .collect();
+        self.picker_sel = 0;
+        self.picker_limit = PICKER_BATCH;
+        self.streams_version += 1;
+    }
+
+    /// Turn a filter chip on or off (one quality at a time).
+    pub fn toggle_chip(&mut self, i: usize) {
+        let Some(&c) = self.chips.get(i) else {
+            return;
+        };
+        if let Some(pos) = self.chips_on.iter().position(|&x| x == c) {
+            self.chips_on.remove(pos);
+        } else {
+            if matches!(c, Chip::Quality(_)) {
+                self.chips_on.retain(|x| !matches!(x, Chip::Quality(_)));
+            }
+            self.chips_on.push(c);
+        }
+        self.apply_filters();
+    }
+
+    /// A chip's label.
+    pub fn chip_label(&self, c: Chip) -> String {
+        match c {
+            Chip::Quality(q) => q.to_owned(),
+            Chip::Hdr => "HDR".into(),
+            Chip::DolbyVision => "Dolby Vision".into(),
+            Chip::Hevc => "HEVC".into(),
+            Chip::Av1 => "AV1".into(),
+            Chip::Cached => "Cached".into(),
+            Chip::Addon(i) => self.chip_addons.get(i).cloned().unwrap_or_default(),
+        }
     }
 
     /// Load the streams again (after playback: "Last used" moved).
@@ -322,6 +462,9 @@ impl Detail {
     fn clear_streams(&mut self) {
         self.streams.clear();
         self.streams_load = Load::Loading;
+        self.visible.clear();
+        self.chips.clear();
+        self.picker_chip = None;
         self.picker_sel = 0;
         self.picker_limit = PICKER_BATCH;
         self.streams_version += 1;
@@ -329,7 +472,7 @@ impl Detail {
 
     /// Show the next batch of sources (scrolled near the end).
     pub fn picker_more(&mut self) -> bool {
-        if self.picker_limit >= self.streams.len() {
+        if self.picker_limit >= self.visible.len() {
             return false;
         }
         self.picker_limit += PICKER_BATCH;
@@ -337,8 +480,16 @@ impl Detail {
     }
 
     /// The sources the picker shows now.
-    pub fn picker_rows(&self) -> &[StreamRow] {
-        &self.streams[..self.picker_limit.min(self.streams.len())]
+    pub fn picker_rows(&self) -> impl Iterator<Item = &StreamRow> {
+        self.visible
+            .iter()
+            .take(self.picker_limit)
+            .map(|&i| &self.streams[i])
+    }
+
+    /// How many sources pass the filters.
+    pub fn picker_count(&self) -> usize {
+        self.visible.len()
     }
 
     /// First lane after the episodes: the cast row.
@@ -350,6 +501,7 @@ impl Detail {
     fn open_picker(&mut self) {
         self.picker_open = true;
         self.picker_sel = 0;
+        self.picker_chip = None;
     }
 
     pub fn close_picker(&mut self) {
@@ -357,9 +509,25 @@ impl Detail {
     }
 
     fn picker_command(&mut self, cmd: Command) -> DetailAction {
-        let n = self.streams.len();
+        let n = self.visible.len();
+        if let Some(c) = self.picker_chip {
+            match cmd {
+                Command::Left | Command::Prev => self.picker_chip = Some(c.saturating_sub(1)),
+                Command::Right | Command::Next => {
+                    self.picker_chip = Some((c + 1).min(self.chips.len().saturating_sub(1)))
+                }
+                Command::Down if n > 0 => self.picker_chip = None,
+                Command::Activate => self.toggle_chip(c),
+                Command::Back => self.close_picker(),
+                _ => {}
+            }
+            return DetailAction::None;
+        }
         match cmd {
             Command::Up | Command::Prev => {
+                if self.picker_sel == 0 && !self.chips.is_empty() {
+                    self.picker_chip = Some(0);
+                }
                 self.picker_sel = self.picker_sel.saturating_sub(1);
                 DetailAction::None
             }
@@ -379,7 +547,7 @@ impl Detail {
             }
             Command::Activate | Command::PlayPause if self.picker_sel < n => DetailAction::Play {
                 episode: self.play_episode(),
-                stream: Some(self.picker_sel),
+                stream: Some(self.visible[self.picker_sel]),
             },
             _ => DetailAction::None,
         }
@@ -522,10 +690,15 @@ impl Detail {
 
     pub fn hover(&mut self, lane: usize, col: usize) {
         if self.picker_open {
-            if let Some(i) = lane
+            if let Some(i) = lane.checked_sub(LANE_CHIPS) {
+                if i < self.chips.len() {
+                    self.picker_chip = Some(i);
+                }
+            } else if let Some(i) = lane
                 .checked_sub(LANE_PICKER)
-                .filter(|&i| i < self.streams.len())
+                .filter(|&i| i < self.visible.len())
             {
+                self.picker_chip = None;
                 self.picker_sel = i;
             }
             return;
@@ -538,8 +711,13 @@ impl Detail {
 
     pub fn click(&mut self, lane: usize, col: usize) -> DetailAction {
         if self.picker_open {
+            if let Some(i) = lane.checked_sub(LANE_CHIPS) {
+                self.toggle_chip(i);
+                return DetailAction::None;
+            }
             return match lane.checked_sub(LANE_PICKER) {
-                Some(i) if i < self.streams.len() => {
+                Some(i) if i < self.visible.len() => {
+                    self.picker_chip = None;
                     self.picker_sel = i;
                     self.picker_command(Command::Activate)
                 }
@@ -626,6 +804,9 @@ impl Detail {
     /// Focus for rendering: the highlighted source while the picker is open.
     pub fn focused(&self) -> Focus {
         if self.picker_open {
+            if let Some(c) = self.picker_chip {
+                return Focus::new(LANE_CHIPS + c, 0);
+            }
             return Focus::new(LANE_PICKER + self.picker_sel, 0);
         }
         self.focus.focus().unwrap_or_default()
@@ -854,18 +1035,18 @@ mod tests {
             .map(|_| sample_streams(2, None)[0].clone())
             .collect();
         d.set_streams(Ok(many));
-        assert_eq!(d.picker_rows().len(), PICKER_BATCH);
+        assert_eq!(d.picker_rows().count(), PICKER_BATCH);
         d.command(Command::Activate);
         for _ in 0..PICKER_BATCH - 4 {
             d.command(Command::Down);
         }
         assert_eq!(
-            d.picker_rows().len(),
+            d.picker_rows().count(),
             PICKER_BATCH * 2,
             "more load near the end"
         );
         assert!(d.picker_more());
-        assert_eq!(d.picker_rows().len(), 60);
+        assert_eq!(d.picker_rows().count(), 60);
         assert!(!d.picker_more());
     }
 
