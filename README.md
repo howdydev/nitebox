@@ -1,6 +1,6 @@
-# Ardeo
+# Nitebox
 
-Ardeo (Latin for "I glow") is a fast, open-source media center written in
+Nitebox is a fast, open-source media center written in
 Rust, with its own libmpv-based player. Windows first; an Android TV app is planned on the same core.
 
 - Works with **Stremio-compatible add-ons** (the public add-on protocol).
@@ -29,7 +29,7 @@ cargo build --workspace
 cargo test --workspace
 cargo run -p devtool -- manifest <manifest-url>
 cargo run -p devtool -- catalog <manifest-url> <type> <catalog-id>
-cargo run -p app-desktop        # builds target/<profile>/ardeo(.exe)
+cargo run -p app-desktop        # builds target/<profile>/nitebox(.exe)
 ```
 
 The devtool also manages an add-on list (empty until you install something)
@@ -49,9 +49,10 @@ parallel (5 s timeout each), cache responses on disk according to their
 request. `streams` prints streams ranked by debrid-cached, resolution, size
 and codec, with badges.
 
-Settings live in `%APPDATA%\Ardeo` and the library, add-ons and caches in
-`%LOCALAPPDATA%\Ardeo`. On first start Ardeo moves data over from the older
-`MediaPlayer` / `media-player` folders and Credential Manager entries.
+Settings live in `%APPDATA%\Nitebox` and the library, add-ons and caches in
+`%LOCALAPPDATA%\Nitebox`. On first start Nitebox moves data over from the older
+`Ardeo`, `MediaPlayer` and `media-player` folders and Credential Manager
+entries.
 
 Requires Rust (edition 2024), the MSVC build tools, and libmpv: see
 [third_party/README.md](third_party/README.md).
@@ -62,7 +63,7 @@ Requires Rust (edition 2024), the MSVC build tools, and libmpv: see
 powershell -ExecutionPolicy Bypass -File scripts\make-installer.ps1
 ```
 
-builds a release `ardeo.exe` and produces `dist\Ardeo-Setup-<version>.exe`
+builds a release `nitebox.exe` and produces `dist\Nitebox-Setup-<version>.exe`
 (Inno Setup: installs to Program Files with a Start menu entry, optional
 desktop shortcut, uninstaller, libmpv and the VC++ runtime if missing).
 Needs Inno Setup (`winget install JRSoftware.InnoSetup`) and libmpv in
@@ -70,7 +71,7 @@ Needs Inno Setup (`winget install JRSoftware.InnoSetup`) and libmpv in
 so Windows SmartScreen shows "Windows protected your PC": click
 *More info*, then *Run anyway*. Uninstalling keeps your settings and library.
 
-`ardeo [url-or-path]` plays a video with libmpv inside the Slint window
+`nitebox [url-or-path]` plays a video with libmpv inside the Slint window
 (defaults to the Big Buck Bunny trailer, (c) Blender Foundation, CC BY 3.0).
 Space or the on-screen button toggles pause.
 

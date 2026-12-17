@@ -795,7 +795,7 @@ impl App {
         }
         self.render_notice(ui);
         if installing {
-            // The installer replaces the files and starts Ardeo again.
+            // The installer replaces the files and starts Nitebox again.
             tracing::info!("closing for the update");
             let _ = slint::quit_event_loop();
         }
@@ -805,19 +805,19 @@ impl App {
     fn render_notice(&self, ui: &AppWindow) {
         let (title, body, buttons): (String, String, &[&str]) = match self.notice {
             Some(Notice::Crash) => (
-                "Ardeo closed unexpectedly".into(),
+                "Nitebox closed unexpectedly".into(),
                 "A crash report was saved on this computer. Nothing is sent unless you choose to."
                     .into(),
                 &["Report", "Details", "Dismiss"],
             ),
             Some(Notice::Update) => match &self.update_status {
                 update::Status::Available(r) => (
-                    format!("Ardeo {} is available", r.version),
+                    format!("Nitebox {} is available", r.version),
                     "Update now, or later from Settings > About.".into(),
                     &["Update now", "What's new", "Later"],
                 ),
                 s @ (update::Status::Downloading(..) | update::Status::Installing) => {
-                    ("Updating Ardeo".into(), s.describe(), &["Hide"])
+                    ("Updating Nitebox".into(), s.describe(), &["Hide"])
                 }
                 update::Status::Failed(e) => ("Update failed".into(), e.clone(), &["Close"]),
                 _ => (String::new(), String::new(), &[]),
@@ -3306,7 +3306,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
-    // Carry settings, add-ons and library over from the pre-Ardeo folders.
+    // Carry settings, add-ons and library over from the pre-Nitebox folders.
     mp_settings::Paths::migrate_legacy();
     // Panics and native crashes write a report (see crash.rs).
     let crash_dir = crash::dir_in(&mp_settings::Paths::from_env().data_dir);

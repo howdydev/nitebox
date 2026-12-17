@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 
 /// Folder name used under the OS config, data and cache directories.
-pub const APP_DIR: &str = "Ardeo";
+pub const APP_DIR: &str = "Nitebox";
 
-/// Folder names used before the app was named Ardeo: `MediaPlayer` for
-/// settings, library and caches, `media-player` (local data dir) for the
-/// add-on list, thumbnails and response caches.
-pub const LEGACY_APP_DIRS: [&str; 2] = ["MediaPlayer", "media-player"];
+/// Folder names used by earlier builds, newest first: `Ardeo`, then
+/// `MediaPlayer` for settings, library and caches and `media-player` (local
+/// data dir) for the add-on list, thumbnails and response caches.
+pub const LEGACY_APP_DIRS: [&str; 3] = ["Ardeo", "MediaPlayer", "media-player"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -21,8 +21,8 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// The OS defaults, e.g. `%APPDATA%\Ardeo` and
-    /// `%LOCALAPPDATA%\Ardeo` on Windows. `MP_HOME` puts everything
+    /// The OS defaults, e.g. `%APPDATA%\Nitebox` and
+    /// `%LOCALAPPDATA%\Nitebox` on Windows. `MP_HOME` puts everything
     /// under one folder instead (portable installs, tests).
     pub fn from_env() -> Self {
         if let Some(home) = std::env::var_os("MP_HOME") {
@@ -52,7 +52,7 @@ impl Paths {
         }
     }
 
-    /// Move files from the pre-Ardeo folders into the current ones, so
+    /// Move files from the older folders (Ardeo, MediaPlayer) into the current ones, so
     /// settings, add-ons, library and caches survive the rename. Files that
     /// already exist in the new folder win. Does nothing under `MP_HOME`
     /// or `MP_DATA_DIR`. Call once at startup, before anything is opened.
@@ -115,10 +115,10 @@ mod tests {
 
     #[test]
     fn merges_old_folders_without_overwriting() {
-        let root = std::env::temp_dir().join(format!("ardeo-migrate-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("nitebox-migrate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let old = root.join("media-player");
-        let new = root.join("Ardeo");
+        let new = root.join("Nitebox");
         std::fs::create_dir_all(old.join("cache")).unwrap();
         std::fs::create_dir_all(new.join("cache")).unwrap();
         std::fs::write(old.join("addons.json"), "old").unwrap();

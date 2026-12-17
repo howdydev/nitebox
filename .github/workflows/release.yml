@@ -1,10 +1,10 @@
 name: Release build
 
 # Builds the Windows app and uploads a zip and an installer
-# (Ardeo-Setup-<version>.exe) as workflow artifacts.
+# (Nitebox-Setup-<version>.exe) as workflow artifacts.
 # Runs on version tags (v*) and on demand. A tag also publishes a GitHub
 # release with both files: the app's updater looks for the latest release
-# and its Ardeo-Setup-*.exe. The tag must match the workspace version
+# and its Nitebox-Setup-*.exe. The tag must match the workspace version
 # (Cargo.toml), e.g. v0.2.0 for version = "0.2.0".
 on:
   push:
@@ -62,7 +62,7 @@ jobs:
         run: scripts/make-installer.ps1 -MpvDir "$env:MPV_DIR" -SkipBuild -Out dist
       - uses: actions/upload-artifact@v4
         with:
-          name: Ardeo-Setup
+          name: Nitebox-Setup
           path: ${{ steps.setup.outputs.setup }}
           if-no-files-found: error
           compression-level: 0
@@ -74,4 +74,4 @@ jobs:
           TAG: ${{ github.ref_name }}
           SETUP: ${{ steps.setup.outputs.setup }}
           ZIP: dist/${{ steps.pkg.outputs.name }}.zip
-        run: gh release create "$env:TAG" "$env:SETUP" "$env:ZIP" --title "Ardeo $env:TAG" --generate-notes --verify-tag
+        run: gh release create "$env:TAG" "$env:SETUP" "$env:ZIP" --title "Nitebox $env:TAG" --generate-notes --verify-tag

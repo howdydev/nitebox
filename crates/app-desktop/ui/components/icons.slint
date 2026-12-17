@@ -79,16 +79,16 @@ export component Icon {
     }
 }
 
-// The Ardeo mark: lowercase "a" with an amber spark.
+// The Nitebox mark: a glowing outlined box around an N.
 export component BrandMark {
     in property <length> size: 40px;
     width: self.size;
     height: self.size;
-    // The Ardeo app icon (assets/ardeo.svg).
+    // The Nitebox app icon (assets/nitebox.svg).
     Image {
         width: root.size;
         height: root.size;
-        source: @image-url("../../assets/ardeo.svg");
+        source: @image-url("../../assets/nitebox.svg");
         image-rendering: smooth;
     }
 }

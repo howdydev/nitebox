@@ -825,7 +825,7 @@ impl SettingsPage {
             }
             RowId::Version => RowView {
                 section,
-                label: format!("Ardeo {}", env!("CARGO_PKG_VERSION")),
+                label: format!("Nitebox {}", env!("CARGO_PKG_VERSION")),
                 value: String::new(),
                 detail: "Free software under the GPL 3.0 or later".into(),
                 kind: 3,
@@ -1380,9 +1380,9 @@ impl SettingsPage {
         }
         self.dialog = Some(Dialog {
             about: Some(AboutDialog::Update),
-            title: format!("Ardeo {} is available", r.version),
+            title: format!("Nitebox {} is available", r.version),
             body: format!(
-                "{notes}\n\nUpdating downloads the installer and runs it. Ardeo closes and opens again; your library, settings and sign-ins are kept."
+                "{notes}\n\nUpdating downloads the installer and runs it. Nitebox closes and opens again; your library, settings and sign-ins are kept."
             ),
             buttons: vec!["Update now".into(), "Release notes".into(), "Later".into()],
             ..Default::default()
@@ -1393,7 +1393,7 @@ impl SettingsPage {
     pub fn show_crash_dialog(&mut self) {
         self.dialog = Some(Dialog {
             about: Some(AboutDialog::Crash),
-            title: "Ardeo closed unexpectedly".into(),
+            title: "Nitebox closed unexpectedly".into(),
             body: "A crash report was saved on this computer. Report on GitHub opens a prefilled issue in your browser that you can read and edit before sending. Nothing is sent otherwise.".into(),
             buttons: vec!["Report on GitHub".into(), "Open folder".into(), "Dismiss".into()],
             ..Default::default()
@@ -1963,7 +1963,7 @@ impl SettingsPage {
         let (k, body) = if !self.keys_set.contains(&ApiKey::TraktId) {
             (
                 ApiKey::TraktId,
-                "Trakt sign-in needs a Trakt app (free, once). At the address below create an app named Ardeo, with urn:ietf:wg:oauth:2.0:oob as its redirect URI, then paste its Client ID here.",
+                "Trakt sign-in needs a Trakt app (free, once). At the address below create an app named Nitebox, with urn:ietf:wg:oauth:2.0:oob as its redirect URI, then paste its Client ID here.",
             )
         } else {
             (

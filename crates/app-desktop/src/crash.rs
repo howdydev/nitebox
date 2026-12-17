@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Where new issues are filed (Report on GitHub).
-pub const ISSUES_URL: &str = "https://github.com/howdydev/media-player-project/issues/new";
+pub const ISSUES_URL: &str = "https://github.com/howdydev/nitebox/issues/new";
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -63,7 +63,7 @@ pub fn install(dir: PathBuf) {
 /// The first lines of every report.
 fn header(kind: &str) -> String {
     format!(
-        "Ardeo {version} crash report ({kind})\nTime (unix): {time}\nOS: {os} {arch}\n",
+        "Nitebox {version} crash report ({kind})\nTime (unix): {time}\nOS: {os} {arch}\n",
         version = env!("CARGO_PKG_VERSION"),
         time = unix_now(),
         os = std::env::consts::OS,
@@ -141,7 +141,7 @@ pub fn issue_url(report: &Report) -> String {
     const MAX_BODY: usize = 5000;
     let first = report.text.lines().next().unwrap_or("Crash report");
     let mut body = String::from(
-        "**What were you doing when Ardeo closed?**\n\n\n**Crash report** (from the crashes folder):\n\n```\n",
+        "**What were you doing when Nitebox closed?**\n\n\n**Crash report** (from the crashes folder):\n\n```\n",
     );
     let mut text = report.text.as_str();
     if text.len() > MAX_BODY {
@@ -260,17 +260,17 @@ mod tests {
     fn issue_url_is_encoded_and_cut() {
         let r = Report {
             path: PathBuf::from("crash-1-2.txt"),
-            text: format!("Ardeo 0.1.0 crash report (panic)\n{}", "é".repeat(4000)),
+            text: format!("Nitebox 0.1.0 crash report (panic)\n{}", "é".repeat(4000)),
         };
         let url = issue_url(&r);
         assert!(url.starts_with(ISSUES_URL));
         assert!(!url.contains(' '));
-        assert!(url.contains("title=Ardeo%200.1.0"));
+        assert!(url.contains("title=Nitebox%200.1.0"));
     }
 
     #[test]
     fn pending_skips_seen_reports() {
-        let dir = std::env::temp_dir().join(format!("ardeo-crash-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nitebox-crash-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         std::fs::write(dir.join("crash-1-1.txt"), "a").unwrap();
         std::fs::write(dir.join("crash-2-1.seen.txt"), "b").unwrap();

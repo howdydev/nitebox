@@ -1,5 +1,5 @@
-# Builds Ardeo in release mode and wraps it in a Windows installer:
-# dist\Ardeo-Setup-<version>.exe
+# Builds Nitebox in release mode and wraps it in a Windows installer:
+# dist\Nitebox-Setup-<version>.exe
 #
 # Needs: Rust (MSVC toolchain), libmpv in MPV_DIR (see third_party/README.md)
 # and Inno Setup 6 or later:  winget install JRSoftware.InnoSetup
@@ -9,7 +9,7 @@
 # Options:
 #   -MpvDir <folder>   libmpv folder (default: $env:MPV_DIR, else
 #                      ..\media-player-deps\mpv next to the repo)
-#   -SkipBuild         reuse target\release\ardeo.exe as it is
+#   -SkipBuild         reuse target\release\nitebox.exe as it is
 #   -Out <folder>      output folder (default: dist)
 param(
     [string] $MpvDir,
@@ -48,7 +48,7 @@ try {
         cargo build --release -p app-desktop --locked
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
     }
-    if (-not (Test-Path 'target\release\ardeo.exe')) { throw 'target\release\ardeo.exe is missing; run without -SkipBuild' }
+    if (-not (Test-Path 'target\release\nitebox.exe')) { throw 'target\release\nitebox.exe is missing; run without -SkipBuild' }
 
     $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
         Where-Object name -eq 'app-desktop' | Select-Object -ExpandProperty version
@@ -75,10 +75,10 @@ try {
 
     Write-Host "==> Building installer with $iscc" -ForegroundColor Cyan
     $outAbs = (Resolve-Path $Out).Path
-    & $iscc /Q "/DAppVersion=$version" "/DStageDir=$stage" "/DVcRedist=$redist" "/DOutDir=$outAbs" "$repo\installer\ardeo.iss"
+    & $iscc /Q "/DAppVersion=$version" "/DStageDir=$stage" "/DVcRedist=$redist" "/DOutDir=$outAbs" "$repo\installer\nitebox.iss"
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
 
-    $setup = Join-Path $outAbs "Ardeo-Setup-$version.exe"
+    $setup = Join-Path $outAbs "Nitebox-Setup-$version.exe"
     Write-Host "Done: $setup" -ForegroundColor Green
     if ($env:GITHUB_OUTPUT) { "setup=$setup" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT }
 }

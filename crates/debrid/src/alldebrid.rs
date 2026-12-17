@@ -21,7 +21,7 @@ use crate::{
 
 pub const DEFAULT_BASE: &str = "https://api.alldebrid.com";
 /// Sent as `agent`, which AllDebrid asks every client to identify itself with.
-pub const DEFAULT_AGENT: &str = "ardeo";
+pub const DEFAULT_AGENT: &str = "nitebox";
 /// `statusCode` of a magnet that is ready; above it are errors.
 const STATUS_READY: i64 = 4;
 

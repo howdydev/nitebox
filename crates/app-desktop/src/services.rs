@@ -35,7 +35,7 @@ impl Services {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!("settings: {e}; using defaults in a temporary file");
-                SettingsStore::open(std::env::temp_dir().join("ardeo-settings.json"))
+                SettingsStore::open(std::env::temp_dir().join("nitebox-settings.json"))
                     .expect("temporary settings file")
             }
         };
@@ -150,11 +150,11 @@ impl Services {
         };
         builtin(
             &mut config.trakt.client_id,
-            option_env!("ARDEO_TRAKT_CLIENT_ID"),
+            option_env!("NITEBOX_TRAKT_CLIENT_ID").or(option_env!("ARDEO_TRAKT_CLIENT_ID")),
         );
         builtin(
             &mut config.trakt.client_secret,
-            option_env!("ARDEO_TRAKT_CLIENT_SECRET"),
+            option_env!("NITEBOX_TRAKT_CLIENT_SECRET").or(option_env!("ARDEO_TRAKT_CLIENT_SECRET")),
         );
         config
     }
@@ -168,7 +168,11 @@ impl Services {
             .ok()
             .flatten()
             .or_else(|| std::env::var("MP_DISCORD_CLIENT_ID").ok())
-            .or_else(|| option_env!("ARDEO_DISCORD_CLIENT_ID").map(str::to_owned))
+            .or_else(|| {
+                option_env!("NITEBOX_DISCORD_CLIENT_ID")
+                    .or(option_env!("ARDEO_DISCORD_CLIENT_ID"))
+                    .map(str::to_owned)
+            })
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
     }

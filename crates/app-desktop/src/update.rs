@@ -2,9 +2,9 @@
 //!
 //! A check asks GitHub for the latest release of the repository and
 //! compares its tag (`v0.2.0`) with this build. Installing downloads the
-//! release's `Ardeo-Setup-*.exe`, checks its size and SHA-256 (GitHub lists
+//! release's `Nitebox-Setup-*.exe`, checks its size and SHA-256 (GitHub lists
 //! one for each asset), and runs it silently; the installer upgrades in
-//! place, keeps user data and starts Ardeo again. Nothing about the user is
+//! place, keeps user data and starts Nitebox again. Nothing about the user is
 //! sent: only the request for the latest release.
 //!
 //! The repository must be public (or the release assets otherwise
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// point elsewhere with `ARDEO_UPDATE_REPO`.
 pub const REPO: &str = match option_env!("ARDEO_UPDATE_REPO") {
     Some(r) => r,
-    None => "howdydev/media-player-project",
+    None => "howdydev/nitebox",
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,7 +58,7 @@ impl Status {
             Status::Idle => "Updates come from the project's GitHub releases".into(),
             Status::Checking => "Checking for updates…".into(),
             Status::UpToDate => "You have the latest version".into(),
-            Status::Available(r) => format!("Ardeo {} is available", r.version),
+            Status::Available(r) => format!("Nitebox {} is available", r.version),
             Status::Downloading(done, total) if *total > 0 => {
                 format!("Downloading the update… {}%", done * 100 / total)
             }
@@ -95,7 +95,7 @@ pub fn spawn() -> (std_mpsc::Sender<Request>, std_mpsc::Receiver<Status>) {
                 }
             };
             let http = match reqwest::Client::builder()
-                .user_agent(concat!("Ardeo/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("Nitebox/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(10))
                 .build()
             {
@@ -182,7 +182,7 @@ fn parse_release(v: &serde_json::Value) -> Option<Release> {
     let asset = v["assets"].as_array()?.iter().find(|a| {
         a["name"].as_str().is_some_and(|n| {
             let n = n.to_ascii_lowercase();
-            n.starts_with("ardeo-setup") && n.ends_with(".exe")
+            n.starts_with("nitebox-setup") && n.ends_with(".exe")
         })
     })?;
     Some(Release {
@@ -233,7 +233,7 @@ async fn download(
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         .collect();
     let path = std::env::temp_dir().join(if name.is_empty() {
-        "Ardeo-Setup.exe".to_owned()
+        "Nitebox-Setup.exe".to_owned()
     } else {
         name
     });
@@ -278,8 +278,8 @@ async fn download(
     Ok(path)
 }
 
-/// Run the installer silently. It closes Ardeo if needed, upgrades in
-/// place and starts it again (`/RELAUNCH=1`, see installer/ardeo.iss).
+/// Run the installer silently. It closes Nitebox if needed, upgrades in
+/// place and starts it again (`/RELAUNCH=1`, see installer/nitebox.iss).
 #[cfg(windows)]
 fn launch(path: &std::path::Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
@@ -342,8 +342,8 @@ mod tests {
             "html_url": "https://github.com/x/y/releases/tag/v0.2.0",
             "body": "Notes",
             "assets": [
-                {"name": "ardeo-windows.zip", "browser_download_url": "https://a/zip", "size": 1},
-                {"name": "Ardeo-Setup-0.2.0.exe", "browser_download_url": "https://a/exe", "size": 5, "digest": "sha256:ab"}
+                {"name": "nitebox-windows.zip", "browser_download_url": "https://a/zip", "size": 1},
+                {"name": "Nitebox-Setup-0.2.0.exe", "browser_download_url": "https://a/exe", "size": 5, "digest": "sha256:ab"}
             ]
         });
         let r = parse_release(&v).unwrap();

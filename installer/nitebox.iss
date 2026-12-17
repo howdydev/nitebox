@@ -1,14 +1,15 @@
-; Inno Setup script for the Ardeo Windows installer.
+; Inno Setup script for the Nitebox Windows installer.
 ;
 ; Don't run this by hand: scripts/make-installer.ps1 builds the app, stages
 ; the files and calls ISCC with the defines below.
 ;
 ;   AppVersion  e.g. 0.1.0
-;   StageDir    folder holding ardeo.exe, libmpv-2.dll and the notices
+;   StageDir    folder holding nitebox.exe, libmpv-2.dll and the notices
 ;   VcRedist    path to vc_redist.x64.exe
-;   OutDir      where Ardeo-Setup-<version>.exe goes
+;   OutDir      where Nitebox-Setup-<version>.exe goes
 ;
-; User data lives in %APPDATA%\Ardeo and %LOCALAPPDATA%\Ardeo. The installer
+; User data lives in %APPDATA%\Nitebox and %LOCALAPPDATA%\Nitebox (the app moves
+; it there from older Ardeo / MediaPlayer folders). The installer
 ; and uninstaller never touch those folders, so settings, library, add-ons
 ; and watch progress survive uninstall and reinstall.
 
@@ -25,9 +26,9 @@
   #define OutDir "..\dist"
 #endif
 
-#define AppName "Ardeo"
-#define AppExe "ardeo.exe"
-#define RepoUrl "https://github.com/howdydev/media-player-project"
+#define AppName "Nitebox"
+#define AppExe "nitebox.exe"
+#define RepoUrl "https://github.com/howdydev/nitebox"
 
 [Setup]
 ; Never change AppId: upgrades and the uninstaller find the install by it.
@@ -35,7 +36,7 @@ AppId={{514ED108-835E-4810-8E3B-5EC8FEE81037}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
-AppPublisher=Ardeo contributors
+AppPublisher=Nitebox contributors
 AppPublisherURL={#RepoUrl}
 AppSupportURL={#RepoUrl}/issues
 VersionInfoVersion={#AppVersion}
@@ -50,15 +51,15 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-SetupIconFile=..\crates\app-desktop\assets\ardeo.ico
+SetupIconFile=..\crates\app-desktop\assets\nitebox.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 WizardStyle=modern
 OutputDir={#OutDir}
-OutputBaseFilename=Ardeo-Setup-{#AppVersion}
+OutputBaseFilename=Nitebox-Setup-{#AppVersion}
 Compression=lzma2/ultra64
 SolidCompression=yes
-; Close a running Ardeo before replacing its files.
+; Close a running Nitebox before replacing its files.
 CloseApplications=yes
 RestartApplications=no
 
@@ -72,6 +73,12 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#VcRedist}"; DestDir: "{tmp}"; DestName: "vc_redist.x64.exe"; Flags: deleteafterinstall; Check: VCRedistNeeded
 
+[InstallDelete]
+; Leftovers from builds named Ardeo (same AppId, so they upgrade in place).
+Type: files; Name: "{app}\ardeo.exe"
+Type: files; Name: "{autoprograms}\Ardeo.lnk"
+Type: files; Name: "{autodesktop}\Ardeo.lnk"
+
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
@@ -84,13 +91,13 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 Filename: "{app}\{#AppExe}"; Flags: nowait runasoriginaluser; Check: RelaunchRequested
 
 [Code]
-// Set by Ardeo's in-app updater (/RELAUNCH=1).
+// Set by Nitebox's in-app updater (/RELAUNCH=1).
 function RelaunchRequested: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
 end;
 
-// The VC++ 2015-2022 x64 runtime (vcruntime140.dll) that ardeo.exe links
+// The VC++ 2015-2022 x64 runtime (vcruntime140.dll) that nitebox.exe links
 // against. Installed when this key is missing or not marked installed.
 function VCRedistNeeded: Boolean;
 var
