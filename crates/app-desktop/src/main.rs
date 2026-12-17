@@ -1327,6 +1327,9 @@ impl App {
                 let episodes = (!d.episodes.is_empty())
                     .then(|| d.episodes.iter().map(|e| e.as_episode()).collect());
                 let prefer = stream.and_then(|i| d.streams.get(i)).cloned();
+                if let Some(d) = self.detail.as_mut() {
+                    d.close_picker();
+                }
                 self.play(ui, item, episode, url, episodes, prefer);
             }
             DetailAction::ToggleList => self.home.toggle_list(ui, item),
@@ -1543,13 +1546,34 @@ impl App {
         let streams: Vec<StreamData> = d
             .streams
             .iter()
-            .map(|s| StreamData {
-                addon: s.addon.as_str().into(),
-                name: s.name.as_str().into(),
-                detail: s.detail.as_str().into(),
-                badges: ModelRc::new(VecModel::from(
-                    s.badges.iter().map(SharedString::from).collect::<Vec<_>>(),
-                )),
+            .map(|s| {
+                let list = |v: &[String]| {
+                    ModelRc::new(VecModel::from(
+                        v.iter().map(SharedString::from).collect::<Vec<_>>(),
+                    ))
+                };
+                let i = &s.info;
+                StreamData {
+                    addon: s.addon.as_str().into(),
+                    name: s.name.as_str().into(),
+                    detail: s.detail.as_str().into(),
+                    badges: list(&s.badges),
+                    resolution: i.resolution.as_str().into(),
+                    release: if i.release.is_empty() {
+                        s.detail.as_str()
+                    } else {
+                        i.release.as_str()
+                    }
+                    .into(),
+                    video: list(&i.video),
+                    audio: list(&i.audio),
+                    size: i.size.as_str().into(),
+                    seeders: i.seeders.map(|n| n.to_string()).unwrap_or_default().into(),
+                    origin: i.origin.as_str().into(),
+                    route: i.route.as_str().into(),
+                    cached: i.cached,
+                    last_used: i.last_used,
+                }
             })
             .collect();
         let seasons: Vec<SharedString> = d
@@ -1586,6 +1610,16 @@ impl App {
             streams: ModelRc::new(VecModel::from(streams)),
             streams_state,
             streams_message: streams_message.into(),
+            picker_open: d.picker_open,
+            picker_title: "Choose a source".into(),
+            picker_subtitle: match d.selected_episode() {
+                Some(e) => format!(
+                    "{}  ·  S{} E{}  ·  {}",
+                    it.title, e.season, e.number, e.title
+                ),
+                None => it.title.clone(),
+            }
+            .into(),
             ..Default::default()
         };
         extras::apply(&mut view, d, &self.extras_art, it);

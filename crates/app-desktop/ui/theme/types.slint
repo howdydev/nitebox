@@ -113,6 +113,17 @@ export struct StreamData {
     name: string,
     detail: string,
     badges: [string],
+    // Source picker details (empty when unknown).
+    resolution: string,
+    release: string,
+    video: [string],
+    audio: [string],
+    size: string,
+    seeders: string,
+    origin: string,
+    route: string,
+    cached: bool,
+    last-used: bool,
 }
 
 // A rating badge: brand-coloured label, then the score.
@@ -168,8 +179,12 @@ export struct DetailView {
     cast: [PersonData],
     trailers: [CardData],
     similar: [CardData],
-    // First lane after the streams: cast, then trailers, then similar.
+    // First lane after the episodes: cast, then trailers, then similar.
     extras-lane: int,
+    // Source picker modal (Play, or picking an episode).
+    picker-open: bool,
+    picker-title: string,      // "Choose a source"
+    picker-subtitle: string,   // "S1 E3 · Pilot" or the film's title
 }
 
 // Focus scopes: one shared focus model, three scopes.

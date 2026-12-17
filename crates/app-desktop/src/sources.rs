@@ -705,12 +705,14 @@ impl Worker {
                     StreamSource::Url { url } => Some(url.clone()),
                     _ => None,
                 };
+                let info = stream_info(&c, provider, Some(i) == last_i);
                 StreamRow {
                     addon: c.addon_name,
                     name,
                     detail,
                     badges,
                     url,
+                    info,
                 }
             })
             .collect();
@@ -937,6 +939,73 @@ async fn fetch_image_as(
 }
 
 /// A stream's short name and one-line detail, as the detail page shows them.
+/// The source picker's split-up details for one ranked stream.
+fn stream_info(
+    c: &mp_core::streams::Candidate,
+    provider: Option<&str>,
+    last_used: bool,
+) -> crate::detail::StreamInfo {
+    let a = &c.attrs;
+    let st = &c.stream;
+    let mut info = crate::detail::StreamInfo {
+        resolution: a
+            .resolution
+            .map(|r| r.label().to_owned())
+            .unwrap_or_default(),
+        video: a
+            .hdr
+            .iter()
+            .map(|h| h.label().to_owned())
+            .chain(a.codec.map(|c| c.label().to_owned()))
+            .collect(),
+        audio: a
+            .audio
+            .iter()
+            .map(|x| x.label().to_owned())
+            .chain(a.channels.clone())
+            .collect(),
+        size: a
+            .size_bytes
+            .map(mp_core::addons::ranking::format_size)
+            .unwrap_or_default(),
+        route: match &c.route {
+            mp_core::streams::Route::Direct { .. } => "Direct".into(),
+            mp_core::streams::Route::Debrid(_) => provider.unwrap_or("Debrid").to_owned(),
+            mp_core::streams::Route::Torrent(_) => "P2P".into(),
+        },
+        cached: a.cached,
+        last_used,
+        ..Default::default()
+    };
+    let text = st
+        .title
+        .as_deref()
+        .or(st.description.as_deref())
+        .unwrap_or("");
+    info.parse_text(text);
+    info.release = st
+        .behavior_hints
+        .filename
+        .clone()
+        .or_else(|| {
+            text.lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.contains('👤') && !l.contains('💾'))
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    // Without a resolution, the add-on's own short name says what it is.
+    if info.resolution.is_empty()
+        && let Some(n) = st
+            .name
+            .as_deref()
+            .and_then(|n| n.lines().map(str::trim).find(|l| !l.is_empty()))
+    {
+        info.resolution = n.chars().take(12).collect();
+    }
+    info
+}
+
 pub fn stream_labels(stream: &mp_core::addons::Stream, addon_name: &str) -> (String, String) {
     let one_line = |t: &str| {
         t.lines()

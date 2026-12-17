@@ -20,15 +20,19 @@ pub fn install(ui: &slint::Weak<AppWindow>) {
     let ui = ui.clone();
     let timer = std::rc::Rc::new(slint::Timer::default());
     let t = timer.clone();
-    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(50), move || {
-        let Some(app) = ui.upgrade() else {
-            t.stop();
-            return;
-        };
-        if win::attach(&app) {
-            t.stop();
-        }
-    });
+    timer.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_millis(50),
+        move || {
+            let Some(app) = ui.upgrade() else {
+                t.stop();
+                return;
+            };
+            if win::attach(&app) {
+                t.stop();
+            }
+        },
+    );
     // The timer must outlive this call; it stops itself once attached.
     std::mem::forget(timer);
 }

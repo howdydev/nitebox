@@ -63,29 +63,31 @@ component SeasonChip {
     }
 }
 
-// Small quality / format chip on a stream row.
-component Badge inherits Rectangle {
-    in property <string> text;
-    in property <bool> strong;
-    width: t.preferred-width + Space.sm * 2;
-    height: t.preferred-height + Space.xxs * 2;
-    border-radius: Radius.xs;
-    background: root.strong ? Palette.accent-soft : #ffffff14;
-    t := Text {
-        text: root.text;
-        font-size: Type.micro;
-        font-weight: Type.bold;
-        color: root.strong ? Palette.accent : Palette.text-dim;
-    }
-}
-
 export global StreamMetrics {
-    out property <length> row-h: max(58px, 100px * Theme.s);
+    out property <length> row-h: max(84px, 132px * Theme.s);
     out property <length> gap: Space.sm;
 }
 
-// One stream: add-on and short name, description, badges.
-component StreamRow {
+// Small pill used on source rows.
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <color> fg: Palette.text-dim;
+    in property <color> bg: #ffffff14;
+    width: t.preferred-width + Space.sm * 2;
+    height: t.preferred-height + Space.xxs * 2;
+    border-radius: Radius.xs;
+    background: root.bg;
+    t := Text {
+        text: root.text;
+        font-size: Type.caption;
+        font-weight: Type.semibold;
+        color: root.fg;
+    }
+}
+
+// One source in the picker: resolution tile, release name with video /
+// audio / size / seeders, how it plays (TorBox cached, P2P, Direct), play.
+component SourceRow {
     in property <StreamData> data;
     in property <bool> focused;
     callback clicked();
@@ -96,57 +98,96 @@ component StreamRow {
         border-radius: Radius.md;
         background: root.focused ? Palette.surface-hi : (touch.has-hover ? #ffffff17 : #ffffff0b);
         border-width: 1px;
-        border-color: root.focused ? #ffffff33 : Palette.outline;
-        transform-scale: root.focused ? 1.012 : 1.0;
-        drop-shadow-blur: root.focused ? Elevation.e2-blur : 0;
-        drop-shadow-offset-y: root.focused ? Elevation.e2-y : 0;
-        drop-shadow-color: Elevation.e2-color;
+        border-color: root.focused ? #ffffff40 : Palette.outline;
         animate background, border-color { duration: Motion.fast; }
-        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
 
         HorizontalLayout {
-            padding-left: Space.lg;
+            padding-left: Space.md;
             padding-right: Space.lg;
+            padding-top: Space.sm;
+            padding-bottom: Space.sm;
             spacing: Space.lg;
 
-            VerticalLayout {
-                alignment: center;
-                spacing: Space.xxs;
-                width: max(150px, 300px * Theme.s);
+            // Resolution tile.
+            Rectangle {
+                width: max(64px, 112px * Theme.s);
+                border-radius: Radius.sm;
+                background: root.data.resolution == "4K" ? Palette.accent-soft : #ffffff12;
                 Text {
-                    text: root.data.name;
+                    width: parent.width - Space.xs * 2;
+                    text: root.data.resolution == "" ? "?" : root.data.resolution;
                     font-family: Type.family-display;
+                    font-size: root.data.resolution.character-count > 5 ? Type.caption : Type.body;
+                    font-weight: Type.heavy;
+                    color: root.data.resolution == "4K" ? Palette.accent : Palette.text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: Space.xs;
+                Text {
+                    text: root.data.release;
                     font-size: Type.label;
-                    font-weight: Type.bold;
+                    font-weight: Type.semibold;
                     color: Palette.text;
                     overflow: elide;
                 }
+                HorizontalLayout {
+                    spacing: Space.xs;
+                    alignment: start;
+                    for v in root.data.video: Pill { text: v; fg: Palette.cool; bg: #8fd3e81f; }
+                    for a in root.data.audio: Pill { text: a; }
+                    if root.data.size != "": Pill { text: root.data.size; fg: Palette.text; }
+                    if root.data.seeders != "": Pill {
+                        text: root.data.seeders + " seeders";
+                        fg: root.data.seeders.to-float() >= 20 ? Palette.text : Palette.text-mute;
+                    }
+                }
                 Text {
-                    text: root.data.addon;
+                    text: root.data.origin == "" ? root.data.addon : root.data.addon + "  ·  " + root.data.origin;
                     font-size: Type.caption;
-                    font-weight: Type.medium;
-                    color: root.focused ? Palette.accent : Palette.text-mute;
+                    color: Palette.text-mute;
                     overflow: elide;
                 }
             }
-            Text {
-                horizontal-stretch: 1;
-                text: root.data.detail;
-                font-size: Type.caption;
-                color: Palette.text-dim;
-                wrap: word-wrap;
-                max-lines: 2;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            HorizontalLayout {
-                spacing: Space.xs;
-                alignment: end;
-                for b[i] in root.data.badges: VerticalLayout {
-                    alignment: center;
-                    Badge { text: b; strong: b == "Cached" || b == "4K"; }
+
+            // How it plays.
+            VerticalLayout {
+                alignment: center;
+                spacing: Space.xxs;
+                width: max(96px, 170px * Theme.s);
+                if root.data.last-used: Text {
+                    text: "LAST USED";
+                    font-size: Type.micro;
+                    font-weight: Type.bold;
+                    letter-spacing: 1px;
+                    color: Palette.accent;
+                    horizontal-alignment: right;
+                }
+                Text {
+                    text: root.data.route;
+                    font-size: Type.label;
+                    font-weight: Type.bold;
+                    color: Palette.text;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.data.route == "P2P" ? "Torrent, built-in"
+                        : root.data.route == "Direct" ? "Direct link"
+                        : root.data.cached ? "Cached, instant" : "Not cached";
+                    font-size: Type.caption;
+                    font-weight: Type.medium;
+                    color: root.data.cached && root.data.route != "P2P" && root.data.route != "Direct" ? Palette.accent : Palette.text-mute;
+                    horizontal-alignment: right;
                 }
             }
+
             VerticalLayout {
                 alignment: center;
                 Rectangle {
@@ -214,12 +255,12 @@ export component DetailScreen inherits Rectangle {
             : root.lane == root.cast-lane && root.view.cast.length > 0 ? min(root.max-scroll, extras.y + cast-row.y - root.extras-top)
             : root.lane == root.trailers-lane && root.view.trailers.length > 0 ? min(root.max-scroll, extras.y + trailers-row.y - root.extras-top)
             : root.lane == root.similar-lane && root.view.similar.length > 0 ? min(root.max-scroll, extras.y + similar-row.y - root.extras-top)
-            : min(root.max-scroll, max(streams.y - Sizes.nav-height - Space.md,
-                streams.y + list.y + (root.lane - root.streams-lane) * root.stream-stride - root.height * 0.5));
+            : root.scroll;
     }
     property <int> seq: FocusState.key-seq;
     changed seq => {
-        if (FocusState.base-scope == FocusScopeId.detail) { root.scroll = root.lane-target(); }
+        if (FocusState.base-scope == FocusScopeId.detail && !root.view.picker-open) { root.scroll = root.lane-target(); }
+        if (root.view.picker-open) { picker.reveal(); }
     }
     property <bool> is-open: root.view.open;
     changed is-open => { root.scroll = 0; }
@@ -449,68 +490,10 @@ export component DetailScreen inherits Rectangle {
             }
         }
 
-        streams := VerticalLayout {
-            x: Space.page;
-            y: episodes.y + episodes.height + (root.view.is-series ? Space.lg : 0);
-            width: min(root.width - Space.page * 2, 1500px * Theme.s);
-            height: self.preferred-height;
-            spacing: Space.md;
-            alignment: start;
-
-            VerticalLayout {
-                spacing: Space.xxs;
-                Text {
-                    text: root.view.streams-heading;
-                    font-family: Type.family-display;
-                    font-size: Type.row-title;
-                    font-weight: Type.semibold;
-                    color: root.lane >= root.streams-lane ? Palette.text : Palette.text-dim;
-                    overflow: elide;
-                }
-                if root.view.episode-overview != "": Text {
-                    text: root.view.episode-overview;
-                    font-size: Type.caption;
-                    color: Palette.text-mute;
-                    wrap: word-wrap;
-                    max-lines: 2;
-                    overflow: elide;
-                }
-            }
-            if root.view.streams-state == 1: HorizontalLayout {
-                spacing: Space.md;
-                alignment: start;
-                padding-top: Space.sm;
-                VerticalLayout { alignment: center; LoadingDots { } }
-                Text {
-                    text: "Finding streams…";
-                    font-size: Type.label;
-                    color: Palette.text-dim;
-                }
-            }
-            if root.view.streams-state == 2: Rectangle {
-                height: msg.preferred-height + Space.lg * 2;
-                border-radius: Radius.md;
-                background: #ffffff0b;
-                border-width: 1px;
-                border-color: Palette.outline;
-                msg := Text {
-                    x: Space.lg;
-                    width: parent.width - Space.lg * 2;
-                    text: root.view.streams-message;
-                    font-size: Type.label;
-                    color: Palette.text-dim;
-                    wrap: word-wrap;
-                }
-            }
-            list := VerticalLayout {
-                spacing: StreamMetrics.gap;
-                for s[i] in root.view.streams: StreamRow {
-                    data: s;
-                    focused: FocusState.is(FocusScopeId.detail, root.streams-lane + i, 0);
-                    hovered => { FocusState.hover(FocusScopeId.detail, root.streams-lane + i, 0); }
-                    clicked => { FocusState.activate(FocusScopeId.detail, root.streams-lane + i, 0); }
-                }
-            }
+        // Sources open in the picker below (a modal), not on the page.
+        streams := Rectangle {
+            y: episodes.y + episodes.height;
+            height: 0;
         }
 
         // Cast, trailers and similar titles (metadata providers).
@@ -603,6 +586,141 @@ export component DetailScreen inherits Rectangle {
             vertical-alignment: center;
             opacity: root.scroll > 0 ? 1 : 0;
             animate opacity { duration: Motion.base; }
+        }
+    }
+
+    // Source picker: a modal over the page. Keyboard / remote: Up / Down,
+    // Enter plays, Back closes. Mouse: click a source, click outside or the
+    // close button to close, wheel scrolls the list. Hover never scrolls.
+    picker := Rectangle {
+        property <length> head-h: max(56px, 96px * Theme.s);
+        property <length> pad: Space.lg;
+        property <length> ring: max(6px, 10px * Theme.s);
+        property <length> body-h: root.view.streams-state == 0 && root.view.streams.length > 0
+            ? root.view.streams.length * root.stream-stride - StreamMetrics.gap + picker.ring * 2
+            : max(80px, 140px * Theme.s);
+        property <int> sel: FocusState.base-lane - 1000;
+        function reveal() {
+            if (self.sel < 0) { return; }
+            let top = self.sel * root.stream-stride + self.ring;
+            let view-h = flick.height;
+            if (top - self.ring + flick.content-y < 0) {
+                flick.content-y = -(top - self.ring);
+            } else if (top + StreamMetrics.row-h + self.ring + flick.content-y > view-h) {
+                flick.content-y = -(top + StreamMetrics.row-h + self.ring - view-h);
+            }
+        }
+        property <bool> open: root.view.picker-open;
+        changed open => { flick.content-y = 0; }
+        property <int> count: root.view.streams.length;
+        changed count => { flick.content-y = 0; }
+
+        opacity: root.view.picker-open ? 1 : 0;
+        visible: self.opacity > 0.001;
+        animate opacity { duration: Motion.fast; easing: Motion.standard; }
+
+        // Scrim: a click closes; the wheel never reaches the page.
+        Rectangle { background: #000000b8; }
+        TouchArea {
+            clicked => { FocusState.activate(FocusScopeId.detail, 999, 0); }
+            scroll-event(e) => { accept }
+        }
+
+        panel := Rectangle {
+            width: min(parent.width - Space.xl * 2, 1320px * Theme.s);
+            height: min(parent.height - Space.xl * 2, picker.head-h + picker.body-h + picker.pad * 3 - picker.ring * 2);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 + (root.view.picker-open ? 0 : 24px * Theme.s);
+            animate y { duration: Motion.base; easing: Motion.emphasized; }
+            border-radius: Radius.lg;
+            background: Palette.raised;
+            border-width: 1px;
+            border-color: Palette.outline-strong;
+            drop-shadow-blur: Elevation.e3-blur;
+            drop-shadow-offset-y: Elevation.e3-y;
+            drop-shadow-color: Elevation.e3-color;
+            clip: true;
+
+            // Clicks on the panel itself do not close it.
+            TouchArea { scroll-event(e) => { accept } }
+
+            HorizontalLayout {
+                x: picker.pad;
+                y: picker.pad;
+                width: parent.width - picker.pad * 2;
+                height: picker.head-h;
+                spacing: Space.md;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: Space.xxs;
+                    Text {
+                        text: root.view.picker-title;
+                        font-family: Type.family-display;
+                        font-size: Type.row-title;
+                        font-weight: Type.bold;
+                        color: Palette.text;
+                    }
+                    Text {
+                        text: root.view.picker-subtitle;
+                        font-size: Type.caption;
+                        color: Palette.text-dim;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: "close";
+                        diameter: Sizes.control-sm;
+                        icon-size: Sizes.icon-sm;
+                        clicked => { FocusState.activate(FocusScopeId.detail, 999, 0); }
+                    }
+                }
+            }
+
+            Rectangle {
+                x: picker.pad - picker.ring;
+                y: picker.pad * 2 + picker.head-h - picker.ring;
+                width: parent.width - (picker.pad - picker.ring) * 2;
+                height: parent.height - self.y - (picker.pad - picker.ring);
+
+                if root.view.streams-state == 1: HorizontalLayout {
+                    spacing: Space.md;
+                    alignment: center;
+                    VerticalLayout { alignment: center; LoadingDots { } }
+                    Text {
+                        text: "Finding sources…";
+                        font-size: Type.label;
+                        color: Palette.text-dim;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.view.streams-state == 2: Text {
+                    text: root.view.streams-message;
+                    font-size: Type.label;
+                    color: Palette.text-dim;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                flick := Flickable {
+                    visible: root.view.streams-state == 0;
+                    content-height: list.preferred-height;
+                    list := VerticalLayout {
+                        width: flick.width;
+                        // Room for the focus ring, which draws outside a row.
+                        padding: picker.ring;
+                        spacing: StreamMetrics.gap;
+                        for s[i] in root.view.streams: SourceRow {
+                            data: s;
+                            focused: FocusState.is(FocusScopeId.detail, 1000 + i, 0);
+                            hovered => { FocusState.hover(FocusScopeId.detail, 1000 + i, 0); }
+                            clicked => { FocusState.activate(FocusScopeId.detail, 1000 + i, 0); }
+                        }
+                    }
+                }
+            }
         }
     }
 }

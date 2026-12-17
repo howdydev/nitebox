@@ -12,10 +12,13 @@
 //!   that season's episodes.
 //! * [`LANE_EPISODES`]: episode cards (series only). Activating one selects
 //!   it and loads its streams.
-//! * [`LANE_STREAMS`] and below: one lane per stream. Activating plays it.
-//! * After the streams ([`Detail::extras_base`]): cast, trailers and "More
-//!   like this", from the optional metadata providers (mp-meta). Their lane
-//!   numbers move with the stream count.
+//! * After the episodes ([`Detail::extras_base`]): cast, trailers and "More
+//!   like this", from the optional metadata providers (mp-meta).
+//!
+//! Sources are not on the page: Play (or picking an episode) opens the
+//! source picker, a modal over the page. While it is open, Up / Down move
+//! through the sources, Activate plays one and Back closes it. Its rows use
+//! lanes [`LANE_PICKER`]` + i` in the detail focus scope (for the pointer).
 
 use crate::catalog::{Episode, Item, Kind};
 use crate::focus::{Focus, FocusModel, Move};
@@ -26,6 +29,10 @@ pub const LANE_ACTIONS: usize = 1;
 pub const LANE_SEASONS: usize = 2;
 pub const LANE_EPISODES: usize = 3;
 pub const LANE_STREAMS: usize = 4;
+/// Source picker rows (lane `LANE_PICKER + i`); clicking
+/// [`LANE_PICKER_CLOSE`] (the scrim or the close button) closes it.
+pub const LANE_PICKER: usize = 1000;
+pub const LANE_PICKER_CLOSE: usize = 999;
 
 /// Columns of the actions lane.
 pub const ACT_PLAY: usize = 0;
@@ -65,7 +72,7 @@ impl DetailEpisode {
 }
 
 /// One playable stream, already ranked.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct StreamRow {
     /// The add-on that returned it.
     pub addon: String,
@@ -76,6 +83,54 @@ pub struct StreamRow {
     pub badges: Vec<String>,
     /// Direct URL, when the stream is a plain link.
     pub url: Option<String>,
+    /// Structured details for the source picker.
+    pub info: StreamInfo,
+}
+
+/// What the source picker shows for one stream, already split up.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StreamInfo {
+    /// "4K", "1080p"... empty when unknown.
+    pub resolution: String,
+    /// Release or file name (first line of the add-on's text).
+    pub release: String,
+    /// Video format: HDR flavours, then the codec.
+    pub video: Vec<String>,
+    /// Audio format and channels.
+    pub audio: Vec<String>,
+    /// "12.3 GB", empty when unknown.
+    pub size: String,
+    pub seeders: Option<u32>,
+    /// Where the add-on found it (e.g. a tracker name), when it says.
+    pub origin: String,
+    /// How it plays: the debrid service name, "P2P" or "Direct".
+    pub route: String,
+    pub cached: bool,
+    pub last_used: bool,
+}
+
+impl StreamInfo {
+    /// Seeders and origin from add-on text like
+    /// "Name.mkv\n👤 45 💾 2.1 GB ⚙️ ThePirateBay".
+    pub fn parse_text(&mut self, text: &str) {
+        if let Some(rest) = text.split('👤').nth(1) {
+            let digits: String = rest
+                .trim_start()
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            self.seeders = digits.parse().ok();
+        }
+        if let Some(rest) = text.split('⚙').nth(1) {
+            let origin = rest
+                .trim_start_matches(['\u{fe0f}', ' ', ':'])
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim();
+            self.origin = origin.to_owned();
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -130,6 +185,9 @@ pub struct Detail {
     /// Ratings, cast, trailers... from the metadata providers the user
     /// enabled. `None` until they answer (or with none enabled).
     pub extras: Option<Box<mp_meta::Enrichment>>,
+    /// Source picker: open, and the highlighted source.
+    pub picker_open: bool,
+    pub picker_sel: usize,
 }
 
 impl Detail {
@@ -154,6 +212,8 @@ impl Detail {
             description: item.description.clone(),
             source: item.source.clone(),
             extras: None,
+            picker_open: false,
+            picker_sel: 0,
         }
     }
 
@@ -230,7 +290,7 @@ impl Detail {
 
     /// Streams arrived for the current selection.
     pub fn set_streams(&mut self, result: Result<Vec<StreamRow>, String>) {
-        let old = self.streams.len();
+        self.picker_sel = 0;
         match result {
             Ok(rows) => {
                 self.streams = rows;
@@ -241,11 +301,6 @@ impl Detail {
                 self.streams_load = Load::Failed(e);
             }
         }
-        for i in 0..old.max(self.streams.len()) {
-            self.focus
-                .set_len(LANE_STREAMS + i, usize::from(i < self.streams.len()));
-        }
-        self.move_extra_lanes(LANE_STREAMS + old);
     }
 
     /// Load the streams again (after playback: "Last used" moved).
@@ -254,18 +309,49 @@ impl Detail {
     }
 
     fn clear_streams(&mut self) {
-        let old = self.streams.len();
         self.streams.clear();
         self.streams_load = Load::Loading;
-        for i in 0..old {
-            self.focus.set_len(LANE_STREAMS + i, 0);
-        }
-        self.move_extra_lanes(LANE_STREAMS + old);
+        self.picker_sel = 0;
     }
 
-    /// First lane after the streams: the cast row.
+    /// First lane after the episodes: the cast row.
     pub fn extras_base(&self) -> usize {
-        LANE_STREAMS + self.streams.len()
+        LANE_STREAMS
+    }
+
+    /// Open the source picker for the selected episode (or the movie).
+    fn open_picker(&mut self) {
+        self.picker_open = true;
+        self.picker_sel = 0;
+    }
+
+    pub fn close_picker(&mut self) {
+        self.picker_open = false;
+    }
+
+    fn picker_command(&mut self, cmd: Command) -> DetailAction {
+        let n = self.streams.len();
+        match cmd {
+            Command::Up | Command::Prev => {
+                self.picker_sel = self.picker_sel.saturating_sub(1);
+                DetailAction::None
+            }
+            Command::Down | Command::Next => {
+                if self.picker_sel + 1 < n {
+                    self.picker_sel += 1;
+                }
+                DetailAction::None
+            }
+            Command::Back => {
+                self.close_picker();
+                DetailAction::None
+            }
+            Command::Activate | Command::PlayPause if self.picker_sel < n => DetailAction::Play {
+                episode: self.play_episode(),
+                stream: Some(self.picker_sel),
+            },
+            _ => DetailAction::None,
+        }
     }
 
     fn extra_len(&self, row: usize) -> usize {
@@ -350,6 +436,20 @@ impl Detail {
     }
 
     pub fn command(&mut self, cmd: Command) -> (bool, DetailAction) {
+        if self.picker_open {
+            return match cmd {
+                Command::Up
+                | Command::Down
+                | Command::Left
+                | Command::Right
+                | Command::Next
+                | Command::Prev
+                | Command::Back
+                | Command::Activate
+                | Command::PlayPause => (true, self.picker_command(cmd)),
+                _ => (false, DetailAction::None),
+            };
+        }
         let action = match cmd {
             Command::Up => self.go(Move::Up),
             Command::Down => self.go(Move::Down),
@@ -368,10 +468,7 @@ impl Detail {
                 }
             }
             Command::Activate => self.activate(),
-            Command::PlayPause => DetailAction::Play {
-                episode: self.play_episode(),
-                stream: None,
-            },
+            Command::PlayPause => self.play_pressed(),
             _ => return (false, DetailAction::None),
         };
         (true, action)
@@ -397,14 +494,56 @@ impl Detail {
     }
 
     pub fn hover(&mut self, lane: usize, col: usize) {
+        if self.picker_open {
+            if let Some(i) = lane
+                .checked_sub(LANE_PICKER)
+                .filter(|&i| i < self.streams.len())
+            {
+                self.picker_sel = i;
+            }
+            return;
+        }
+        if lane >= LANE_PICKER_CLOSE {
+            return;
+        }
         if self.focus.focus_at(lane, col) {
             self.on_focus_moved();
         }
     }
 
     pub fn click(&mut self, lane: usize, col: usize) -> DetailAction {
+        if self.picker_open {
+            return match lane.checked_sub(LANE_PICKER) {
+                Some(i) if i < self.streams.len() => {
+                    self.picker_sel = i;
+                    self.picker_command(Command::Activate)
+                }
+                Some(_) => DetailAction::None,
+                // The scrim, the close button or the page: close.
+                None => {
+                    self.close_picker();
+                    DetailAction::None
+                }
+            };
+        }
+        if lane >= LANE_PICKER_CLOSE {
+            return DetailAction::None;
+        }
         self.hover(lane, col);
         self.activate()
+    }
+
+    /// Play / Resume: a series without an episode yet goes to the episodes;
+    /// otherwise the source picker opens (sources are never auto-picked).
+    fn play_pressed(&mut self) -> DetailAction {
+        if self.kind_series && self.selected.is_none() {
+            if self.focus.len(LANE_EPISODES) > 0 {
+                self.focus.focus_at(LANE_EPISODES, 0);
+            }
+            return DetailAction::None;
+        }
+        self.open_picker();
+        DetailAction::None
     }
 
     fn play_episode(&self) -> Option<(u32, u32)> {
@@ -418,10 +557,7 @@ impl Detail {
         match f.lane {
             LANE_TOP => DetailAction::Close,
             LANE_ACTIONS => match f.col {
-                ACT_PLAY => DetailAction::Play {
-                    episode: self.play_episode(),
-                    stream: (!self.streams.is_empty()).then_some(0),
-                },
+                ACT_PLAY => self.play_pressed(),
                 ACT_LIST => DetailAction::ToggleList,
                 ACT_WATCHED => DetailAction::ToggleWatched,
                 ACT_TRAILER => DetailAction::PlayTrailer(0),
@@ -436,12 +572,11 @@ impl Detail {
                 let Some(&i) = self.season_episodes().get(f.col) else {
                     return DetailAction::None;
                 };
-                if self.select(i) {
+                // Picking an episode opens its sources right away.
+                let load = self.select(i);
+                self.open_picker();
+                if load {
                     DetailAction::LoadStreams
-                } else if !self.streams.is_empty() {
-                    // Selected again with streams shown: go to them.
-                    self.focus.focus_at(LANE_STREAMS, 0);
-                    DetailAction::None
                 } else {
                     DetailAction::None
                 }
@@ -449,11 +584,7 @@ impl Detail {
             lane => match self.extra_row(lane) {
                 Some(EXTRA_TRAILERS) => DetailAction::PlayTrailer(f.col),
                 Some(EXTRA_SIMILAR) => DetailAction::OpenSimilar(f.col),
-                Some(_) => DetailAction::None,
-                None => DetailAction::Play {
-                    episode: self.play_episode(),
-                    stream: Some(lane - LANE_STREAMS),
-                },
+                _ => DetailAction::None,
             },
         }
     }
@@ -468,8 +599,11 @@ impl Detail {
         }
     }
 
-    /// Focus for rendering.
+    /// Focus for rendering: the highlighted source while the picker is open.
     pub fn focused(&self) -> Focus {
+        if self.picker_open {
+            return Focus::new(LANE_PICKER + self.picker_sel, 0);
+        }
         self.focus.focus().unwrap_or_default()
     }
 }
@@ -493,12 +627,41 @@ pub fn sample_streams(item: u32, episode: Option<(u32, u32)>) -> Vec<StreamRow> 
             let size = gb * (0.85 + ((seed + i * 13) % 30) as f32 / 100.0);
             let mut badges: Vec<String> = badges.iter().map(|b| (*b).to_owned()).collect();
             badges.insert(badges.len().min(3), format!("{size:.1} GB"));
+            let info = StreamInfo {
+                resolution: badges[0].clone(),
+                release: format!("Sample stream {} · for layout only", i + 1),
+                video: badges[1..]
+                    .iter()
+                    .filter(|b| {
+                        !b.ends_with("GB")
+                            && !matches!(
+                                b.as_str(),
+                                "Atmos" | "DD+" | "AAC" | "7.1" | "5.1" | "2.0"
+                            )
+                    })
+                    .cloned()
+                    .collect(),
+                audio: badges
+                    .iter()
+                    .filter(|b| {
+                        matches!(b.as_str(), "Atmos" | "DD+" | "AAC" | "7.1" | "5.1" | "2.0")
+                    })
+                    .cloned()
+                    .collect(),
+                size: format!("{size:.1} GB"),
+                seeders: Some(((seed + i * 37) % 400) as u32),
+                origin: String::new(),
+                route: "Sample".into(),
+                cached: i % 2 == 0,
+                last_used: false,
+            };
             StreamRow {
                 addon: addons[(seed + i) % 2].to_owned(),
                 name: name.to_owned(),
                 detail: format!("Sample stream {} · for layout only", i + 1),
                 badges,
                 url: None,
+                info,
             }
         })
         .collect()
@@ -598,27 +761,61 @@ mod tests {
     }
 
     #[test]
-    fn activating_an_episode_loads_streams_then_reaches_them() {
+    fn activating_an_episode_opens_its_sources() {
         let mut d = series();
         d.set_streams(Ok(sample_streams(4, Some((2, 5)))));
         d.focus.focus_at(LANE_EPISODES, 2);
         assert_eq!(d.command(Command::Activate).1, DetailAction::LoadStreams);
+        assert!(d.picker_open, "picker opens while loading");
         assert_eq!(d.streams_load, Load::Loading);
-        assert!(d.streams.is_empty());
-        assert_eq!(d.focus.len(LANE_STREAMS), 0, "stream lanes are emptied");
-        let n = sample_streams(4, Some((2, 3))).len();
         d.set_streams(Ok(sample_streams(4, Some((2, 3)))));
-        assert_eq!(d.focus.len(LANE_STREAMS + n - 1), 1);
-        // Activating the same episode again jumps to its streams.
-        assert_eq!(d.command(Command::Activate).1, DetailAction::None);
-        assert_eq!(d.focused(), Focus::new(LANE_STREAMS, 0));
+        assert_eq!(d.focused(), Focus::new(LANE_PICKER, 0));
+        d.command(Command::Down);
+        d.command(Command::Down);
+        assert_eq!(d.picker_sel, 2);
         assert_eq!(
             d.command(Command::Activate).1,
             DetailAction::Play {
                 episode: Some((2, 3)),
-                stream: Some(0)
+                stream: Some(2)
             }
         );
+        // Back closes the picker, focus is back on the episode.
+        d.command(Command::Back);
+        assert!(!d.picker_open);
+        assert_eq!(d.focused(), Focus::new(LANE_EPISODES, 2));
+    }
+
+    #[test]
+    fn play_opens_the_picker_and_pointer_works_in_it() {
+        let c = catalog::mock();
+        let mut d = Detail::new(c.item(2).unwrap(), None, None);
+        d.set_episodes(Vec::new());
+        d.set_streams(Ok(sample_streams(2, None)));
+        assert_eq!(d.command(Command::Activate).1, DetailAction::None);
+        assert!(d.picker_open);
+        d.hover(LANE_PICKER + 1, 0);
+        assert_eq!(d.picker_sel, 1);
+        // Hovering the page under the modal does nothing.
+        d.hover(LANE_ACTIONS, ACT_LIST);
+        assert_eq!(d.focused(), Focus::new(LANE_PICKER + 1, 0));
+        assert_eq!(
+            d.click(LANE_PICKER + 3, 0),
+            DetailAction::Play {
+                episode: None,
+                stream: Some(3)
+            }
+        );
+        assert_eq!(d.click(LANE_PICKER_CLOSE, 0), DetailAction::None);
+        assert!(!d.picker_open);
+    }
+
+    #[test]
+    fn parses_seeders_and_origin() {
+        let mut i = StreamInfo::default();
+        i.parse_text("Show.S01E01.1080p.mkv\n👤 45 💾 2.1 GB ⚙️ ThePirateBay");
+        assert_eq!(i.seeders, Some(45));
+        assert_eq!(i.origin, "ThePirateBay");
     }
 
     #[test]
@@ -674,19 +871,11 @@ mod tests {
         assert_eq!(d.extras_base(), LANE_STREAMS);
         assert_eq!(d.focus.len(LANE_STREAMS + EXTRA_CAST), 3);
 
-        // Focus the trailers row, then streams arrive: it moves down.
+        // Streams arriving do not move the extras.
         d.focus.focus_at(LANE_STREAMS + EXTRA_TRAILERS, 0);
-        let n = sample_streams(2, None).len();
         d.set_streams(Ok(sample_streams(2, None)));
-        assert_eq!(d.extras_base(), LANE_STREAMS + n);
-        assert_eq!(d.focus.len(LANE_STREAMS), 1, "stream lane");
-        assert_eq!(d.focus.len(d.extras_base() + EXTRA_CAST), 3);
+        assert_eq!(d.extras_base(), LANE_STREAMS);
         assert_eq!(d.focus.len(d.extras_base() + EXTRA_SIMILAR), 1);
-        assert_eq!(
-            d.focused(),
-            Focus::new(d.extras_base() + EXTRA_TRAILERS, 0),
-            "focus stays on the trailers row"
-        );
         assert_eq!(d.command(Command::Activate).1, DetailAction::PlayTrailer(0));
         d.command(Command::Down);
         assert_eq!(d.command(Command::Activate).1, DetailAction::OpenSimilar(0));
@@ -694,8 +883,8 @@ mod tests {
         // Trailer button.
         d.focus.focus_at(LANE_ACTIONS, ACT_TRAILER);
         assert_eq!(d.command(Command::Activate).1, DetailAction::PlayTrailer(0));
-        // Last stream: Down reaches the cast.
-        d.focus.focus_at(LANE_STREAMS + n - 1, 0);
+        // Down from the actions reaches the cast.
+        d.focus.focus_at(LANE_ACTIONS, ACT_PLAY);
         d.command(Command::Down);
         assert_eq!(d.focused(), Focus::new(d.extras_base() + EXTRA_CAST, 0));
     }
@@ -708,12 +897,6 @@ mod tests {
         d.set_streams(Ok(sample_streams(2, None)));
         assert_eq!(d.focus.len(LANE_SEASONS), 0);
         assert_eq!(d.focus.len(LANE_EPISODES), 0);
-        d.command(Command::Down);
-        assert_eq!(
-            d.focused(),
-            Focus::new(LANE_STREAMS, 0),
-            "Down from the actions reaches the streams"
-        );
         assert_eq!(d.play_label(), "Play");
     }
 }
