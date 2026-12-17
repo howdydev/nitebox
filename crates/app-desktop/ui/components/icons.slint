@@ -69,30 +69,16 @@ export component Icon {
     }
 }
 
-// The app mark: an original geometric glyph (an aperture of two offset discs
-// with a play notch). Not derived from any product logo.
+// The Ardeo mark: lowercase "a" with an amber spark.
 export component BrandMark {
     in property <length> size: 40px;
     width: self.size;
     height: self.size;
-    Rectangle {
-        border-radius: root.size * 0.3;
-        background: @linear-gradient(135deg, #e3fb72 0%, #a9d63a 100%);
-    }
-    Path {
+    // The Ardeo app icon (assets/ardeo.svg).
+    Image {
         width: root.size;
         height: root.size;
-        viewbox-width: 40;
-        viewbox-height: 40;
-        fill: #12160a;
-        commands: "M 15 12.5 C 15 11.4 16.2 10.7 17.2 11.3 L 28.2 18.3 C 29.1 18.9 29.1 20.1 28.2 20.7 L 17.2 27.7 C 16.2 28.3 15 27.6 15 26.5 Z";
-    }
-    Rectangle {
-        x: root.size * 0.16;
-        y: root.size * 0.16;
-        width: root.size * 0.14;
-        height: self.width;
-        border-radius: self.width / 2;
-        background: #12160a;
+        source: @image-url("../../assets/ardeo.svg");
+        image-rendering: smooth;
     }
 }
