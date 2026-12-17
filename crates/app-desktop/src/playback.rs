@@ -697,7 +697,8 @@ impl Worker {
         let services = &self.ctx.services;
         let token: Option<TraktToken> = services.accounts.get_json(Account::Trakt).ok().flatten();
         let had_trakt = self.trakt.is_some();
-        self.trakt = match (services.config.trakt(), token) {
+        let config = services.app_config();
+        self.trakt = match (config.trakt(), token) {
             (Some((id, secret)), Some(token)) => Some(Arc::new(TraktClient::new(
                 TraktConfig::new(id, secret),
                 token,
@@ -1058,14 +1059,15 @@ impl Worker {
         let Some(cur) = self.current.as_ref() else {
             return;
         };
-        let Some(key) = self.ctx.services.config.opensubtitles_api_key() else {
+        let config = self.ctx.services.app_config();
+        let Some(key) = config.opensubtitles_api_key() else {
             tracing::debug!("no OpenSubtitles key: online subtitle search is off");
             return;
         };
         if cur.subtitles.iter().any(|s| s.lang == lang) {
             return;
         }
-        let client = OpenSubtitles::new(key, self.ctx.services.config.opensubtitles_user_agent());
+        let client = OpenSubtitles::new(key, config.opensubtitles_user_agent());
         let wanted = Language::parse(&lang);
         let query = Query {
             imdb_id: cur.meta.id.starts_with("tt").then(|| cur.meta.id.clone()),

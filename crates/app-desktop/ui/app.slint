@@ -4,7 +4,7 @@
 // transparent apart from its overlay.
 
 import { Theme, Palette } from "theme/tokens.slint";
-import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingsDialog, SettingsBridge } from "theme/types.slint";
+import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingSection, SettingsDialog, SettingsBridge } from "theme/types.slint";
 import { SearchScreen } from "screens/search.slint";
 import { DetailScreen } from "screens/detail.slint";
 import { DiscoverScreen } from "screens/discover.slint";
@@ -44,6 +44,9 @@ export component AppWindow inherits Window {
     in property <bool> settings-open;
     in property <[SettingRow]> setting-rows;
     in property <int> settings-focus;
+    in property <[SettingSection]> settings-sections;
+    in property <int> settings-section;
+    in property <string> settings-heading;
     in property <SettingsDialog> settings-dialog;
     in property <bool> settings-persistent: true;
     in property <string> settings-title: "Settings";
@@ -157,6 +160,9 @@ export component AppWindow inherits Window {
         if root.settings-open && !root.player-open: SettingsScreen {
             rows: root.setting-rows;
             focus-row: root.settings-focus;
+            sections: root.settings-sections;
+            section: root.settings-section;
+            heading: root.settings-heading;
             dialog: root.settings-dialog;
             persistent: root.settings-persistent;
             title: root.settings-title;

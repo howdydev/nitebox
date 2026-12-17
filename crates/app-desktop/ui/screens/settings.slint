@@ -1,5 +1,5 @@
 import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing } from "../theme/tokens.slint";
-import { SettingRow, SettingsDialog, FocusState, FocusScopeId, SettingsBridge, HomeBridge } from "../theme/types.slint";
+import { SettingRow, SettingSection, SettingsDialog, FocusState, FocusScopeId, SettingsBridge, HomeBridge } from "../theme/types.slint";
 import { Button, IconButton } from "../components/buttons.slint";
 import { Icon } from "../components/icons.slint";
 
@@ -99,7 +99,68 @@ component Row inherits Rectangle {
     }
 }
 
+// One sidebar entry. Hovering only highlights it; a click (or Up / Down
+// with the keyboard) shows its section.
+component SideItem inherits Rectangle {
+    in property <SettingSection> data;
+    in property <int> index;
+    in property <bool> selected;
+    property <bool> focused: FocusState.is(FocusScopeId.settings, root.index, 1);
+
+    height: 60px * Theme.s;
+    border-radius: Radius.md;
+    background: root.focused ? Palette.surface-hi : (root.selected ? Palette.surface : (touch.has-hover ? #ffffff0d : transparent));
+    border-width: root.focused ? FocusRing.width : 0;
+    border-color: FocusRing.color;
+    animate background { duration: Motion.fast; }
+
+    Rectangle {
+        x: 0;
+        y: parent.height * 0.25;
+        width: 4px * Theme.s;
+        height: parent.height * 0.5;
+        border-radius: self.width / 2;
+        background: root.selected ? Palette.accent : transparent;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) {
+                FocusState.hover(FocusScopeId.settings, root.index, 1);
+            }
+        }
+        clicked => { FocusState.activate(FocusScopeId.settings, root.index, 1); }
+    }
+
+    HorizontalLayout {
+        padding-left: Space.lg;
+        padding-right: Space.md;
+        spacing: Space.md;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Icon {
+                name: root.data.icon;
+                size: Sizes.icon-sm;
+                color: root.selected || root.focused ? Palette.text : Palette.text-dim;
+            }
+        }
+        Text {
+            text: root.data.label;
+            vertical-alignment: center;
+            overflow: elide;
+            font-size: Type.body;
+            font-weight: root.selected ? Type.bold : Type.semibold;
+            color: root.selected || root.focused ? Palette.text : Palette.text-dim;
+        }
+    }
+}
+
 export component SettingsScreen inherits Rectangle {
+    in property <[SettingSection]> sections;
+    in property <int> section;
+    in property <string> heading;
     in property <[SettingRow]> rows;
     in property <int> focus-row;
     in property <SettingsDialog> dialog;
@@ -140,7 +201,7 @@ export component SettingsScreen inherits Rectangle {
             clicked => { SettingsBridge.close-screen(); }
         }
         Text {
-            text: root.title;
+            text: "Settings";
             overflow: elide;
             font-family: Type.family-display;
             font-size: Type.headline;
@@ -151,7 +212,11 @@ export component SettingsScreen inherits Rectangle {
         }
     }
 
-    property <length> list-top: Space.xl + Sizes.control + Space.lg;
+    property <length> top-y: Space.xl + Sizes.control + Space.lg;
+    property <length> side-w: 300px * Theme.s;
+    property <length> content-x: Space.page + root.side-w + Space.xl;
+    property <length> heading-h: Type.headline * 1.6;
+    property <length> list-top: root.top-y + root.heading-h;
     property <length> list-h: root.height - root.list-top;
     property <length> content-h: root.row-top(root.rows.length) + Space.xxl;
     // Scrolled by the wheel, and by key / gamepad moves to keep the focused
@@ -171,13 +236,51 @@ export component SettingsScreen inherits Rectangle {
     }
     property <int> seq: FocusState.key-seq;
     changed seq => { root.keep-focus-visible(); }
-    // A new list (the file browser opening a folder) starts at the top.
+    // A new list (another section, the file browser opening a folder)
+    // starts at the top.
     changed title => { root.scroll = 0px; root.keep-focus-visible(); }
+    changed section => { root.scroll = 0px; }
+
+    // Sidebar.
+    VerticalLayout {
+        x: Space.page;
+        y: root.top-y;
+        width: root.side-w;
+        height: root.height - root.top-y - Space.xl;
+        alignment: start;
+        spacing: Space.xxs;
+        for s[i] in root.sections: SideItem {
+            data: s;
+            index: i;
+            selected: i == root.section;
+        }
+    }
+    Rectangle {
+        x: root.content-x - Space.lg;
+        y: root.top-y;
+        width: 1px;
+        height: root.height - root.top-y - Space.xl;
+        background: Palette.outline;
+    }
+
+    Text {
+        x: root.content-x + Space.lg;
+        y: root.top-y;
+        height: root.heading-h;
+        width: root.width - self.x - Space.page;
+        text: root.heading;
+        overflow: elide;
+        vertical-alignment: top;
+        font-family: Type.family-display;
+        font-size: Type.headline * 0.8;
+        font-weight: Type.heavy;
+        color: Palette.text;
+    }
 
     Rectangle {
-        x: Space.page;
+        x: root.content-x;
         y: root.list-top;
-        width: min(root.width - Space.page * 2, 1100px * Theme.s);
+        width: min(root.width - root.content-x - Space.page, 1100px * Theme.s);
         height: root.list-h;
         clip: true;
 
@@ -205,7 +308,7 @@ export component SettingsScreen inherits Rectangle {
                 }
             }
 
-            if !root.persistent && root.title == "Settings": Text {
+            if !root.persistent && root.title == "Settings" && root.section == 0: Text {
                 x: Space.lg;
                 y: root.row-top(root.rows.length);
                 text: "No system credential store was found: sign-ins last until the app closes.";

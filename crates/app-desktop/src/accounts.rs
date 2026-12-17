@@ -186,11 +186,12 @@ async fn start(services: Services, ev: std_mpsc::Sender<Event>, target: Target) 
             });
         }
         Target::Trakt => {
-            let Some((id, secret)) = services.config.trakt() else {
+            let config = services.app_config();
+            let Some((id, secret)) = config.trakt() else {
                 return fail(
                     &ev,
                     target,
-                    "Trakt needs an app key: set MP_TRAKT_CLIENT_ID and MP_TRAKT_CLIENT_SECRET, or add them to app-config.toml.",
+                    "Trakt needs an app key: add the Trakt client ID and secret in Settings > API keys.",
                 );
             };
             let auth = TraktAuth::new(TraktConfig::new(id, secret));

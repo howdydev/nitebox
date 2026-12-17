@@ -308,6 +308,12 @@ export struct SettingRow {
     sections: int,          // section headers at or above this row
 }
 
+// One entry of the settings sidebar.
+export struct SettingSection {
+    label: string,
+    icon: string,
+}
+
 // The sign-in dialog of the settings screen.
 export struct SettingsDialog {
     open: bool,

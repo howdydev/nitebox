@@ -64,6 +64,7 @@ pub struct Settings {
     pub torrent: Torrent,
     pub subtitles: Subtitles,
     pub languages: Languages,
+    pub integrations: Integrations,
 }
 
 impl Default for Settings {
@@ -74,6 +75,7 @@ impl Default for Settings {
             torrent: Torrent::default(),
             subtitles: Subtitles::default(),
             languages: Languages::default(),
+            integrations: Integrations::default(),
         }
     }
 }
@@ -108,6 +110,8 @@ pub struct Playback {
     pub detect_intros_locally: bool,
     /// Seek step for the left/right keys, seconds.
     pub seek_step_secs: u32,
+    /// Pause when the window is minimised.
+    pub pause_on_minimize: bool,
 }
 
 impl Default for Playback {
@@ -121,6 +125,7 @@ impl Default for Playback {
             use_aniskip: true,
             detect_intros_locally: true,
             seek_step_secs: 10,
+            pause_on_minimize: true,
         }
     }
 }
@@ -225,10 +230,18 @@ impl Default for Languages {
     fn default() -> Self {
         Self {
             ui: None,
-            audio: Vec::new(),
+            audio: vec!["en".into()],
             subtitles: vec!["en".into()],
         }
     }
+}
+
+/// Other apps the player talks to.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Integrations {
+    /// Show what is playing in Discord (Rich Presence). Off by default.
+    pub discord_presence: bool,
 }
 
 impl Settings {
@@ -429,6 +442,7 @@ fn from_value_lenient(doc: Value) -> Settings {
         torrent: section(&doc, "torrent"),
         subtitles: section(&doc, "subtitles"),
         languages: section(&doc, "languages"),
+        integrations: section(&doc, "integrations"),
     }
 }
 

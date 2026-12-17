@@ -893,6 +893,15 @@ impl Session {
         self.focus_active = true;
     }
 
+    /// Pause if playing (the window was minimised).
+    pub fn pause(&mut self) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        if !self.paused {
+            self.toggle_pause(&mut fx);
+        }
+        fx
+    }
+
     fn toggle_pause(&mut self, fx: &mut Vec<Effect>) {
         self.paused = !self.paused;
         fx.push(Effect::SetPaused(self.paused));

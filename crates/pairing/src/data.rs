@@ -36,6 +36,8 @@ pub const LOCAL_ONLY_SETTINGS: &[&str] = &[
     "settings/version",
     "settings/torrent/cache_dir",
     "settings/torrent/max_cache_bytes",
+    "settings/playback/pause_on_minimize",
+    "settings/integrations/discord_presence",
 ];
 
 /// Sign-ins that can be copied to another device.

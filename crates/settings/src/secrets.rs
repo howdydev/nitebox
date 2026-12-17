@@ -275,6 +275,7 @@ impl MetadataService {
 pub const APP_TRAKT_CLIENT_ID: &str = "app.trakt_client_id";
 pub const APP_TRAKT_CLIENT_SECRET: &str = "app.trakt_client_secret";
 pub const APP_OPENSUBTITLES_API_KEY: &str = "app.opensubtitles_api_key";
+pub const APP_DISCORD_CLIENT_ID: &str = "app.discord_client_id";
 
 /// An account the app can sign in to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

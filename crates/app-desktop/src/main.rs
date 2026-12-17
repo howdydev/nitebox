@@ -10,6 +10,7 @@ mod art;
 mod catalog;
 mod detail;
 mod devices;
+mod discord;
 mod discover;
 mod extras;
 mod focus;
@@ -118,6 +119,13 @@ struct App {
     devices_state: devices::State,
     /// The QR code shown in the pairing dialog (its text and image).
     qr: Option<(String, slint::Image)>,
+    /// Discord Rich Presence, and the application id it uses.
+    discord: discord::Discord,
+    discord_id: Option<String>,
+    /// Settings read on every player tick (copied when they change).
+    prefs: Prefs,
+    /// The window was minimised at the last tick.
+    was_minimized: bool,
     /// The detail page, over the home screen.
     detail: Option<Detail>,
     /// Episode thumbnails for the detail page, by episode index.
@@ -215,7 +223,7 @@ impl App {
         ui.global::<FocusState>().set_pointer_mode(true);
         if let Some(p) = self.settings.as_mut().filter(|_| self.session.is_none()) {
             if scope == FocusScopeId::Settings {
-                p.hover(lane);
+                p.hover(lane, col);
                 self.render_settings(&ui);
             }
             return;
@@ -273,7 +281,7 @@ impl App {
         let Some(ui) = self.ui() else { return };
         if let Some(p) = self.settings.as_mut().filter(|_| self.session.is_none()) {
             if scope == FocusScopeId::Settings {
-                let actions = p.click(lane);
+                let actions = p.click(lane, col);
                 self.settings_actions(&ui, actions);
             }
             return;
@@ -551,7 +559,9 @@ impl App {
             }
         }
         let mut page = settings_page::SettingsPage::new(svc.settings(), signed_in);
-        page.trakt_available = svc.config.trakt().is_some();
+        page.trakt_available = svc.app_config().trakt().is_some();
+        page.discord_available = self.discord_id.is_some();
+        page.data_dir = svc.paths.data_dir.display().to_string();
         page.persistent = svc.accounts_persistent;
         page.torrent_compiled_in = mp_core::torrent::TorrentEngine::is_compiled_in();
         page.devices = self.devices_state.clone();
@@ -575,6 +585,7 @@ impl App {
                         K::Omdb => std::env::var("MP_OMDB_KEY").is_ok(),
                         K::MdbList => std::env::var("MP_MDBLIST_KEY").is_ok(),
                         K::Fanart => std::env::var("MP_FANART_KEY").is_ok(),
+                        K::DiscordApp => svc.discord_client_id().is_some(),
                     }
             })
             .collect();
@@ -598,7 +609,8 @@ impl App {
 
     fn settings_actions(&mut self, ui: &AppWindow, actions: Vec<settings_page::Action>) {
         use settings_page::{AccountAction as A, Action};
-        for a in actions {
+        let mut queue: std::collections::VecDeque<Action> = actions.into();
+        while let Some(a) = queue.pop_front() {
             match a {
                 Action::Close => return self.close_settings(ui),
                 Action::Save { engine } => {
@@ -608,6 +620,7 @@ impl App {
                     let new = p.settings.clone();
                     self.services.update_settings(|s| *s = new.clone());
                     apply_player_settings(&self.player, &new);
+                    self.prefs = Prefs::of(&new);
                     if engine {
                         let _ = self.play.send(playback::Request::Reconfigure);
                     }
@@ -632,8 +645,17 @@ impl App {
                         store.set(&k.store_key(), &value)
                     };
                     if let Some(p) = self.settings.as_mut() {
-                        p.key_saved(k, !value.is_empty(), r.err().map(|e| e.to_string()));
+                        queue.extend(p.key_saved(
+                            k,
+                            !value.is_empty(),
+                            r.err().map(|e| e.to_string()),
+                        ));
                     }
+                    // Keys apply without a restart: Trakt and OpenSubtitles
+                    // through the playback worker, metadata on the next
+                    // detail page, Discord here.
+                    self.discord_id = self.services.discord_client_id();
+                    let _ = self.play.send(playback::Request::Reconfigure);
                 }
                 Action::Addon(a) => self.addon_action(a),
                 Action::Cloud(c) => {
@@ -756,7 +778,9 @@ impl App {
         if reload {
             // Settings and add-ons may have changed on disk.
             self.services.reload_settings();
-            apply_player_settings(&self.player, &self.services.settings());
+            let now = self.services.settings();
+            apply_player_settings(&self.player, &now);
+            self.prefs = Prefs::of(&now);
             let _ = self.play.send(playback::Request::Reconfigure);
             if self.session.is_none()
                 && let Some(tx) = &self.requests
@@ -878,6 +902,21 @@ impl App {
             .collect();
         ui.set_setting_rows(ModelRc::new(VecModel::from(rows)));
         ui.set_settings_focus(p.focus as i32);
+        let sections: Vec<SettingSection> = settings_page::Section::ALL
+            .iter()
+            .map(|s| SettingSection {
+                label: s.name().into(),
+                icon: s.icon().into(),
+            })
+            .collect();
+        ui.set_settings_sections(ModelRc::new(VecModel::from(sections)));
+        ui.set_settings_section(
+            settings_page::Section::ALL
+                .iter()
+                .position(|&s| s == p.section)
+                .unwrap_or(0) as i32,
+        );
+        ui.set_settings_heading(p.heading().into());
         let d = p.dialog.clone().unwrap_or_default();
         ui.set_settings_dialog(SettingsDialog {
             open: p.dialog.is_some(),
@@ -908,12 +947,12 @@ impl App {
         });
         ui.set_settings_persistent(p.persistent);
         ui.set_settings_title(p.title().into());
-        set_focus(
-            ui,
-            FocusScopeId::Settings,
-            focus::Focus::new(p.focus, 0),
-            p.dialog.is_none(),
-        );
+        let f = if p.sidebar && p.files.is_none() {
+            focus::Focus::new(p.sidebar_focus, 1)
+        } else {
+            focus::Focus::new(p.focus, 0)
+        };
+        set_focus(ui, FocusScopeId::Settings, f, p.dialog.is_none());
     }
 
     /// Session behaviour from the settings.
@@ -2335,9 +2374,23 @@ impl App {
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
         let Some(ui) = self.ui() else { return };
+        self.update_discord();
         if self.session.is_none() {
+            self.was_minimized = false;
             return;
         }
+        // Pause when the window is minimised (only on the way down, so
+        // pressing play from the taskbar preview still works).
+        let minimized = ui.window().is_minimized();
+        if minimized && !self.was_minimized && self.prefs.pause_on_minimize {
+            let fx = self
+                .session
+                .as_mut()
+                .map(Session::pause)
+                .unwrap_or_default();
+            self.apply(&ui, fx);
+        }
+        self.was_minimized = minimized;
         let p = &self.player;
         let reported = p.property_f64("duration").map(|duration| Reported {
             position: p.property_f64("time-pos").unwrap_or(0.0),
@@ -2373,6 +2426,32 @@ impl App {
             });
         }
         self.render_player(&ui);
+    }
+
+    /// Show (or clear) what is playing on Discord.
+    fn update_discord(&mut self) {
+        let presence = self.session.as_ref().filter(|s| s.live).map(|s| {
+            let line = s
+                .episode
+                .and_then(|i| s.episodes.get(i))
+                .map(|e| {
+                    if e.title.is_empty() {
+                        format!("S{} E{}", e.season, e.number)
+                    } else {
+                        format!("S{} E{} · {}", e.season, e.number, e.title)
+                    }
+                })
+                .unwrap_or_default();
+            discord::Presence {
+                title: s.title.clone(),
+                line,
+                paused: s.paused,
+                position: s.position,
+                duration: s.duration,
+            }
+        });
+        self.discord
+            .update(self.prefs.discord, self.discord_id.as_deref(), presence);
     }
 
     /// Install the add-on whose manifest URL is in the empty-state field.
@@ -2769,6 +2848,10 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         devices: devices_tx,
         devices_state: devices::State::default(),
         qr: None,
+        discord: discord::Discord::new(),
+        discord_id: services.discord_client_id(),
+        prefs: Prefs::of(&services.settings()),
+        was_minimized: false,
         detail: None,
         detail_thumbs: HashMap::new(),
         thumbs_requested: HashSet::new(),
@@ -3299,6 +3382,22 @@ fn track_choice(t: &TrackInfo) -> session::Track {
     session::Track::new(Some(t.id), label, detail.join(" · "))
 }
 
+/// Settings the player tick needs.
+#[derive(Debug, Clone, Copy, Default)]
+struct Prefs {
+    pause_on_minimize: bool,
+    discord: bool,
+}
+
+impl Prefs {
+    fn of(s: &mp_core::settings::Settings) -> Self {
+        Self {
+            pause_on_minimize: s.playback.pause_on_minimize,
+            discord: s.integrations.discord_presence,
+        }
+    }
+}
+
 /// Subtitle style and language preferences, as mpv options.
 fn apply_player_settings(player: &Player, settings: &mp_core::settings::Settings) {
     use mp_core::settings::settings::SubtitleBorder;
@@ -3329,11 +3428,16 @@ fn apply_player_settings(player: &Player, settings: &mp_core::settings::Settings
         opts.push(("sub-font", f.clone()));
     }
     let langs = &settings.languages;
-    if !langs.audio.is_empty() {
-        opts.push(("alang", langs.audio.join(",")));
-    }
+    // No audio preference saved (older settings): English, as the
+    // Settings screen shows.
+    let audio = if langs.audio.is_empty() {
+        vec!["en".to_owned()]
+    } else {
+        langs.audio.clone()
+    };
+    opts.push(("alang", settings_page::mpv_langs(&audio)));
     if !langs.subtitles.is_empty() {
-        opts.push(("slang", langs.subtitles.join(",")));
+        opts.push(("slang", settings_page::mpv_langs(&langs.subtitles)));
     }
     opts.push((
         "sid",

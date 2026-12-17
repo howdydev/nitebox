@@ -17,6 +17,8 @@ pub struct Services {
     pub store: Arc<dyn SecretStore>,
     /// Whether sign-ins are kept in the OS credential store (false: memory).
     pub accounts_persistent: bool,
+    /// App keys from `app-config.toml` and the environment only; use
+    /// [`Services::app_config`] for the keys in effect.
     pub config: AppConfig,
     pub library: Option<Arc<Library>>,
 }
@@ -38,11 +40,10 @@ impl Services {
             }
         };
         let (store, accounts_persistent) = default_store();
-        let mut config = AppConfig::load(&paths.config_dir).unwrap_or_else(|e| {
+        let config = AppConfig::load(&paths.config_dir).unwrap_or_else(|e| {
             tracing::warn!("app config: {e}");
             AppConfig::default()
         });
-        apply_stored_app_keys(&mut config, store.as_ref());
         let library = match Library::open(paths.data_dir.join("library.db")) {
             Ok(l) => Some(Arc::new(l)),
             Err(e) => {
@@ -130,6 +131,46 @@ pub fn provider_from_token(kind: ProviderKind, token: &str) -> Arc<dyn DebridPro
         ProviderKind::AllDebrid => Arc::new(alldebrid::AllDebrid::new(token.trim())),
         ProviderKind::Premiumize => Arc::new(premiumize::Premiumize::new(token.trim())),
         ProviderKind::TorBox => Arc::new(torbox::TorBox::new(token.trim())),
+    }
+}
+
+impl Services {
+    /// The app keys in effect now: `app-config.toml` and the environment,
+    /// then keys typed in Settings > API keys (read each time, so a key
+    /// saved there works without a restart), then keys built in.
+    pub fn app_config(&self) -> AppConfig {
+        let mut config = self.config.clone();
+        apply_stored_app_keys(&mut config, self.store.as_ref());
+        let builtin = |slot: &mut Option<String>, v: Option<&str>| {
+            if slot.is_none()
+                && let Some(v) = v.map(str::trim).filter(|v| !v.is_empty())
+            {
+                *slot = Some(v.to_owned());
+            }
+        };
+        builtin(
+            &mut config.trakt.client_id,
+            option_env!("ARDEO_TRAKT_CLIENT_ID"),
+        );
+        builtin(
+            &mut config.trakt.client_secret,
+            option_env!("ARDEO_TRAKT_CLIENT_SECRET"),
+        );
+        config
+    }
+
+    /// The Discord application id for Rich Presence: Settings > API keys,
+    /// `MP_DISCORD_CLIENT_ID`, or the one built in.
+    pub fn discord_client_id(&self) -> Option<String> {
+        use mp_settings::secrets::APP_DISCORD_CLIENT_ID;
+        self.store
+            .get(APP_DISCORD_CLIENT_ID)
+            .ok()
+            .flatten()
+            .or_else(|| std::env::var("MP_DISCORD_CLIENT_ID").ok())
+            .or_else(|| option_env!("ARDEO_DISCORD_CLIENT_ID").map(str::to_owned))
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
     }
 }
 

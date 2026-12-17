@@ -1,8 +1,12 @@
 //! Settings screen state: accounts, playback and subtitle preferences.
 //!
-//! Pure logic like the player session: commands in, [`Action`]s out. One
-//! focus lane per row. Left / Right change a choice, Enter toggles or runs
-//! the row's action, Esc closes a dialog, then the screen.
+//! Pure logic like the player session: commands in, [`Action`]s out. A
+//! sidebar lists the sections (focus column 1, one lane per section) and
+//! the selected section's rows fill the rest (column 0, one lane per row).
+//! In the sidebar Up / Down pick a section and Right / Enter go into it. In
+//! a section Left / Right change a choice (Left on any other row goes back
+//! to the sidebar), Enter toggles or runs the row's action, Esc closes a
+//! dialog, then goes back to the sidebar, then closes the screen.
 
 use crate::accounts::Target;
 use crate::input::Command;
@@ -21,8 +25,14 @@ pub enum RowId {
     SkipRecap,
     NextEpisode,
     Autoplay,
+    /// How long the "Up next" card counts down.
+    Countdown,
+    PauseMinimized,
     AniSkip,
     DetectIntros,
+    AudioLanguage,
+    /// Second choice of audio language, or none.
+    AudioLanguage2,
     SubAuto,
     SubLanguage,
     SubSize,
@@ -49,6 +59,72 @@ pub enum RowId {
     Addon(usize),
     /// An optional service key (Settings > API keys).
     Key(ApiKey),
+    /// Show what is playing on Discord.
+    Discord,
+    /// About: the version, and where data is kept.
+    Version,
+    DataFolder,
+}
+
+/// A sidebar entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Section {
+    Accounts,
+    Addons,
+    Playback,
+    AudioSubtitles,
+    Play,
+    Keys,
+    Devices,
+    Integrations,
+    About,
+}
+
+impl Section {
+    pub const ALL: [Self; 9] = [
+        Self::Accounts,
+        Self::Addons,
+        Self::Playback,
+        Self::AudioSubtitles,
+        Self::Play,
+        Self::Keys,
+        Self::Devices,
+        Self::Integrations,
+        Self::About,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Accounts => "Accounts",
+            Self::Addons => "Add-ons",
+            Self::Playback => "Playback",
+            Self::AudioSubtitles => "Audio & subtitles",
+            Self::Play => "Links & files",
+            Self::Keys => "API keys",
+            Self::Devices => "Devices",
+            Self::Integrations => "Integrations",
+            Self::About => "About",
+        }
+    }
+
+    /// Its icon name (ui/components/icons.slint).
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Accounts => "user",
+            Self::Addons => "puzzle",
+            Self::Playback => "play",
+            Self::AudioSubtitles => "subtitles",
+            Self::Play => "link",
+            Self::Keys => "key",
+            Self::Devices => "devices",
+            Self::Integrations => "share",
+            Self::About => "info",
+        }
+    }
+
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|&s| s == self).unwrap_or(0)
+    }
 }
 
 /// Keys the user can type in Settings > API keys.
@@ -61,10 +137,11 @@ pub enum ApiKey {
     OpenSubtitles,
     TraktId,
     TraktSecret,
+    DiscordApp,
 }
 
 impl ApiKey {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Tmdb,
         Self::Omdb,
         Self::MdbList,
@@ -72,6 +149,7 @@ impl ApiKey {
         Self::OpenSubtitles,
         Self::TraktId,
         Self::TraktSecret,
+        Self::DiscordApp,
     ];
 
     pub fn name(self) -> &'static str {
@@ -83,6 +161,7 @@ impl ApiKey {
             Self::OpenSubtitles => "OpenSubtitles",
             Self::TraktId => "Trakt client ID",
             Self::TraktSecret => "Trakt client secret",
+            Self::DiscordApp => "Discord application ID",
         }
     }
 
@@ -95,6 +174,7 @@ impl ApiKey {
             Self::Fanart => "Title logos and extra artwork",
             Self::OpenSubtitles => "Find subtitles when add-ons have none",
             Self::TraktId | Self::TraktSecret => "Needed to sign in to Trakt",
+            Self::DiscordApp => "Needed to show what you're watching on Discord",
         }
     }
 
@@ -107,14 +187,15 @@ impl ApiKey {
             Self::Fanart => "https://fanart.tv/get-an-api-key/",
             Self::OpenSubtitles => "https://www.opensubtitles.com/consumers",
             Self::TraktId | Self::TraktSecret => "https://trakt.tv/oauth/applications/new",
+            Self::DiscordApp => "https://discord.com/developers/applications",
         }
     }
 
     /// Its name in the credential store.
     pub fn store_key(self) -> String {
         use mp_settings::secrets::{
-            APP_OPENSUBTITLES_API_KEY, APP_TRAKT_CLIENT_ID, APP_TRAKT_CLIENT_SECRET, Account,
-            MetadataService as M,
+            APP_DISCORD_CLIENT_ID, APP_OPENSUBTITLES_API_KEY, APP_TRAKT_CLIENT_ID,
+            APP_TRAKT_CLIENT_SECRET, Account, MetadataService as M,
         };
         match self {
             Self::Tmdb => Account::Metadata(M::Tmdb).key(),
@@ -124,6 +205,7 @@ impl ApiKey {
             Self::OpenSubtitles => APP_OPENSUBTITLES_API_KEY.into(),
             Self::TraktId => APP_TRAKT_CLIENT_ID.into(),
             Self::TraktSecret => APP_TRAKT_CLIENT_SECRET.into(),
+            Self::DiscordApp => APP_DISCORD_CLIENT_ID.into(),
         }
     }
 }
@@ -173,25 +255,7 @@ pub enum AddonDialog {
     Manage(String),
 }
 
-pub const ROWS: &[(RowId, &str)] = &[
-    (RowId::Debrid(DebridService::RealDebrid), "Accounts"),
-    (RowId::Debrid(DebridService::AllDebrid), ""),
-    (RowId::Debrid(DebridService::Premiumize), ""),
-    (RowId::Debrid(DebridService::TorBox), ""),
-    (RowId::Trakt, ""),
-    (RowId::Torrent, "Playback"),
-    (RowId::SkipIntro, ""),
-    (RowId::SkipRecap, ""),
-    (RowId::NextEpisode, ""),
-    (RowId::Autoplay, ""),
-    (RowId::AniSkip, ""),
-    (RowId::DetectIntros, ""),
-    (RowId::SubAuto, "Subtitles"),
-    (RowId::SubLanguage, ""),
-    (RowId::SubSize, ""),
-    (RowId::SubStyle, ""),
-    (RowId::SubColor, ""),
-];
+const COUNTDOWNS: &[u32] = &[5, 10, 15, 20, 30];
 
 const SUB_SIZES: &[(u32, &str)] = &[(36, "Small"), (46, "Medium"), (56, "Large"), (68, "Huge")];
 const SUB_COLORS: &[(&str, &str)] = &[
@@ -214,7 +278,61 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("ja", "Japanese"),
     ("ko", "Korean"),
     ("zh", "Chinese"),
+    ("hi", "Hindi"),
+    ("ru", "Russian"),
+    ("sv", "Swedish"),
+    ("da", "Danish"),
+    ("no", "Norwegian"),
+    ("fi", "Finnish"),
 ];
+
+/// ISO 639-2 codes (both forms where they differ) for the languages above,
+/// so mpv matches tracks tagged either way.
+const LANGUAGE_ALIASES: &[(&str, &[&str])] = &[
+    ("en", &["eng"]),
+    ("es", &["spa"]),
+    ("fr", &["fra", "fre"]),
+    ("de", &["deu", "ger"]),
+    ("it", &["ita"]),
+    ("pt", &["por"]),
+    ("nl", &["nld", "dut"]),
+    ("pl", &["pol"]),
+    ("tr", &["tur"]),
+    ("ar", &["ara"]),
+    ("ja", &["jpn"]),
+    ("ko", &["kor"]),
+    ("zh", &["zho", "chi"]),
+    ("hi", &["hin"]),
+    ("ru", &["rus"]),
+    ("sv", &["swe"]),
+    ("da", &["dan"]),
+    ("no", &["nor", "nob", "nno"]),
+    ("fi", &["fin"]),
+];
+
+/// A language preference list as an mpv `alang` / `slang` value, with the
+/// three-letter codes added after each two-letter one.
+pub fn mpv_langs(codes: &[String]) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for c in codes {
+        let c = c.as_str();
+        if !out.contains(&c) {
+            out.push(c);
+        }
+        if let Some((_, more)) = LANGUAGE_ALIASES.iter().find(|(k, _)| *k == c) {
+            for m in *more {
+                if !out.contains(m) {
+                    out.push(m);
+                }
+            }
+        }
+    }
+    out.join(",")
+}
+
+fn language_name(code: &str) -> &str {
+    LANGUAGES.iter().find(|l| l.0 == code).map_or(code, |l| l.1)
+}
 const SKIP_MODES: &[(SkipMode, &str)] = &[
     (SkipMode::Ask, "Show a button"),
     (SkipMode::Auto, "Skip automatically"),
@@ -316,6 +434,17 @@ pub struct SettingsPage {
     pub files: Option<Files>,
     /// Service keys that have a value (Settings, file or environment).
     pub keys_set: std::collections::HashSet<ApiKey>,
+    /// The section shown, and whether focus is in the sidebar (and on
+    /// which entry: the pointer can hover one that isn't shown).
+    pub section: Section,
+    pub sidebar: bool,
+    pub sidebar_focus: usize,
+    /// Walking through the Trakt app key, then signing in.
+    trakt_setup: bool,
+    /// A Discord application id is known (built in, or under API keys).
+    pub discord_available: bool,
+    /// Where settings and the library are kept (About).
+    pub data_dir: String,
 }
 
 impl SettingsPage {
@@ -333,6 +462,12 @@ impl SettingsPage {
             debrid_name: None,
             files: None,
             keys_set: Default::default(),
+            section: Section::Accounts,
+            sidebar: true,
+            sidebar_focus: 0,
+            trakt_setup: false,
+            discord_available: false,
+            data_dir: String::new(),
         }
     }
 
@@ -351,24 +486,97 @@ impl SettingsPage {
                 _ => vec![(RowId::CloudStatus, "")],
             };
         }
-        let mut rows = vec![(RowId::PlayLink, "Play")];
-        if self.debrid_name.is_some() {
-            rows.push((RowId::MyFiles, ""));
-        }
-        rows.push((RowId::AddAddon, "Add-ons"));
-        rows.extend((0..self.addons.len()).map(|i| (RowId::Addon(i), "")));
-        rows.extend(ROWS.iter().copied());
-        rows.extend(
-            ApiKey::ALL
+        self.section_rows(self.section)
+    }
+
+    /// The rows of a section, with the sub-headings above some of them.
+    pub fn section_rows(&self, section: Section) -> Vec<(RowId, &'static str)> {
+        use DebridService as D;
+        match section {
+            Section::Accounts => vec![
+                (RowId::Debrid(D::RealDebrid), "Debrid services"),
+                (RowId::Debrid(D::AllDebrid), ""),
+                (RowId::Debrid(D::Premiumize), ""),
+                (RowId::Debrid(D::TorBox), ""),
+                (RowId::Trakt, "Trakt"),
+            ],
+            Section::Addons => {
+                let mut rows = vec![(RowId::AddAddon, "")];
+                rows.extend(
+                    (0..self.addons.len())
+                        .map(|i| (RowId::Addon(i), if i == 0 { "Installed" } else { "" })),
+                );
+                rows
+            }
+            Section::Playback => vec![
+                (RowId::Torrent, "Sources"),
+                (RowId::SkipIntro, "Skipping"),
+                (RowId::SkipRecap, ""),
+                (RowId::AniSkip, ""),
+                (RowId::DetectIntros, ""),
+                (RowId::NextEpisode, "Next episode"),
+                (RowId::Autoplay, ""),
+                (RowId::Countdown, ""),
+                (RowId::PauseMinimized, "Window"),
+            ],
+            Section::AudioSubtitles => vec![
+                (RowId::AudioLanguage, "Audio"),
+                (RowId::AudioLanguage2, ""),
+                (RowId::SubAuto, "Subtitles"),
+                (RowId::SubLanguage, ""),
+                (RowId::SubSize, ""),
+                (RowId::SubStyle, ""),
+                (RowId::SubColor, ""),
+            ],
+            Section::Play => {
+                let mut rows = vec![(RowId::PlayLink, "")];
+                if self.debrid_name.is_some() {
+                    rows.push((RowId::MyFiles, ""));
+                }
+                rows
+            }
+            Section::Keys => ApiKey::ALL
                 .iter()
-                .enumerate()
-                .map(|(i, &k)| (RowId::Key(k), if i == 0 { "API keys" } else { "" })),
-        );
-        rows.push((RowId::ShowCode, "Devices"));
-        rows.extend((0..self.devices.nearby.len()).map(|i| (RowId::Nearby(i), "")));
-        rows.extend((0..self.devices.paired.len()).map(|i| (RowId::Paired(i), "")));
-        rows.push((RowId::ShareSignins, ""));
-        rows
+                .map(|&k| {
+                    let heading = match k {
+                        ApiKey::Tmdb => "Metadata",
+                        ApiKey::OpenSubtitles => "Subtitles",
+                        ApiKey::TraktId => "Trakt",
+                        ApiKey::DiscordApp => "Discord",
+                        _ => "",
+                    };
+                    (RowId::Key(k), heading)
+                })
+                .collect(),
+            Section::Devices => {
+                let mut rows = vec![(RowId::ShowCode, "")];
+                rows.extend((0..self.devices.nearby.len()).map(|i| (RowId::Nearby(i), "")));
+                rows.extend((0..self.devices.paired.len()).map(|i| (RowId::Paired(i), "")));
+                rows.push((RowId::ShareSignins, ""));
+                rows
+            }
+            Section::Integrations => vec![(RowId::Discord, "")],
+            Section::About => vec![(RowId::Version, ""), (RowId::DataFolder, "")],
+        }
+    }
+
+    /// Show a section (from the sidebar). Leaves the file browser.
+    pub fn select_section(&mut self, i: usize) {
+        let i = i.min(Section::ALL.len() - 1);
+        if Section::ALL[i] != self.section {
+            self.files = None;
+            self.focus = 0;
+        }
+        self.section = Section::ALL[i];
+        self.sidebar_focus = i;
+    }
+
+    /// The heading over the rows: the section, or the folder browsed.
+    pub fn heading(&self) -> String {
+        match &self.files {
+            Some(_) => self.title(),
+            None => self.section.name().into(),
+        }
     }
 
     pub fn row(&self) -> RowId {
@@ -456,7 +664,7 @@ impl SettingsPage {
                     detail = if self.trakt_available {
                         "Sync watched history and progress".into()
                     } else {
-                        "Add the Trakt client ID and secret under API keys first".into()
+                        "Needs a Trakt app: Sign in walks you through it".into()
                     };
                 }
                 RowView {
@@ -497,14 +705,68 @@ impl SettingsPage {
                 s.playback.next_episode_prompt,
                 "Shown when the credits start",
             ),
-            RowId::Autoplay => {
-                let detail = format!("After a {} s countdown", s.playback.autoplay_countdown_secs);
-                switch(
-                    "Play the next episode automatically",
-                    s.playback.autoplay_next,
-                    &detail,
+            RowId::Autoplay => switch(
+                "Play the next episode automatically",
+                s.playback.autoplay_next,
+                "When the Up next countdown ends",
+            ),
+            RowId::Countdown => {
+                let v = format!("{} s", s.playback.autoplay_countdown_secs);
+                choice("Up next countdown", &v, "How long the Up next card shows")
+            }
+            RowId::PauseMinimized => switch(
+                "Pause when minimised",
+                s.playback.pause_on_minimize,
+                "Pauses playback when you minimise the window",
+            ),
+            RowId::AudioLanguage => {
+                let code = s.languages.audio.first().map_or("en", String::as_str);
+                choice(
+                    "Audio language",
+                    language_name(code),
+                    "Picked first when a video has several",
                 )
             }
+            RowId::AudioLanguage2 => {
+                let v = s
+                    .languages
+                    .audio
+                    .get(1)
+                    .map_or("None", |c| language_name(c));
+                choice(
+                    "Second audio language",
+                    v,
+                    "Used when the first isn't there",
+                )
+            }
+            RowId::Discord => {
+                let detail = if self.discord_available {
+                    "Shows the title on your Discord profile while it plays"
+                } else {
+                    "Needs a Discord application ID under API keys"
+                };
+                switch(
+                    "Show what I'm watching on Discord",
+                    s.integrations.discord_presence,
+                    detail,
+                )
+            }
+            RowId::Version => RowView {
+                section,
+                label: format!("Ardeo {}", env!("CARGO_PKG_VERSION")),
+                value: String::new(),
+                detail: "Free software under the GPL 3.0 or later".into(),
+                kind: 3,
+                on: false,
+            },
+            RowId::DataFolder => RowView {
+                section,
+                label: "Data folder".into(),
+                value: String::new(),
+                detail: self.data_dir.clone(),
+                kind: 3,
+                on: false,
+            },
             RowId::AniSkip => switch(
                 "Look up anime skip times",
                 s.playback.use_aniskip,
@@ -726,32 +988,81 @@ impl SettingsPage {
             return (true, self.dialog_command(cmd));
         }
         let mut out = Vec::new();
+        if self.sidebar && self.files.is_none() {
+            let n = Section::ALL.len();
+            match cmd {
+                Command::Up | Command::Prev => {
+                    self.select_section(self.sidebar_focus.saturating_sub(1))
+                }
+                Command::Down | Command::Next => {
+                    self.select_section((self.sidebar_focus + 1).min(n - 1))
+                }
+                Command::Right | Command::Activate => {
+                    // Keyboard focus may have been left on a hovered entry.
+                    self.select_section(self.sidebar_focus);
+                    self.sidebar = false;
+                    self.focus = self.focus.min(self.rows().len() - 1);
+                }
+                Command::Left => {}
+                Command::Back => out.push(Action::Close),
+                _ => return (false, out),
+            }
+            return (true, out);
+        }
+        let choice = self.files.is_none() && self.view(self.row(), "").kind == 0;
         match cmd {
             Command::Up | Command::Prev => self.focus = self.focus.saturating_sub(1),
             Command::Down | Command::Next => {
                 self.focus = (self.focus + 1).min(self.rows().len() - 1)
             }
-            Command::Left => out.extend(self.change(-1)),
-            Command::Right => out.extend(self.change(1)),
+            Command::Left if choice => out.extend(self.change(-1)),
+            Command::Right if choice => out.extend(self.change(1)),
+            Command::Left if self.files.is_none() => self.back_to_sidebar(),
+            Command::Left | Command::Right => {}
             Command::Activate | Command::PlayPause => out.extend(self.activate()),
             Command::Back if self.files.is_some() => self.files_back(),
-            Command::Back => out.push(Action::Close),
+            Command::Back => self.back_to_sidebar(),
             _ => return (false, out),
         }
         (true, out)
     }
 
-    pub fn hover(&mut self, row: usize) {
-        if self.dialog.is_none() && row < self.rows().len() {
-            self.focus = row;
+    fn back_to_sidebar(&mut self) {
+        self.sidebar = true;
+        self.sidebar_focus = self.section.index();
+    }
+
+    /// The pointer moved onto a row (`col` 0) or a sidebar entry (`col` 1).
+    /// Only moves the highlight: never changes the section or scrolls.
+    pub fn hover(&mut self, lane: usize, col: usize) {
+        if self.dialog.is_some() {
+            return;
+        }
+        if col == 1 {
+            if lane < Section::ALL.len() {
+                self.sidebar = true;
+                self.sidebar_focus = lane;
+            }
+        } else if lane < self.rows().len() {
+            self.sidebar = false;
+            self.focus = lane;
         }
     }
 
-    pub fn click(&mut self, row: usize) -> Vec<Action> {
-        if self.dialog.is_some() || row >= self.rows().len() {
+    pub fn click(&mut self, lane: usize, col: usize) -> Vec<Action> {
+        if self.dialog.is_some() {
             return Vec::new();
         }
-        self.focus = row;
+        if col == 1 {
+            self.select_section(lane);
+            self.sidebar = true;
+            return Vec::new();
+        }
+        if lane >= self.rows().len() {
+            return Vec::new();
+        }
+        self.sidebar = false;
+        self.focus = lane;
         self.activate()
     }
 
@@ -789,6 +1100,7 @@ impl SettingsPage {
         let Some(d) = self.dialog.take() else {
             return Vec::new();
         };
+        self.trakt_setup = false;
         if d.device == Some(DeviceDialog::Invite) {
             return vec![Action::Device(crate::devices::Request::CloseInvite)];
         }
@@ -872,6 +1184,10 @@ impl SettingsPage {
             };
         }
         if let Some(k) = d.api_key {
+            if self.trakt_setup && key.trim().is_empty() {
+                d.error = true;
+                return Vec::new();
+            }
             self.dialog = None;
             return vec![Action::SaveKey(k, key.trim().to_owned())];
         }
@@ -910,6 +1226,8 @@ impl SettingsPage {
             RowId::Debrid(d) => self.account_action(Target::Debrid(d)),
             RowId::Trakt => {
                 if !self.trakt_available && !self.signed_in.contains_key(&Target::Trakt) {
+                    self.trakt_setup = true;
+                    self.trakt_key_dialog();
                     return Vec::new();
                 }
                 self.account_action(Target::Trakt)
@@ -1088,7 +1406,9 @@ impl SettingsPage {
             | RowId::CloudItem(_)
             | RowId::CloudFile(_)
             | RowId::CloudStatus
-            | RowId::Key(_) => return Vec::new(),
+            | RowId::Key(_)
+            | RowId::Version
+            | RowId::DataFolder => return Vec::new(),
             RowId::Addon(i) => {
                 return match self.addons.get_mut(i) {
                     Some(a) => {
@@ -1126,6 +1446,37 @@ impl SettingsPage {
             }
             RowId::NextEpisode => s.playback.next_episode_prompt = !s.playback.next_episode_prompt,
             RowId::Autoplay => s.playback.autoplay_next = !s.playback.autoplay_next,
+            RowId::Countdown => {
+                let i = nearest(
+                    COUNTDOWNS.iter().copied(),
+                    s.playback.autoplay_countdown_secs,
+                );
+                s.playback.autoplay_countdown_secs = COUNTDOWNS[wrap(i, dir, COUNTDOWNS.len())];
+            }
+            RowId::PauseMinimized => s.playback.pause_on_minimize = !s.playback.pause_on_minimize,
+            RowId::Discord => s.integrations.discord_presence = !s.integrations.discord_presence,
+            RowId::AudioLanguage => {
+                let langs = &mut s.languages.audio;
+                let cur = langs.first().cloned().unwrap_or_else(|| "en".into());
+                let i = LANGUAGES.iter().position(|l| l.0 == cur).unwrap_or(0);
+                let next = LANGUAGES[wrap(i, dir, LANGUAGES.len())].0.to_owned();
+                let second = langs.get(1).cloned().filter(|l| *l != next);
+                *langs = std::iter::once(next).chain(second).collect();
+            }
+            RowId::AudioLanguage2 => {
+                let langs = &mut s.languages.audio;
+                let first = langs.first().cloned().unwrap_or_else(|| "en".into());
+                // None, then every language but the first choice.
+                let options: Vec<Option<&str>> = std::iter::once(None)
+                    .chain(LANGUAGES.iter().filter(|l| l.0 != first).map(|l| Some(l.0)))
+                    .collect();
+                let cur = langs.get(1).map(String::as_str);
+                let i = options.iter().position(|o| *o == cur).unwrap_or(0);
+                let next = options[wrap(i, dir, options.len())];
+                *langs = std::iter::once(first)
+                    .chain(next.map(str::to_owned))
+                    .collect();
+            }
             RowId::AniSkip => s.playback.use_aniskip = !s.playback.use_aniskip,
             RowId::DetectIntros => {
                 s.playback.detect_intros_locally = !s.playback.detect_intros_locally
@@ -1353,28 +1704,73 @@ impl SettingsPage {
     // ---- account events -------------------------------------------------
 
     /// A service key was saved (or removed).
-    pub fn key_saved(&mut self, k: ApiKey, set: bool, error: Option<String>) {
+    /// Returns what to do next: signing in to Trakt once both halves of
+    /// its app key are in.
+    pub fn key_saved(&mut self, k: ApiKey, set: bool, error: Option<String>) -> Vec<Action> {
         if error.is_none() {
             if set {
                 self.keys_set.insert(k);
             } else {
                 self.keys_set.remove(&k);
             }
+            if matches!(k, ApiKey::TraktId | ApiKey::TraktSecret) {
+                self.trakt_available = self.keys_set.contains(&ApiKey::TraktId)
+                    && self.keys_set.contains(&ApiKey::TraktSecret);
+            }
+            if k == ApiKey::DiscordApp {
+                self.discord_available = set;
+            }
         }
+        if self.trakt_setup && error.is_none() && set {
+            if !self.trakt_available {
+                self.trakt_key_dialog();
+                return Vec::new();
+            }
+            self.trakt_setup = false;
+            if !self.signed_in.contains_key(&Target::Trakt) {
+                return self.account_action(Target::Trakt);
+            }
+        }
+        self.trakt_setup = false;
         let (title, body) = match error {
             Some(e) => ("Couldn't save the key".to_owned(), e),
             None if set => (
                 format!("{} key saved", k.name()),
-                "Restart Ardeo to start using it.".to_owned(),
+                "It's used from now on.".to_owned(),
             ),
             None => (
                 format!("{} key removed", k.name()),
-                "Restart Ardeo to apply.".to_owned(),
+                "It's no longer used.".to_owned(),
             ),
         };
         self.dialog = Some(Dialog {
             title,
             body,
+            ..Default::default()
+        });
+        Vec::new()
+    }
+
+    /// Ask for the next missing half of the Trakt app key.
+    fn trakt_key_dialog(&mut self) {
+        let (k, body) = if !self.keys_set.contains(&ApiKey::TraktId) {
+            (
+                ApiKey::TraktId,
+                "Trakt sign-in needs a Trakt app (free, once). At the address below create an app named Ardeo, with urn:ietf:wg:oauth:2.0:oob as its redirect URI, then paste its Client ID here.",
+            )
+        } else {
+            (
+                ApiKey::TraktSecret,
+                "Now paste the app's Client Secret, from the same page.",
+            )
+        };
+        self.dialog = Some(Dialog {
+            api_key: Some(k),
+            title: "Set up Trakt".into(),
+            body: body.into(),
+            url: k.url().into(),
+            key_entry: true,
+            plain_entry: true,
             ..Default::default()
         });
     }
@@ -1484,14 +1880,124 @@ mod tests {
     }
 
     fn row(p: &mut SettingsPage, id: RowId) {
-        p.focus = p.rows().iter().position(|r| r.0 == id).unwrap();
+        for (i, &sec) in Section::ALL.iter().enumerate() {
+            if let Some(pos) = p.section_rows(sec).iter().position(|r| r.0 == id) {
+                p.select_section(i);
+                p.sidebar = false;
+                p.focus = pos;
+                return;
+            }
+        }
+        panic!("no row {id:?}");
+    }
+
+    #[test]
+    fn sidebar_picks_sections() {
+        let mut p = page();
+        assert!(p.sidebar);
+        assert_eq!(p.section, Section::Accounts);
+        p.command(Command::Down);
+        assert_eq!(p.section, Section::Addons);
+        p.command(Command::Down);
+        assert_eq!(p.section, Section::Playback);
+        assert_eq!(p.row(), RowId::Torrent);
+        p.command(Command::Right);
+        assert!(!p.sidebar);
+        p.command(Command::Down);
+        assert_eq!(p.row(), RowId::SkipIntro);
+        // Left on a choice changes it; Left elsewhere goes back.
+        p.command(Command::Left);
+        assert!(!p.sidebar);
+        p.command(Command::Up);
+        p.command(Command::Left);
+        assert!(p.sidebar);
+        assert_eq!(p.section, Section::Playback);
+        // Hovering an entry highlights it without switching.
+        p.hover(5, 1);
+        assert_eq!((p.sidebar_focus, p.section), (5, Section::Playback));
+        p.click(5, 1);
+        assert_eq!(p.section, Section::Keys);
+        p.hover(0, 0);
+        assert!(!p.sidebar);
+        // Esc: back to the sidebar, then close.
+        assert!(p.command(Command::Back).1.is_empty());
+        assert!(p.sidebar);
+        assert_eq!(p.command(Command::Back).1, vec![Action::Close]);
+    }
+
+    #[test]
+    fn audio_languages() {
+        let mut p = page();
+        row(&mut p, RowId::AudioLanguage);
+        assert_eq!(p.views()[p.focus].value, "English");
+        p.command(Command::Down);
+        assert_eq!(p.views()[p.focus].value, "None");
+        p.command(Command::Right);
+        assert_eq!(p.settings.languages.audio, vec!["en", "es"]);
+        p.command(Command::Left);
+        assert_eq!(p.settings.languages.audio, vec!["en"]);
+        p.command(Command::Left);
+        assert_eq!(p.settings.languages.audio, vec!["en", "fi"]);
+        // The first choice can't also be the second.
+        p.command(Command::Up);
+        p.command(Command::Left);
+        assert_eq!(p.settings.languages.audio, vec!["fi"]);
+        assert_eq!(mpv_langs(&["fr".into(), "en".into()]), "fr,fra,fre,en,eng");
+    }
+
+    #[test]
+    fn playback_extras() {
+        let mut p = page();
+        row(&mut p, RowId::Countdown);
+        assert_eq!(p.views()[p.focus].value, "10 s");
+        p.command(Command::Right);
+        assert_eq!(p.settings.playback.autoplay_countdown_secs, 15);
+        row(&mut p, RowId::PauseMinimized);
+        assert!(p.settings.playback.pause_on_minimize);
+        assert_eq!(
+            p.command(Command::Activate).1,
+            vec![Action::Save { engine: false }]
+        );
+        assert!(!p.settings.playback.pause_on_minimize);
+        row(&mut p, RowId::Discord);
+        assert!(!p.settings.integrations.discord_presence, "off by default");
+        p.command(Command::Activate);
+        assert!(p.settings.integrations.discord_presence);
+    }
+
+    #[test]
+    fn trakt_without_app_key_walks_through_setup() {
+        let mut p = page();
+        p.trakt_available = false;
+        row(&mut p, RowId::Trakt);
+        assert!(p.command(Command::Activate).1.is_empty());
+        let d = p.dialog.clone().unwrap();
+        assert_eq!(d.api_key, Some(ApiKey::TraktId));
+        assert!(d.url.contains("trakt.tv"));
+        assert!(p.submit_key(" ").is_empty(), "empty isn't saved");
+        assert_eq!(
+            p.submit_key("id"),
+            vec![Action::SaveKey(ApiKey::TraktId, "id".into())]
+        );
+        assert!(p.key_saved(ApiKey::TraktId, true, None).is_empty());
+        assert_eq!(
+            p.dialog.as_ref().unwrap().api_key,
+            Some(ApiKey::TraktSecret)
+        );
+        p.submit_key("secret");
+        assert_eq!(
+            p.key_saved(ApiKey::TraktSecret, true, None),
+            vec![Action::Account(AccountAction::Start(Target::Trakt))]
+        );
+        assert!(p.trakt_available);
+        assert!(p.dialog.as_ref().unwrap().busy);
     }
 
     #[test]
     fn api_key_rows_save_and_remove() {
         let mut p = page();
         row(&mut p, RowId::Key(ApiKey::Tmdb));
-        assert_eq!(p.rows()[p.focus].1, "API keys");
+        assert_eq!(p.rows()[p.focus].1, "Metadata");
         assert!(p.activate().is_empty());
         let d = p.dialog.as_ref().unwrap();
         assert!(d.key_entry && d.url.contains("themoviedb"));
@@ -1599,7 +2105,7 @@ mod tests {
             enabled: true,
         }]);
         row(&mut p, RowId::Addon(0));
-        let (_, a) = p.command(Command::Left);
+        let a = p.change(1);
         assert_eq!(
             a,
             vec![Action::Addon(AddonAction::SetEnabled("a".into(), false))]
@@ -1693,15 +2199,19 @@ mod tests {
     }
 
     #[test]
-    fn focus_moves_and_back_closes() {
+    fn focus_moves_within_a_section() {
         let mut p = page();
+        for _ in 0..40 {
+            p.command(Command::Down);
+        }
+        assert_eq!(p.section, Section::About, "stops at the last section");
+        row(&mut p, RowId::Torrent);
         p.command(Command::Up);
         assert_eq!(p.focus, 0);
         for _ in 0..40 {
             p.command(Command::Down);
         }
-        assert_eq!(p.focus, p.rows().len() - 1);
-        assert_eq!(p.command(Command::Back).1, vec![Action::Close]);
+        assert_eq!(p.row(), RowId::PauseMinimized);
     }
 
     #[test]

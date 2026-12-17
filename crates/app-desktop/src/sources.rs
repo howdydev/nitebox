@@ -517,6 +517,11 @@ impl Worker {
                 let Some(req) = mp_meta::Request::from_stremio(&type_, &id) else {
                     return;
                 };
+                // Keys saved in Settings take effect without a restart.
+                let (store, _) = mp_settings::secrets::default_store();
+                let accounts = mp_settings::Accounts::new(store);
+                self.meta
+                    .set_keys(crate::extras::load_keys(Some(&accounts)));
                 if !self.meta.is_enabled() {
                     return;
                 }
