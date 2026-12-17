@@ -138,6 +138,44 @@ impl PasswordKeys {
     }
 }
 
+/// A one-off key pair a new device (a TV) makes when signing in with a
+/// code: the signed-in device seals the account key to its public half.
+pub struct DeviceKey(crypto_box::SecretKey);
+
+impl DeviceKey {
+    pub fn generate() -> Self {
+        Self(crypto_box::SecretKey::generate(&mut OsRng))
+    }
+
+    pub fn public_base64(&self) -> String {
+        base64::engine::general_purpose::STANDARD.encode(self.0.public_key().as_bytes())
+    }
+
+    pub fn open(&self, sealed_base64: &str) -> Result<AccountKey> {
+        let ct = base64::engine::general_purpose::STANDARD
+            .decode(sealed_base64.trim())
+            .map_err(|_| Error::Decrypt)?;
+        let raw = self.0.unseal(&ct).map_err(|_| Error::Decrypt)?;
+        Ok(AccountKey(raw.try_into().map_err(|_| Error::Decrypt)?))
+    }
+}
+
+impl AccountKey {
+    /// Seal this key to a new device's public key (base64).
+    pub fn seal_for(&self, public_base64: &str) -> Result<String> {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let pk: [u8; 32] = b64
+            .decode(public_base64.trim())
+            .ok()
+            .and_then(|v| v.try_into().ok())
+            .ok_or(Error::Decrypt)?;
+        let ct = crypto_box::PublicKey::from(pk)
+            .seal(&mut OsRng, &self.0)
+            .map_err(|_| Error::Decrypt)?;
+        Ok(b64.encode(ct))
+    }
+}
+
 /// 30 random symbols (about 146 bits) shown once as `XXXXX-XXXXX-...` (6 groups of 5). The
 /// user saves it to set up a new device or recover the account.
 #[derive(Clone, PartialEq, Eq)]
@@ -195,6 +233,15 @@ mod tests {
         assert!(k.decrypt("settings", &blob).is_err(), "kind is bound");
         assert!(AccountKey::generate().decrypt("library", &blob).is_err());
         assert_eq!(AccountKey::from_base64(&k.to_base64()), Some(k));
+    }
+
+    #[test]
+    fn seal_to_device() {
+        let k = AccountKey::generate();
+        let tv = DeviceKey::generate();
+        let sealed = k.seal_for(&tv.public_base64()).unwrap();
+        assert_eq!(tv.open(&sealed).unwrap(), k);
+        assert!(DeviceKey::generate().open(&sealed).is_err());
     }
 
     #[test]

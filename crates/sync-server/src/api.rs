@@ -10,13 +10,12 @@
 //! - `POST /v1/auth/reset/start {email}`: email a 6-digit reset code.
 //! - `POST /v1/auth/reset/finish {email, code, auth_key, device_name}`: new
 //!   password; signs out all devices and drops `keys_pw`.
-//! - `POST /v1/auth/device/start {device_name, public_key?}`: a TV asks to
-//!   sign in; returns a secret `device_code` and a short `user_code`.
-//! - `POST /v1/auth/device/poll {device_code}`: 202 until approved, then the
-//!   token and the account key sealed to the TV's public key.
-//! - `GET /v1/auth/device/pending/{user_code}` and
-//!   `POST /v1/auth/device/approve {user_code, sealed_key?}`: a signed-in
-//!   device looks up and approves the TV.
+//! - Sign in a TV: a signed-in device `POST /v1/link/create` gets a
+//!   6-digit code (5 minutes, one use); the TV `POST /v1/link/claim
+//!   {code, device_name, public_key}` (10 wrong codes per address per 10
+//!   minutes); the signed-in device polls `GET /v1/link/status`, seals the
+//!   account key to the TV's key and `POST /v1/link/approve {sealed_key}`;
+//!   the TV polls `POST /v1/link/poll {claim}` for its token + sealed key.
 //! - `POST /v1/auth/logout`: forget this device.
 //!
 //! Data (Bearer token):
@@ -54,9 +53,6 @@ const CODE_TTL: i64 = 10 * 60;
 const CODE_TRIES: i32 = 5;
 const RESEND_AFTER: i64 = 30;
 const SENDS_PER_HOUR: i32 = 5;
-const DEVICE_CODE_TTL: i64 = 10 * 60;
-const POLL_SECS: i64 = 5;
-const USER_CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
 
 pub fn router(state: AppState) -> Router {
     Router::new()
@@ -65,10 +61,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/auth/login", post(login))
         .route("/v1/auth/reset/start", post(reset_start))
         .route("/v1/auth/reset/finish", post(reset_finish))
-        .route("/v1/auth/device/start", post(device_start))
-        .route("/v1/auth/device/poll", post(device_poll))
-        .route("/v1/auth/device/pending/{user_code}", get(device_pending))
-        .route("/v1/auth/device/approve", post(device_approve))
+        .route("/v1/link/create", post(link_create))
+        .route("/v1/link/claim", post(link_claim))
+        .route("/v1/link/status", get(link_status))
+        .route("/v1/link/approve", post(link_approve))
+        .route("/v1/link/poll", post(link_poll))
         .route("/v1/auth/logout", post(logout))
         .route("/v1/blobs/{kind}", get(get_blob).put(put_blob))
         .route("/v1/devices", get(list_devices))
@@ -125,18 +122,6 @@ fn random_hex(bytes: usize) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn user_code() -> String {
-    let mut rng = rand::rng();
-    let mut s = String::with_capacity(9);
-    for i in 0..8 {
-        if i == 4 {
-            s.push('-');
-        }
-        s.push(USER_CODE_ALPHABET[rng.random_range(0..USER_CODE_ALPHABET.len())] as char);
-    }
-    s
-}
-
 fn normalize_email(e: &str) -> ApiResult<String> {
     let e = e.trim().to_lowercase();
     let ok = e.len() <= 254
@@ -190,12 +175,16 @@ async fn new_device(
 pub async fn cleanup_loop(db: sqlx::PgPool) {
     loop {
         let t = now();
+        let _ = sqlx::query("DELETE FROM claim_fails WHERE window_start < $1")
+            .bind(t - CLAIM_WINDOW)
+            .execute(&db)
+            .await;
         let _ = sqlx::query("DELETE FROM login_codes WHERE expires_at < $1 AND window_start < $2")
             .bind(t)
             .bind(t - 3600)
             .execute(&db)
             .await;
-        let _ = sqlx::query("DELETE FROM device_codes WHERE expires_at < $1")
+        let _ = sqlx::query("DELETE FROM link_codes WHERE expires_at < $1")
             .bind(t)
             .execute(&db)
             .await;
@@ -509,74 +498,177 @@ async fn reset_finish(
     }))
 }
 
-// ---------- device code (TV) ----------
+// ---------- sign in a TV with a code ----------
 
-#[derive(Deserialize)]
-struct DeviceStart {
-    device_name: String,
-    public_key: Option<String>,
+const LINK_TTL: i64 = 5 * 60;
+/// Wrong codes allowed per client address per window.
+const CLAIM_FAILS: i32 = 10;
+const CLAIM_WINDOW: i64 = 10 * 60;
+
+fn client_ip(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|v| v.trim().to_owned())
+        .unwrap_or_else(|| "unknown".into())
 }
 
-async fn device_start(
-    State(st): State<AppState>,
-    Json(req): Json<DeviceStart>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let public_key = clean_key(req.public_key)?;
-    let device_code = random_hex(32);
+/// A signed-in device asks for a 6-digit code (replacing any it had).
+async fn link_create(State(st): State<AppState>, me: Authed) -> ApiResult<Json<serde_json::Value>> {
+    sqlx::query("DELETE FROM link_codes WHERE user_id = $1")
+        .bind(me.user)
+        .execute(&st.db)
+        .await?;
     let t = now();
-    for _ in 0..5 {
-        let code = user_code();
+    for _ in 0..10 {
+        let code = format!("{:06}", rand::rng().random_range(0..1_000_000u32));
         let res = sqlx::query(
-            "INSERT INTO device_codes (device_code_hash, user_code, name, public_key, expires_at)
-             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (user_code) DO NOTHING",
+            "INSERT INTO link_codes (code_hash, user_id, expires_at) VALUES ($1, $2, $3)
+             ON CONFLICT (code_hash) DO NOTHING",
         )
-        .bind(sha(&[device_code.as_bytes()]))
-        .bind(&code)
-        .bind(clean_name(&req.device_name))
-        .bind(&public_key)
-        .bind(t + DEVICE_CODE_TTL)
+        .bind(sha(&[b"link", code.as_bytes()]))
+        .bind(me.user)
+        .bind(t + LINK_TTL)
         .execute(&st.db)
         .await?;
         if res.rows_affected() == 1 {
-            return Ok(Json(json!({
-                "device_code": device_code,
-                "user_code": code,
-                "expires_in": DEVICE_CODE_TTL,
-                "interval": POLL_SECS,
-            })));
+            return Ok(Json(json!({ "code": code, "expires_in": LINK_TTL })));
         }
     }
     Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "try_again"))
 }
 
 #[derive(Deserialize)]
-struct DevicePoll {
-    device_code: String,
+struct LinkClaim {
+    code: String,
+    device_name: String,
+    public_key: String,
 }
 
-async fn device_poll(
+/// The TV types the code and sends a fresh public key. Returns a secret
+/// `claim` for polling.
+async fn link_claim(
     State(st): State<AppState>,
-    Json(req): Json<DevicePoll>,
-) -> ApiResult<Response> {
-    let hash = sha(&[req.device_code.trim().as_bytes()]);
-    let row: Option<(String, Option<String>, i64, Option<i64>, Option<String>)> = sqlx::query_as(
-        "SELECT name, public_key, expires_at, approved_user, sealed_key
-         FROM device_codes WHERE device_code_hash = $1",
+    headers: HeaderMap,
+    Json(req): Json<LinkClaim>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let public_key = clean_key(Some(req.public_key))?.ok_or(bad("public_key_required"))?;
+    let ip = client_ip(&headers);
+    let t = now();
+    let fails: Option<(i64, i32)> =
+        sqlx::query_as("SELECT window_start, fails FROM claim_fails WHERE ip = $1")
+            .bind(&ip)
+            .fetch_optional(&st.db)
+            .await?;
+    if let Some((ws, n)) = fails
+        && t - ws < CLAIM_WINDOW
+        && n >= CLAIM_FAILS
+    {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "too_many_tries"));
+    }
+    let claim = random_hex(32);
+    let code: String = req.code.chars().filter(char::is_ascii_digit).collect();
+    let res = sqlx::query(
+        "UPDATE link_codes SET claim_hash = $2, device_name = $3, public_key = $4
+         WHERE code_hash = $1 AND expires_at >= $5 AND claim_hash IS NULL",
+    )
+    .bind(sha(&[b"link", code.as_bytes()]))
+    .bind(sha(&[claim.as_bytes()]))
+    .bind(clean_name(&req.device_name))
+    .bind(&public_key)
+    .bind(t)
+    .execute(&st.db)
+    .await?;
+    if res.rows_affected() != 1 {
+        sqlx::query(
+            "INSERT INTO claim_fails (ip, window_start, fails) VALUES ($1, $2, 1)
+             ON CONFLICT (ip) DO UPDATE SET
+                 fails = CASE WHEN $2 - claim_fails.window_start < $3 THEN claim_fails.fails + 1 ELSE 1 END,
+                 window_start = CASE WHEN $2 - claim_fails.window_start < $3 THEN claim_fails.window_start ELSE $2 END",
+        )
+        .bind(&ip)
+        .bind(t)
+        .bind(CLAIM_WINDOW)
+        .execute(&st.db)
+        .await?;
+        return Err(ApiError(StatusCode::NOT_FOUND, "wrong_or_expired_code"));
+    }
+    Ok(Json(json!({ "claim": claim })))
+}
+
+/// The signed-in device checks whether a TV typed its code.
+async fn link_status(State(st): State<AppState>, me: Authed) -> ApiResult<Json<serde_json::Value>> {
+    let row: Option<(i64, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT expires_at, device_name, public_key FROM link_codes WHERE user_id = $1",
+    )
+    .bind(me.user)
+    .fetch_optional(&st.db)
+    .await?;
+    Ok(Json(match row {
+        Some((exp, Some(name), Some(pk))) if exp >= now() => {
+            json!({ "state": "claimed", "device_name": name, "public_key": pk })
+        }
+        Some((exp, ..)) if exp >= now() => json!({ "state": "waiting" }),
+        _ => json!({ "state": "expired" }),
+    }))
+}
+
+#[derive(Deserialize)]
+struct LinkApprove {
+    sealed_key: String,
+}
+
+/// The signed-in device hands over the account key sealed to the TV's key.
+async fn link_approve(
+    State(st): State<AppState>,
+    me: Authed,
+    Json(req): Json<LinkApprove>,
+) -> ApiResult<StatusCode> {
+    if req.sealed_key.len() > 512 {
+        return Err(bad("sealed_key_too_long"));
+    }
+    let res = sqlx::query(
+        "UPDATE link_codes SET sealed_key = $2
+         WHERE user_id = $1 AND claim_hash IS NOT NULL AND expires_at >= $3",
+    )
+    .bind(me.user)
+    .bind(&req.sealed_key)
+    .bind(now())
+    .execute(&st.db)
+    .await?;
+    if res.rows_affected() == 1 {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND, "no_such_code"))
+    }
+}
+
+#[derive(Deserialize)]
+struct LinkPoll {
+    claim: String,
+}
+
+/// The TV waits: 202 until approved, then its token and the sealed key.
+async fn link_poll(State(st): State<AppState>, Json(req): Json<LinkPoll>) -> ApiResult<Response> {
+    let hash = sha(&[req.claim.trim().as_bytes()]);
+    let row: Option<(i64, i64, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT user_id, expires_at, device_name, public_key, sealed_key
+         FROM link_codes WHERE claim_hash = $1",
     )
     .bind(&hash)
     .fetch_optional(&st.db)
     .await?;
-    let Some((name, public_key, expires, approved, sealed_key)) = row else {
+    let Some((user, expires, name, public_key, sealed)) = row else {
         return Err(ApiError(StatusCode::GONE, "expired"));
     };
-    let Some(user) = approved else {
+    let Some(sealed) = sealed else {
         if expires < now() {
             return Err(ApiError(StatusCode::GONE, "expired"));
         }
         return Ok((StatusCode::ACCEPTED, Json(json!({ "status": "pending" }))).into_response());
     };
-    // Claim it once.
-    let claimed = sqlx::query("DELETE FROM device_codes WHERE device_code_hash = $1")
+    let claimed = sqlx::query("DELETE FROM link_codes WHERE claim_hash = $1")
         .bind(&hash)
         .execute(&st.db)
         .await?;
@@ -589,59 +681,9 @@ async fn device_poll(
         user_id: user,
         device_id,
         new_account: false,
-        sealed_key,
+        sealed_key: Some(sealed),
     })
     .into_response())
-}
-
-async fn device_pending(
-    State(st): State<AppState>,
-    _me: Authed,
-    Path(code): Path<String>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let row: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT name, public_key FROM device_codes
-         WHERE user_code = $1 AND expires_at >= $2 AND approved_user IS NULL",
-    )
-    .bind(code.trim().to_uppercase())
-    .bind(now())
-    .fetch_optional(&st.db)
-    .await?;
-    let (name, public_key) = row.ok_or(ApiError(StatusCode::NOT_FOUND, "no_such_code"))?;
-    Ok(Json(
-        json!({ "device_name": name, "public_key": public_key }),
-    ))
-}
-
-#[derive(Deserialize)]
-struct DeviceApprove {
-    user_code: String,
-    sealed_key: Option<String>,
-}
-
-async fn device_approve(
-    State(st): State<AppState>,
-    me: Authed,
-    Json(req): Json<DeviceApprove>,
-) -> ApiResult<StatusCode> {
-    if req.sealed_key.as_ref().is_some_and(|k| k.len() > 512) {
-        return Err(bad("sealed_key_too_long"));
-    }
-    let res = sqlx::query(
-        "UPDATE device_codes SET approved_user = $1, sealed_key = $2
-         WHERE user_code = $3 AND expires_at >= $4 AND approved_user IS NULL",
-    )
-    .bind(me.user)
-    .bind(&req.sealed_key)
-    .bind(req.user_code.trim().to_uppercase())
-    .bind(now())
-    .execute(&st.db)
-    .await?;
-    if res.rows_affected() == 1 {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError(StatusCode::NOT_FOUND, "no_such_code"))
-    }
 }
 
 async fn logout(State(st): State<AppState>, me: Authed) -> ApiResult<StatusCode> {
@@ -876,9 +918,6 @@ mod tests {
 
     #[test]
     fn codes() {
-        let c = user_code();
-        assert_eq!(c.len(), 9);
-        assert_eq!(&c[4..5], "-");
         assert_eq!(random_hex(32).len(), 64);
         assert_eq!(parse_tag(Some(&HeaderValue::from_static("\"7\""))), Some(7));
         assert_eq!(

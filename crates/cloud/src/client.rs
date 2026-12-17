@@ -37,6 +37,16 @@ pub enum Blob {
     },
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkStatus {
+    Waiting,
+    Claimed {
+        device_name: String,
+        public_key: String,
+    },
+    Expired,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Put {
     Saved(i64),
@@ -149,6 +159,73 @@ impl Client {
             .send()
             .await?;
         Ok(Self::check(res).await?.json().await?)
+    }
+
+    /// Signed-in device: a 6-digit code (5 minutes) to sign in a TV.
+    pub async fn link_create(&self) -> Result<String> {
+        let res = self.req(Method::POST, "/v1/link/create").send().await?;
+        let v: serde_json::Value = Self::check(res).await?.json().await?;
+        Ok(v["code"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Signed-in device: whether a TV typed the code (its name and key).
+    pub async fn link_status(&self) -> Result<LinkStatus> {
+        let res = self.req(Method::GET, "/v1/link/status").send().await?;
+        let v: serde_json::Value = Self::check(res).await?.json().await?;
+        Ok(match v["state"].as_str() {
+            Some("claimed") => LinkStatus::Claimed {
+                device_name: v["device_name"].as_str().unwrap_or("TV").to_owned(),
+                public_key: v["public_key"].as_str().unwrap_or_default().to_owned(),
+            },
+            Some("waiting") => LinkStatus::Waiting,
+            _ => LinkStatus::Expired,
+        })
+    }
+
+    pub async fn link_approve(&self, sealed_key: &str) -> Result<()> {
+        let res = self
+            .req(Method::POST, "/v1/link/approve")
+            .json(&json!({ "sealed_key": sealed_key }))
+            .send()
+            .await?;
+        Self::check(res).await?;
+        Ok(())
+    }
+
+    /// New device: claim a code with this device's public key.
+    pub async fn link_claim(
+        &self,
+        code: &str,
+        device_name: &str,
+        public_key: &str,
+    ) -> Result<String> {
+        let res = self
+            .req(Method::POST, "/v1/link/claim")
+            .json(&json!({ "code": code, "device_name": device_name, "public_key": public_key }))
+            .send()
+            .await?;
+        let v: serde_json::Value = Self::check(res).await?.json().await?;
+        Ok(v["claim"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// New device: `None` until the signed-in device approves.
+    pub async fn link_poll(&self, claim: &str) -> Result<Option<SignIn>> {
+        let res = self
+            .req(Method::POST, "/v1/link/poll")
+            .json(&json!({ "claim": claim }))
+            .send()
+            .await?;
+        if res.status() == StatusCode::ACCEPTED {
+            return Ok(None);
+        }
+        Ok(Some(Self::check(res).await?.json().await?))
+    }
+
+    /// The account's email.
+    pub async fn account_email(&self) -> Result<String> {
+        let res = self.req(Method::GET, "/v1/account").send().await?;
+        let v: serde_json::Value = Self::check(res).await?.json().await?;
+        Ok(v["email"].as_str().unwrap_or_default().to_owned())
     }
 
     /// Forget this device on the server.

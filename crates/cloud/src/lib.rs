@@ -16,8 +16,8 @@ pub mod client;
 pub mod crypto;
 pub mod sync;
 
-pub use client::{Blob, Client, Put, SignIn};
-pub use crypto::{AccountKey, PasswordKeys, RecoveryKey};
+pub use client::{Blob, Client, LinkStatus, Put, SignIn};
+pub use crypto::{AccountKey, DeviceKey, PasswordKeys, RecoveryKey};
 
 /// The hosted server. Self-hosters set their own (Settings, or
 /// `NITEBOX_SYNC_URL`).
@@ -49,11 +49,14 @@ fn server_message(status: &u16, code: &str) -> String {
         "locked" => "Too many wrong passwords. Try again in 15 minutes".into(),
         "email_taken" => "That email already has an account".into(),
         "wrong_or_expired_code" => "Wrong or expired code".into(),
+        "no_such_code" => "The code expired. Make a new one".into(),
         "wait_before_resending" => "Wait a few seconds before asking for another code".into(),
         "too_many_codes" => "Too many codes asked for. Try again in an hour".into(),
         "email_failed" => "The code couldn't be emailed. Try again later".into(),
         "unauthorized" => "Signed out on the server. Sign in again".into(),
         "too_large" => "Too much data to sync".into(),
+        "too_many_tries" => "Too many wrong codes. Try again in 10 minutes".into(),
+        "expired" => "The code expired. Make a new one".into(),
         _ => format!("Sync server error {status} ({code})"),
     }
 }

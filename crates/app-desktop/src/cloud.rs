@@ -18,7 +18,7 @@ use mp_cloud::{AccountKey, Client, PasswordKeys};
 use mp_core::settings::account::AccountMode;
 use tokio::sync::mpsc;
 
-use mp_cloud::{Blob, Put};
+use mp_cloud::{Blob, DeviceKey, LinkStatus, Put};
 use mp_pairing::merge::{self, Base, SyncData};
 use mp_pairing::{AppSource, Section, Side, SyncSource};
 
@@ -29,6 +29,9 @@ const ACCOUNT_KEY: &str = "nitebox-cloud/account-key";
 const EVERY: Duration = Duration::from_secs(10 * 60);
 /// Wait after playback stops before syncing, so quick stops coalesce.
 const SOON: Duration = Duration::from_secs(5);
+/// How often to check for (or wait on) a TV sign-in code.
+const LINK_POLL: Duration = Duration::from_secs(2);
+const LINK_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// A password, kept out of logs.
 #[derive(Clone, PartialEq)]
@@ -59,6 +62,10 @@ pub enum Request {
     },
     /// Sync shortly (playback stopped).
     SyncSoon,
+    /// Show a code to sign in a TV, and hand it the key when it's typed.
+    LinkTv,
+    /// On the TV: the code from a signed-in device.
+    LinkCode(String),
     /// Turn syncing sign-ins on or off.
     ShareSignins(bool),
     /// Replace the recovery key and show the new one.
@@ -80,6 +87,10 @@ pub enum Event {
     Synced(String),
     SignedOut,
     Failed(String),
+    /// The code for the TV to type.
+    LinkCode(String),
+    /// This device signed in.
+    LinkDone(String),
 }
 
 /// The sync server in use.
@@ -92,6 +103,9 @@ pub fn server_url(services: &Services) -> String {
 }
 
 fn device_name() -> String {
+    if cfg!(target_os = "android") {
+        return "Android TV".into();
+    }
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "Nitebox PC".into())
@@ -112,6 +126,8 @@ struct Worker {
     client: Client,
     key: Option<AccountKey>,
     pending: Pending,
+    /// Showing a TV code until then.
+    linking: Option<tokio::time::Instant>,
 }
 
 pub fn spawn(services: Services) -> (std_mpsc::Sender<Request>, std_mpsc::Receiver<Event>) {
@@ -165,20 +181,30 @@ async fn run(
         events,
         key,
         pending: Pending::default(),
+        linking: None,
     };
     let mut next = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
+        let wake = match w.linking {
+            Some(_) => next.min(tokio::time::Instant::now() + LINK_POLL),
+            None => next,
+        };
         let req = tokio::select! {
             r = rx.recv() => match r {
                 Some(r) => Some(r),
                 None => return,
             },
-            _ = tokio::time::sleep_until(next) => None,
+            _ = tokio::time::sleep_until(wake) => None,
         };
         match req {
             None => {
-                next = tokio::time::Instant::now() + EVERY;
-                w.sync(false).await;
+                if w.linking.is_some() {
+                    w.link_tick().await;
+                }
+                if tokio::time::Instant::now() >= next {
+                    next = tokio::time::Instant::now() + EVERY;
+                    w.sync(false).await;
+                }
             }
             Some(Request::SyncSoon) => {
                 next = next.min(tokio::time::Instant::now() + SOON);
@@ -224,6 +250,19 @@ impl Worker {
             }
             Request::Sync { manual } => self.sync(manual).await,
             Request::SyncSoon => {}
+            Request::LinkTv => {
+                if self.key.is_none() {
+                    return self.send(Event::Failed("Not signed in to cloud sync".into()));
+                }
+                match self.client.link_create().await {
+                    Ok(code) => {
+                        self.linking = Some(tokio::time::Instant::now() + LINK_TTL);
+                        self.send(Event::LinkCode(code));
+                    }
+                    Err(e) => self.send(Event::Failed(e.to_string())),
+                }
+            }
+            Request::LinkCode(code) => self.link_claim(code).await,
             Request::ShareSignins(on) => {
                 if let Ok(mut a) = self.services.account.lock() {
                     let _ = a.update(|a| a.sync_signins = on);
@@ -249,6 +288,7 @@ impl Worker {
                 self.send(Event::SignedOut);
             }
             Request::Cancel => {
+                self.linking = None;
                 if self.key.is_none() && self.pending.token.is_some() {
                     // Signed in on the server but never finished: drop it.
                     let _ = self.client.logout().await;
@@ -306,6 +346,85 @@ impl Worker {
                 self.send(Event::Failed(e.to_string()));
             }
         }
+    }
+
+    /// Signed-in device: check whether the TV typed the code; if so, seal
+    /// the account key to the TV's key.
+    async fn link_tick(&mut self) {
+        let (Some(deadline), Some(key)) = (self.linking, self.key.clone()) else {
+            self.linking = None;
+            return;
+        };
+        if tokio::time::Instant::now() >= deadline {
+            self.linking = None;
+            return self.send(Event::Failed("The code expired. Make a new one".into()));
+        }
+        match self.client.link_status().await {
+            Ok(LinkStatus::Waiting) => {}
+            Ok(LinkStatus::Claimed {
+                device_name,
+                public_key,
+            }) => {
+                self.linking = None;
+                let r = match key.seal_for(&public_key) {
+                    Ok(sealed) => self.client.link_approve(&sealed).await,
+                    Err(e) => Err(e),
+                };
+                match r {
+                    Ok(()) => self.send(Event::LinkDone(device_name)),
+                    Err(e) => self.send(Event::Failed(e.to_string())),
+                }
+            }
+            Ok(LinkStatus::Expired) => {
+                self.linking = None;
+                self.send(Event::Failed("The code expired. Make a new one".into()));
+            }
+            Err(e) => tracing::warn!("TV sign-in status: {e}"),
+        }
+    }
+
+    /// New device: sign in with a code from a signed-in device.
+    async fn link_claim(&mut self, code: String) {
+        self.pending = Pending::default();
+        self.client = Client::new(&server_url(&self.services), None);
+        let dk = DeviceKey::generate();
+        let claim = match self
+            .client
+            .link_claim(&code, &device_name(), &dk.public_base64())
+            .await
+        {
+            Ok(c) => c,
+            Err(e) => return self.send(Event::Failed(e.to_string())),
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+        while tokio::time::Instant::now() < deadline {
+            match self.client.link_poll(&claim).await {
+                Ok(None) => tokio::time::sleep(LINK_POLL).await,
+                Ok(Some(signed)) => {
+                    let key = match signed.sealed_key.as_deref().map(|s| dk.open(s)) {
+                        Some(Ok(k)) => k,
+                        _ => {
+                            return self.send(Event::Failed(
+                                "The key couldn't be opened. Try again".into(),
+                            ));
+                        }
+                    };
+                    self.client.set_token(Some(signed.token.clone()));
+                    self.pending.email = self.client.account_email().await.ok();
+                    if let Err(e) = self.finish(signed.token, signed.device_id, key) {
+                        return self.send(Event::Failed(e));
+                    }
+                    self.pending = Pending::default();
+                    self.send(Event::SignedIn);
+                    self.sync(false).await;
+                    return;
+                }
+                Err(e) => return self.send(Event::Failed(e.to_string())),
+            }
+        }
+        self.send(Event::Failed(
+            "The other device didn't answer. Make a new code and try again".into(),
+        ));
     }
 
     /// Keep the token and key, and switch the account to cloud.

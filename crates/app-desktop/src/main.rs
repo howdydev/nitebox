@@ -1026,6 +1026,8 @@ impl App {
             E::Synced(msg) => p.cloud_synced(msg),
             E::SignedOut => p.cloud_signed_out(account),
             E::Failed(msg) => p.cloud_failed(msg),
+            E::LinkCode(code) => p.cloud_link_code(code),
+            E::LinkDone(name) => p.cloud_link_done(name),
         }
         self.render_settings(ui);
     }

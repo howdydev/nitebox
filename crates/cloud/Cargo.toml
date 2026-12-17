@@ -18,4 +18,5 @@ flate2 = "1.0"
 sha2 = "0.10"
 base64 = "0.22"
 argon2 = "0.5"
+crypto_box = { version = "0.9", features = ["seal"] }
 

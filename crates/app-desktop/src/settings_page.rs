@@ -423,6 +423,8 @@ pub enum CloudStep {
     ShowRecovery,
     /// Signed in: Sync now / Sign out / Close.
     Manage,
+    /// Showing a code for a TV to type.
+    LinkTv,
 }
 
 /// What an About dialog is about.
@@ -1338,6 +1340,7 @@ impl SettingsPage {
                     | CloudStep::Password
                     | CloudStep::ConfirmPassword
                     | CloudStep::Recovery
+                    | CloudStep::LinkTv
             )
         ) {
             return vec![Action::CloudAccount(crate::cloud::Request::Cancel)];
@@ -1369,10 +1372,14 @@ impl SettingsPage {
                     vec![Action::CloudAccount(C::Sync { manual: true })]
                 }
                 1 => {
+                    self.cloud_busy("Making a code…");
+                    vec![Action::CloudAccount(C::LinkTv)]
+                }
+                2 => {
                     self.cloud_busy("Making a new recovery key…");
                     vec![Action::CloudAccount(C::NewRecoveryKey)]
                 }
-                2 => {
+                3 => {
                     self.cloud_busy("Signing out…");
                     vec![Action::CloudAccount(C::SignOut)]
                 }
@@ -1463,7 +1470,17 @@ impl SettingsPage {
             }
             let password = key.to_owned();
             let short = password.chars().count() < mp_cloud::PasswordKeys::MIN_LEN;
+            let digits: String = text
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != '-')
+                .collect();
             let req = match step {
+                CloudStep::Email
+                    if digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit()) =>
+                {
+                    d.body = "Signing in…".into();
+                    C::LinkCode(digits)
+                }
                 CloudStep::Email => {
                     if !text.contains('@') {
                         d.error = true;
@@ -1500,7 +1517,9 @@ impl SettingsPage {
                     }
                 }
                 CloudStep::Recovery => C::Recovery(text),
-                CloudStep::ShowRecovery | CloudStep::Manage => return Vec::new(),
+                CloudStep::ShowRecovery | CloudStep::Manage | CloudStep::LinkTv => {
+                    return Vec::new();
+                }
             };
             d.busy = true;
             d.error = false;
@@ -1609,6 +1628,7 @@ impl SettingsPage {
                         ),
                         buttons: vec![
                             "Sync now".into(),
+                            "Sign in a TV".into(),
                             "New recovery key".into(),
                             "Sign out".into(),
                             "Close".into(),
@@ -2126,7 +2146,7 @@ impl SettingsPage {
             cloud: Some(CloudStep::Email),
             title: "Sign in to cloud sync".into(),
             body: if error.is_empty() {
-                "Free and optional. Enter your email to sign in or create an account. It isn't checked, only used if you forget your password. Your library and progress are end-to-end encrypted.".into()
+                "Free and optional. Enter your email to sign in or create an account (it isn't checked, only used if you forget your password), or the 6-digit code from Sign in a TV on a device that's signed in. Your library and progress are end-to-end encrypted.".into()
             } else {
                 error.clone()
             },
@@ -2238,6 +2258,26 @@ impl SettingsPage {
                 ..Default::default()
             });
         }
+    }
+
+    /// The code for a TV to type.
+    pub fn cloud_link_code(&mut self, code: String) {
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::LinkTv),
+            title: "Sign in a TV".into(),
+            body: "On the TV, open Settings > Accounts > Sign in and type this code. It works once, for 5 minutes. Keep this open until the TV is signed in.".into(),
+            code,
+            busy: true,
+            ..Default::default()
+        });
+    }
+
+    pub fn cloud_link_done(&mut self, name: String) {
+        self.dialog = Some(Dialog {
+            title: "TV signed in".into(),
+            body: format!("{name} is signed in to your account and syncing."),
+            ..Default::default()
+        });
     }
 
     /// A manual sync finished.
