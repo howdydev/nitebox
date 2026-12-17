@@ -4,6 +4,7 @@
 
 use mp_core::debrid::{DebridProvider, ProviderKind, alldebrid, premiumize, realdebrid, torbox};
 use mp_core::library::Library;
+use mp_core::settings::account::AccountStore;
 use mp_core::settings::secrets::{Account, DebridService, SecretStore, default_store};
 use mp_core::settings::{Accounts, AppConfig, Paths, Settings, SettingsStore};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,8 @@ pub struct Services {
     /// [`Services::app_config`] for the keys in effect.
     pub config: AppConfig,
     pub library: Option<Arc<Library>>,
+    /// Guest mode (default, everything local) or the cloud sync account.
+    pub account: Arc<Mutex<AccountStore>>,
 }
 
 impl Services {
@@ -39,6 +42,11 @@ impl Services {
                     .expect("temporary settings file")
             }
         };
+        let existing_install = !matches!(
+            settings.outcome(),
+            mp_core::settings::settings::LoadOutcome::Fresh
+        );
+        let account = AccountStore::open(paths.account_file(), existing_install);
         let (store, accounts_persistent) = default_store();
         let config = AppConfig::load(&paths.config_dir).unwrap_or_else(|e| {
             tracing::warn!("app config: {e}");
@@ -59,7 +67,16 @@ impl Services {
             accounts_persistent,
             config,
             library,
+            account: Arc::new(Mutex::new(account)),
         }
+    }
+
+    /// The account state (Guest unless signed in to cloud sync).
+    pub fn account(&self) -> mp_core::settings::account::Account {
+        self.account
+            .lock()
+            .map(|a| a.get().clone())
+            .unwrap_or_default()
     }
 
     pub fn settings(&self) -> Settings {

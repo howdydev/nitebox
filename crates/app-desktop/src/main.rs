@@ -600,6 +600,7 @@ impl App {
         page.crash_count = crash::count(&self.crash_dir);
         page.crash_new = self.crash_new.len();
         page.persistent = svc.accounts_persistent;
+        page.account = svc.account();
         page.torrent_compiled_in = mp_core::torrent::TorrentEngine::is_compiled_in();
         page.devices = self.devices_state.clone();
         page.addons = Self::addon_views();

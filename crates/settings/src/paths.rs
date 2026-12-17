@@ -84,6 +84,11 @@ impl Paths {
         self.config_dir.join("settings.json")
     }
 
+    /// Guest mode or the cloud account ([`crate::account`]).
+    pub fn account_file(&self) -> PathBuf {
+        self.config_dir.join(crate::account::ACCOUNT_FILE_NAME)
+    }
+
     pub fn app_config_file(&self) -> PathBuf {
         self.config_dir.join(crate::config::CONFIG_FILE_NAME)
     }

@@ -8,12 +8,15 @@
 //! - [`config`]: developer-supplied API keys ([`AppConfig`]) from the
 //!   environment or an untracked config file, never from the repository.
 //! - [`paths`]: where all of it lives on disk.
+//! - [`account`]: Guest mode or the cloud sync account (local only).
 
+pub mod account;
 pub mod config;
 pub mod paths;
 pub mod secrets;
 pub mod settings;
 
+pub use account::{Account, AccountMode, AccountStore};
 pub use config::AppConfig;
 pub use paths::Paths;
 pub use secrets::{Accounts, MemoryStore, SecretError, SecretStore};

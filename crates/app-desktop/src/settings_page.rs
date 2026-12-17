@@ -18,6 +18,8 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowId {
+    /// Guest mode or the Nitebox cloud sync account.
+    NiteboxAccount,
     Debrid(DebridService),
     Trakt,
     Torrent,
@@ -490,6 +492,8 @@ pub enum AccountAction {
 
 pub struct SettingsPage {
     pub settings: Settings,
+    /// Guest mode (default) or the cloud sync account.
+    pub account: mp_core::settings::account::Account,
     /// Signed-in accounts and their user names, if known.
     pub signed_in: HashMap<Target, Option<String>>,
     pub focus: usize,
@@ -530,6 +534,7 @@ impl SettingsPage {
     pub fn new(settings: Settings, signed_in: HashMap<Target, Option<String>>) -> Self {
         Self {
             settings,
+            account: Default::default(),
             signed_in,
             focus: 0,
             dialog: None,
@@ -577,6 +582,7 @@ impl SettingsPage {
         use DebridService as D;
         match section {
             Section::Accounts => vec![
+                (RowId::NiteboxAccount, "Nitebox account"),
                 (RowId::Debrid(D::RealDebrid), "Debrid services"),
                 (RowId::Debrid(D::AllDebrid), ""),
                 (RowId::Debrid(D::Premiumize), ""),
@@ -732,6 +738,41 @@ impl SettingsPage {
         };
         match id {
             RowId::Key(_) => unreachable!("handled above"),
+            RowId::NiteboxAccount => {
+                let a = &self.account;
+                let (label, value, detail, on) = if a.is_guest() {
+                    (
+                        "Guest mode",
+                        if crate::experimental::enabled() {
+                            "Sign in"
+                        } else {
+                            ""
+                        },
+                        "No account needed. Everything stays on this device",
+                        false,
+                    )
+                } else {
+                    (
+                        "Cloud sync",
+                        "Sign out",
+                        a.email.as_deref().unwrap_or("Signed in"),
+                        true,
+                    )
+                };
+                RowView {
+                    section,
+                    label: label.into(),
+                    value: value.into(),
+                    detail: detail.into(),
+                    // Sign-in isn't released yet: an info row until it is.
+                    kind: if crate::experimental::enabled() || on {
+                        2
+                    } else {
+                        3
+                    },
+                    on,
+                }
+            }
             RowId::Debrid(d) => {
                 let t = Target::Debrid(d);
                 let (value, mut detail, on) = self.account(t);
@@ -1433,6 +1474,19 @@ impl SettingsPage {
             self.version_taps = 0;
         }
         match self.row() {
+            RowId::NiteboxAccount => {
+                let body = if self.account.is_guest() {
+                    "A free Nitebox account will sync your add-ons, settings, watchlist and progress between your PC and TV, end-to-end encrypted. It's coming soon. Until then Nitebox works fully in Guest mode, with everything kept on this device."
+                } else {
+                    "Signing out of cloud sync is coming with cloud sync itself."
+                };
+                self.dialog = Some(Dialog {
+                    title: "Nitebox account".into(),
+                    body: body.into(),
+                    ..Default::default()
+                });
+                Vec::new()
+            }
             RowId::Version => {
                 if crate::experimental::forced() {
                     return Vec::new();
@@ -1643,7 +1697,8 @@ impl SettingsPage {
         let s = &mut self.settings;
         let mut engine = false;
         match row {
-            RowId::AddAddon
+            RowId::NiteboxAccount
+            | RowId::AddAddon
             | RowId::PlayLink
             | RowId::MyFiles
             | RowId::CloudItem(_)
@@ -2461,6 +2516,18 @@ mod tests {
             p.command(Command::Down);
         }
         assert_eq!(p.row(), RowId::PauseMinimized);
+    }
+
+    #[test]
+    fn guest_mode_by_default() {
+        let mut p = page();
+        assert_eq!(p.rows()[0].0, RowId::NiteboxAccount);
+        row(&mut p, RowId::NiteboxAccount);
+        assert_eq!(p.views()[p.focus].label, "Guest mode");
+        assert!(p.command(Command::Activate).1.is_empty());
+        assert!(p.dialog.is_some(), "explains cloud sync is coming");
+        p.command(Command::Activate);
+        assert!(p.dialog.is_none());
     }
 
     #[test]
