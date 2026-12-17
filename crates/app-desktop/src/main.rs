@@ -126,6 +126,8 @@ struct App {
     prefs: Prefs,
     /// The window was minimised at the last tick.
     was_minimized: bool,
+    /// The window was fullscreen at the last tick.
+    last_full: Option<bool>,
     /// The detail page, over the home screen.
     detail: Option<Detail>,
     /// Episode thumbnails for the detail page, by episode index.
@@ -185,6 +187,11 @@ impl App {
             self.apply(&ui, fx);
             self.render_player(&ui);
             return handled;
+        }
+        // F11 (and F) outside the player: the window, like the nav button.
+        if cmd == Command::Fullscreen {
+            toggle_fullscreen(&ui);
+            return true;
         }
         if let Some(p) = self.settings.as_mut() {
             let (handled, actions) = p.command(cmd);
@@ -408,6 +415,7 @@ impl App {
                 self.open_search(ui);
             }
             HomeAction::Settings => self.open_settings(ui),
+            HomeAction::Fullscreen => toggle_fullscreen(ui),
             HomeAction::Play { item, episode } => self.choose_source(ui, item, episode),
             HomeAction::Details {
                 item,
@@ -2314,7 +2322,7 @@ impl App {
                 Effect::SetMute(m) => self.player.set_mute(m),
                 Effect::SetSpeed(s) => self.player.set_speed(s),
                 Effect::SetFullscreen(f) => {
-                    ui.window().set_fullscreen(f);
+                    set_fullscreen(ui, f);
                     Ok(())
                 }
                 Effect::PlayEpisode(i) => {
@@ -2383,6 +2391,18 @@ impl App {
         self.last_tick = now;
         let Some(ui) = self.ui() else { return };
         self.update_discord();
+        // Fullscreen can also change outside the app's buttons (the OS).
+        let full = ui.window().is_fullscreen();
+        if full != ui.global::<HomeBridge>().get_fullscreen() {
+            ui.global::<HomeBridge>().set_fullscreen(full);
+        }
+        if let Some(s) = self.session.as_mut()
+            && s.fullscreen != full
+            && Some(full) != self.last_full
+        {
+            s.fullscreen = full;
+        }
+        self.last_full = Some(full);
         if self.session.is_none() {
             self.was_minimized = false;
             return;
@@ -2863,6 +2883,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         discord_id: services.discord_client_id(),
         prefs: Prefs::of(&services.settings()),
         was_minimized: false,
+        last_full: None,
         detail: None,
         detail_thumbs: HashMap::new(),
         thumbs_requested: HashSet::new(),
@@ -3433,6 +3454,15 @@ fn track_choice(t: &TrackInfo) -> session::Track {
         detail.push("Online".into());
     }
     session::Track::new(Some(t.id), label, detail.join(" · "))
+}
+
+fn set_fullscreen(ui: &AppWindow, on: bool) {
+    ui.window().set_fullscreen(on);
+    ui.global::<HomeBridge>().set_fullscreen(on);
+}
+
+fn toggle_fullscreen(ui: &AppWindow) {
+    set_fullscreen(ui, !ui.window().is_fullscreen());
 }
 
 /// Settings the player tick needs.

@@ -296,6 +296,8 @@ export global SourceList {
 }
 
 export global HomeBridge {
+    // The window is fullscreen (the nav bar's toggle shows "exit").
+    in property <bool> fullscreen;
     // "See all" on the row in this focus lane.
     callback see-all(int);
     // A navigation key pressed while the URL field has keyboard focus

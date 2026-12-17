@@ -20,7 +20,7 @@ pub const TAB_MOVIES: usize = 2;
 pub const TAB_SERIES: usize = 3;
 pub const TAB_LIBRARY: usize = 4;
 /// Nav lane: the tabs, then search and settings.
-pub const NAV_LEN: usize = TABS.len() + 2;
+pub const NAV_LEN: usize = TABS.len() + 3;
 pub const HERO_BUTTONS: usize = 3;
 /// In the empty state: the manifest URL field (col 0) and Install (col 1).
 pub const EMPTY_LANE: usize = FIRST_ROW_LANE;
@@ -172,6 +172,8 @@ pub enum HomeAction {
         genre: Option<String>,
     },
     Settings,
+    /// Enter or leave fullscreen.
+    Fullscreen,
 }
 
 pub struct Home {
@@ -904,7 +906,8 @@ impl Home {
                 HomeAction::None
             }
             NAV_LANE if f.col == TABS.len() => HomeAction::Search,
-            NAV_LANE if f.col == TABS.len() + 1 => HomeAction::Settings,
+            NAV_LANE if f.col == TABS.len() + 1 => HomeAction::Fullscreen,
+            NAV_LANE if f.col == TABS.len() + 2 => HomeAction::Settings,
             NAV_LANE => {
                 tracing::info!("this tab is not implemented yet");
                 HomeAction::None

@@ -1,5 +1,5 @@
 import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion } from "../theme/tokens.slint";
-import { FocusState, FocusScopeId } from "../theme/types.slint";
+import { FocusState, FocusScopeId, HomeBridge } from "../theme/types.slint";
 import { Icon, BrandMark } from "icons.slint";
 import { IconButton } from "buttons.slint";
 
@@ -54,8 +54,9 @@ component NavTab {
     }
 }
 
-// Top bar: brand on the left, page tabs, and search / settings on the right.
-// Focus lane 0 of the home scope: tabs first, then the two icon buttons.
+// Top bar: brand on the left, page tabs, and search / fullscreen /
+// settings on the right. Focus lane 0 of the home scope: tabs first, then
+// the three icon buttons.
 export component NavBar {
     in property <[string]> tabs;
     in property <int> active-tab;
@@ -118,13 +119,26 @@ export component NavBar {
             alignment: center;
             horizontal-stretch: 0;
             IconButton {
-                icon: "settings";
+                icon: HomeBridge.fullscreen ? "windowed" : "fullscreen";
                 diameter: Sizes.control-sm;
                 icon-size: Sizes.icon-sm;
                 glass: false;
                 focused: FocusState.is(FocusScopeId.home, root.lane, root.tabs.length + 1);
                 hovered => { FocusState.hover(FocusScopeId.home, root.lane, root.tabs.length + 1); }
                 clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.tabs.length + 1); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            IconButton {
+                icon: "settings";
+                diameter: Sizes.control-sm;
+                icon-size: Sizes.icon-sm;
+                glass: false;
+                focused: FocusState.is(FocusScopeId.home, root.lane, root.tabs.length + 2);
+                hovered => { FocusState.hover(FocusScopeId.home, root.lane, root.tabs.length + 2); }
+                clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.tabs.length + 2); }
             }
         }
     }

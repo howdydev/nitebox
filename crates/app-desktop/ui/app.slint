@@ -92,6 +92,7 @@ export component AppWindow inherits Window {
         key-pressed(event) => {
             if (event.modifiers.control && !event.modifiers.alt && (event.text == "f" || event.text == "F")) { return root.open-search() ? accept : reject; }
             if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) { return reject; }
+            if (event.text == Key.F11) { return root.key(NavKey.fullscreen) ? accept : reject; }
             if (root.text-entry && event.text != Key.Escape && event.text != Key.Tab && event.text != Key.Backtab && root.type-text(event.text)) { return accept; }
             if (!root.text-entry && !root.player-open && event.text == "/") { return root.open-search() ? accept : reject; }
             if (event.text == Key.UpArrow) { return root.key(NavKey.up) ? accept : reject; }
