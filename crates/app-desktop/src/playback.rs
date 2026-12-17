@@ -296,7 +296,10 @@ impl JobCtx {
 
     fn addons(&self) -> Vec<InstalledAddon> {
         match AddonManager::open(crate::sources::data_dir(), self.http.clone()) {
-            Ok(m) => m.addons().iter().filter(|a| a.enabled).cloned().collect(),
+            Ok(m) => crate::builtin::with_builtin(m.addons().to_vec(), Some(&self.services))
+                .into_iter()
+                .filter(|a| a.enabled)
+                .collect(),
             Err(e) => {
                 tracing::warn!("add-ons: {e}");
                 Vec::new()

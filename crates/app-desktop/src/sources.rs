@@ -371,7 +371,7 @@ impl Worker {
             // Add-ons are read fresh each time: installs and toggles apply
             // to the next search.
             let addons = match AddonManager::open(&w.dir, w.http.clone()) {
-                Ok(m) => m.addons().to_vec(),
+                Ok(m) => crate::builtin::with_builtin(m.addons().to_vec(), w.services.as_ref()),
                 Err(e) => {
                     tracing::warn!("search: {e}");
                     Vec::new()
@@ -580,7 +580,12 @@ impl Worker {
 
     fn enabled_addons(&self) -> Result<Vec<mp_core::addons::InstalledAddon>, String> {
         let mgr = AddonManager::open(&self.dir, self.http.clone()).map_err(|e| e.to_string())?;
-        Ok(mgr.addons().iter().filter(|a| a.enabled).cloned().collect())
+        Ok(
+            crate::builtin::with_builtin(mgr.addons().to_vec(), self.services.as_ref())
+                .into_iter()
+                .filter(|a| a.enabled)
+                .collect(),
+        )
     }
 
     /// The richest meta any add-on has for this item (most episodes, then
@@ -748,7 +753,7 @@ impl Worker {
                 return;
             }
         };
-        let addons = mgr.addons().to_vec();
+        let addons = crate::builtin::with_builtin(mgr.addons().to_vec(), self.services.as_ref());
         if !addons.iter().any(|a| a.enabled) {
             send(Event::NoAddons);
             return;
@@ -808,6 +813,13 @@ impl Worker {
                 });
                 pages.push((ai, ci, title, src, tagged.value));
             }
+        }
+        // The built-in catalog answered: Cinemeta's rows would repeat it.
+        if pages
+            .iter()
+            .any(|(ai, ..)| addons[*ai].manifest.id == crate::builtin::ID)
+        {
+            pages.retain(|(ai, ..)| addons[*ai].manifest.id != crate::builtin::CINEMETA);
         }
         pages.sort_by_key(|(ai, ci, ..)| (*ai, *ci));
         for e in &errors {

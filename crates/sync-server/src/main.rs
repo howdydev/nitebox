@@ -15,11 +15,14 @@
 //! - `RESEND_API_KEY` and `MAIL_FROM` (optional): send password reset codes by
 //!   email through Resend. Without them, codes are written to the log
 //!   (for testing only).
+//! - `TMDB_API_KEY` (optional): turns on the built-in Nitebox catalog
+//!   (`/tmdb/...`, see `tmdb.rs`).
 //!
 //! The same binary is used for the hosted service and for self-hosting.
 
 mod api;
 mod mail;
+mod tmdb;
 
 use std::sync::Arc;
 
@@ -30,6 +33,7 @@ use sqlx::postgres::PgPoolOptions;
 pub struct AppState {
     pub db: sqlx::PgPool,
     pub mail: Arc<mail::Mailer>,
+    pub tmdb: Arc<tmdb::Tmdb>,
 }
 
 #[tokio::main]
@@ -55,6 +59,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         db: db.clone(),
         mail: Arc::new(mail::Mailer::from_env()),
+        tmdb: Arc::new(tmdb::Tmdb::from_env()),
     };
     tokio::spawn(api::cleanup_loop(db));
 
