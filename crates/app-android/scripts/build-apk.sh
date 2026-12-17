@@ -27,7 +27,9 @@ done
 : "${ANDROID_HOME:?set ANDROID_HOME}"
 : "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME}"
 : "${MPV_ANDROID_DIR:?set MPV_ANDROID_DIR (scripts/fetch-libmpv.sh)}"
-platform="${ANDROID_PLATFORM_DIR:-$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -1)}"
+# Newest released platform: skip previews and extensions (android-37 "DEV",
+# android-36-ext...), which would stamp a preview compile SDK on the APK.
+platform="${ANDROID_PLATFORM_DIR:-$(ls -d "$ANDROID_HOME"/platforms/android-* | grep -E '/android-[0-9]+$' | sort -V | tail -1)}"
 build_tools="${ANDROID_BUILD_TOOLS:-$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)}"
 export ANDROID_JAR="$platform/android.jar"   # Slint's Java helper builds against it
 
