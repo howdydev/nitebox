@@ -37,7 +37,7 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724
 crates/app-android/scripts/fetch-libmpv.sh          # -> third_party/mpv-android
 export MPV_ANDROID_DIR=$PWD/third_party/mpv-android
 crates/app-android/scripts/build-apk.sh arm64-v8a armeabi-v7a
-adb install -r crates/app-android/target/apk/media-player-debug.apk
+adb install -r crates/app-android/target/apk/ardeo-debug.apk
 adb logcat -s mediaplayer
 ```
 
@@ -47,8 +47,7 @@ an optimised build.
 
 The APK shows on the Android TV home screen (leanback launcher, 320x180
 banner in `android/res/drawable-xhdpi/banner.png`) and in a phone's app
-drawer. Package id: `io.github.howdydev.mediaplayer` (change it once the app
-has a name).
+drawer. Package id: `io.github.howdydev.ardeo`.
 
 ## Status and known gaps
 

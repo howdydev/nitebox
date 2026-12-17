@@ -604,7 +604,7 @@ struct Worker {
 impl Worker {
     async fn new(services: Services, events: std_mpsc::Sender<Event>) -> Self {
         let http = reqwest::Client::builder()
-            .user_agent(concat!("media-player/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Ardeo/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
         let agg = Aggregator::new(http.clone()).with_cache(ResponseCache::new(

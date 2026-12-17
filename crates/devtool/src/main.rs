@@ -47,7 +47,7 @@ aggregated over enabled add-ons:
   streams <type> <id> [--cached <hash,..>] [--codecs hevc,av1,h264]
   subtitles <type> <id>
 
-data dir defaults to the user's local app data folder (media-player).";
+data dir defaults to the user's local app data folder (Ardeo).";
 
 /// Options pulled out of the positional arguments.
 #[derive(Default)]
@@ -100,11 +100,11 @@ fn parse_args(args: Vec<String>) -> anyhow::Result<(Opts, Vec<String>)> {
     Ok((opts, pos))
 }
 
-/// `%LOCALAPPDATA%\media-player` on Windows, the XDG data dir elsewhere.
+/// `%LOCALAPPDATA%\Ardeo` on Windows, the XDG data dir elsewhere.
 fn default_data_dir() -> anyhow::Result<PathBuf> {
     Ok(dirs::data_local_dir()
         .context("no local data directory; pass --data-dir")?
-        .join("media-player"))
+        .join("Ardeo"))
 }
 
 fn is_url(s: &str) -> bool {

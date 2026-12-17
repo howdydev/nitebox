@@ -33,7 +33,7 @@ impl Services {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!("settings: {e}; using defaults in a temporary file");
-                SettingsStore::open(std::env::temp_dir().join("media-player-settings.json"))
+                SettingsStore::open(std::env::temp_dir().join("ardeo-settings.json"))
                     .expect("temporary settings file")
             }
         };

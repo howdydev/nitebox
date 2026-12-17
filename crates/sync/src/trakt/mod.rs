@@ -91,7 +91,7 @@ impl From<reqwest::Error> for TraktError {
     }
 }
 
-pub(crate) const USER_AGENT: &str = concat!("mp-media-player/", env!("CARGO_PKG_VERSION"));
+pub(crate) const USER_AGENT: &str = concat!("Ardeo/", env!("CARGO_PKG_VERSION"));
 
 pub(crate) fn default_client() -> reqwest::Client {
     reqwest::Client::builder()

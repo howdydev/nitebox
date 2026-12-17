@@ -8,7 +8,7 @@
 #   ANDROID_NDK_HOME  NDK r27 (see README: newer NDKs break armv7 bindgen)
 #   MPV_ANDROID_DIR   libmpv for Android (scripts/fetch-libmpv.sh)
 #   cargo-ndk         cargo install cargo-ndk
-# Output: target/apk/media-player-<profile>.apk, signed with a debug key.
+# Output: target/apk/ardeo-<profile>.apk, signed with a debug key.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 crate="$here/.."
@@ -77,7 +77,7 @@ if [ ! -f "$ks" ]; then
     -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
     -dname "CN=Android Debug,O=Android,C=US" >/dev/null
 fi
-apk="$out/media-player-$profile.apk"
+apk="$out/ardeo-$profile.apk"
 "$build_tools/apksigner" sign --ks "$ks" --ks-pass pass:android --key-pass pass:android \
   --out "$apk" "$stage/aligned.apk"
 "$build_tools/apksigner" verify "$apk"

@@ -2627,6 +2627,9 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
+    // Carry settings, add-ons and library over from the pre-Ardeo folders.
+    mp_settings::Paths::migrate_legacy();
+
     // The video is drawn with OpenGL, so require Slint's OpenGL renderer.
     // (On Android the platform is set up by `android_main` instead: Skia on
     // OpenGL ES.)

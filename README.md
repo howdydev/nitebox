@@ -1,7 +1,7 @@
-# media-player
+# Ardeo
 
-A fast, open-source media center written in Rust, with its own libmpv-based
-player. Windows first; an Android TV app is planned on the same core.
+Ardeo (Latin for "I glow") is a fast, open-source media center written in
+Rust, with its own libmpv-based player. Windows first; an Android TV app is planned on the same core.
 
 - Works with **Stremio-compatible add-ons** (the public add-on protocol).
 - **Ships no content sources.** No add-ons, catalogs, torrents or links are
@@ -29,7 +29,7 @@ cargo build --workspace
 cargo test --workspace
 cargo run -p devtool -- manifest <manifest-url>
 cargo run -p devtool -- catalog <manifest-url> <type> <catalog-id>
-cargo run -p app-desktop
+cargo run -p app-desktop        # builds target/<profile>/ardeo(.exe)
 ```
 
 The devtool also manages an add-on list (empty until you install something)
@@ -49,10 +49,14 @@ parallel (5 s timeout each), cache responses on disk according to their
 request. `streams` prints streams ranked by debrid-cached, resolution, size
 and codec, with badges.
 
+Settings live in `%APPDATA%\Ardeo` and the library, add-ons and caches in
+`%LOCALAPPDATA%\Ardeo`. On first start Ardeo moves data over from the older
+`MediaPlayer` / `media-player` folders and Credential Manager entries.
+
 Requires Rust (edition 2024), the MSVC build tools, and libmpv: see
 [third_party/README.md](third_party/README.md).
 
-`app-desktop [url-or-path]` plays a video with libmpv inside the Slint window
+`ardeo [url-or-path]` plays a video with libmpv inside the Slint window
 (defaults to the Big Buck Bunny trailer, (c) Blender Foundation, CC BY 3.0).
 Space or the on-screen button toggles pause.
 

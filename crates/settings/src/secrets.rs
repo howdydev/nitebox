@@ -13,8 +13,12 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// Prefix of every entry, so the app's entries group together in
-/// Credential Manager ("MediaPlayer/trakt").
-pub const SERVICE: &str = "MediaPlayer";
+/// Credential Manager ("Ardeo/trakt").
+pub const SERVICE: &str = "Ardeo";
+
+/// Prefix used before the app was named Ardeo. Entries found only there are
+/// moved to [`SERVICE`] the first time they are read.
+pub const LEGACY_SERVICE: &str = "MediaPlayer";
 
 /// Windows limits a credential blob to 2560 bytes; stay under it everywhere
 /// so behaviour doesn't differ by platform.
@@ -92,6 +96,7 @@ fn check_size(secret: &str) -> Result<(), SecretError> {
 pub struct KeyringStore {
     store: Arc<keyring_core::CredentialStore>,
     service: String,
+    legacy: Option<String>,
 }
 
 impl std::fmt::Debug for KeyringStore {
@@ -107,14 +112,22 @@ impl KeyringStore {
         Self {
             store,
             service: service.into(),
+            legacy: None,
         }
+    }
+
+    /// Also look under an older service prefix: a secret found only there
+    /// is copied to the current prefix and the old entry removed.
+    pub fn with_legacy(mut self, service: impl Into<String>) -> Self {
+        self.legacy = Some(service.into());
+        self
     }
 
     /// The operating system's store: Windows Credential Manager.
     #[cfg(windows)]
     pub fn os() -> Result<Self, SecretError> {
         let store = windows_native_keyring_store::Store::new().map_err(map_err)?;
-        Ok(Self::new(store, SERVICE))
+        Ok(Self::new(store, SERVICE).with_legacy(LEGACY_SERVICE))
     }
 
     /// Android: SharedPreferences encrypted with a Keystore key. Needs
@@ -122,7 +135,7 @@ impl KeyringStore {
     #[cfg(target_os = "android")]
     pub fn os() -> Result<Self, SecretError> {
         let store = android_native_keyring_store::Store::new().map_err(map_err)?;
-        Ok(Self::new(store, SERVICE))
+        Ok(Self::new(store, SERVICE).with_legacy(LEGACY_SERVICE))
     }
 
     /// No OS store is wired up on this platform yet.
@@ -134,8 +147,33 @@ impl KeyringStore {
     }
 
     fn entry(&self, key: &str) -> Result<keyring_core::Entry, SecretError> {
-        keyring_core::Entry::new_in_store(&self.store, &format!("{}/{key}", self.service), key)
-            .map_err(map_err)
+        Self::entry_in(&self.store, &self.service, key)
+    }
+
+    fn entry_in(
+        store: &Arc<keyring_core::CredentialStore>,
+        service: &str,
+        key: &str,
+    ) -> Result<keyring_core::Entry, SecretError> {
+        keyring_core::Entry::new_in_store(store, &format!("{service}/{key}"), key).map_err(map_err)
+    }
+
+    /// A secret stored only under the legacy prefix, moved to the current one.
+    fn migrate(&self, key: &str) -> Result<Option<String>, SecretError> {
+        let Some(legacy) = &self.legacy else {
+            return Ok(None);
+        };
+        let old = Self::entry_in(&self.store, legacy, key)?;
+        let secret = match old.get_password() {
+            Ok(s) => s,
+            Err(keyring_core::Error::NoEntry) => return Ok(None),
+            Err(e) => return Err(map_err(e)),
+        };
+        // Best effort: if the copy fails the old entry is still read next time.
+        if self.entry(key)?.set_password(&secret).is_ok() {
+            let _ = old.delete_credential();
+        }
+        Ok(Some(secret))
     }
 }
 
@@ -153,7 +191,7 @@ impl SecretStore for KeyringStore {
     fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
         match self.entry(key)?.get_password() {
             Ok(s) => Ok(Some(s)),
-            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => self.migrate(key),
             Err(e) => Err(map_err(e)),
         }
     }
@@ -162,6 +200,9 @@ impl SecretStore for KeyringStore {
         self.entry(key)?.set_password(secret).map_err(map_err)
     }
     fn delete(&self, key: &str) -> Result<(), SecretError> {
+        if let Some(legacy) = &self.legacy {
+            let _ = Self::entry_in(&self.store, legacy, key)?.delete_credential();
+        }
         match self.entry(key)?.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(e) => Err(map_err(e)),
@@ -376,6 +417,18 @@ mod tests {
     fn keyring_store_with_mock_backend() {
         let store = keyring_core::mock::Store::new().unwrap();
         exercise(Arc::new(KeyringStore::new(store, "MediaPlayerTest")));
+    }
+
+    #[test]
+    fn keyring_store_moves_legacy_secrets() {
+        let store = keyring_core::mock::Store::new().unwrap();
+        let old = KeyringStore::new(store.clone(), "OldTest");
+        old.set("debrid.torbox", "key-1").unwrap();
+        let new = KeyringStore::new(store, "NewTest").with_legacy("OldTest");
+        assert_eq!(new.get("debrid.torbox").unwrap().as_deref(), Some("key-1"));
+        assert_eq!(old.get("debrid.torbox").unwrap(), None);
+        assert_eq!(new.get("debrid.torbox").unwrap().as_deref(), Some("key-1"));
+        assert_eq!(new.get("trakt").unwrap(), None);
     }
 
     #[test]

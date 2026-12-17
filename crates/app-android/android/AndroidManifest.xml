@@ -2,7 +2,7 @@
 <!-- Android TV (leanback) and phone launcher entry. No Java/Kotlin code:
      Android's NativeActivity loads libmediaplayer.so (the Rust app). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.howdydev.mediaplayer"
+    package="io.github.howdydev.ardeo"
     android:versionCode="1"
     android:versionName="0.1.0">
 

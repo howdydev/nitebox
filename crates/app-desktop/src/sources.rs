@@ -225,9 +225,8 @@ pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("MP_DATA_DIR") {
         return PathBuf::from(d);
     }
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("media-player")
+    // Same folder as the library and settings data (%LOCALAPPDATA%\\Ardeo).
+    mp_settings::Paths::from_env().data_dir
 }
 
 /// Start the worker. `wake` is called after each event is queued, so the UI
@@ -301,7 +300,7 @@ impl Worker {
     fn new(dir: PathBuf, services: Option<crate::services::Services>) -> Self {
         let library = services.as_ref().and_then(|s| s.library.clone());
         let http = reqwest::Client::builder()
-            .user_agent(concat!("media-player/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Ardeo/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
         let agg = Aggregator::new(http.clone()).with_cache(ResponseCache::new(

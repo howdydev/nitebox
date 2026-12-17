@@ -1,7 +1,7 @@
 # App-level API credentials. These identify the app, not a user.
 #
 # Copy this file to app-config.toml in the app's config folder
-# (%APPDATA%\MediaPlayer on Windows), or point MP_APP_CONFIG at it.
+# (%APPDATA%\Ardeo on Windows), or point MP_APP_CONFIG at it.
 # Environment variables override it: MP_TRAKT_CLIENT_ID,
 # MP_TRAKT_CLIENT_SECRET, MP_OPENSUBTITLES_API_KEY.
 #
@@ -16,4 +16,4 @@ client_secret = "<your Trakt client secret>"
 [opensubtitles]
 # Create a consumer at https://www.opensubtitles.com/en/consumers
 api_key = "<your OpenSubtitles API key>"
-# user_agent = "MediaPlayer v0.1.0"
+# user_agent = "Ardeo v0.1.0"

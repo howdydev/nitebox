@@ -150,12 +150,12 @@ impl AppConfig {
         self.opensubtitles.api_key.as_deref()
     }
 
-    /// The User-Agent for OpenSubtitles: configured, or `MediaPlayer v<version>`.
+    /// The User-Agent for OpenSubtitles: configured, or `Ardeo v<version>`.
     pub fn opensubtitles_user_agent(&self) -> String {
         self.opensubtitles
             .user_agent
             .clone()
-            .unwrap_or_else(|| format!("MediaPlayer v{}", env!("CARGO_PKG_VERSION")))
+            .unwrap_or_else(|| format!("Ardeo v{}", env!("CARGO_PKG_VERSION")))
     }
 }
 
@@ -208,7 +208,7 @@ mod tests {
         let cfg = AppConfig::load_from(Some(&dir.path().join("nope.toml")), env(&[])).unwrap();
         assert_eq!(cfg, AppConfig::default());
         assert!(cfg.trakt().is_none());
-        assert!(cfg.opensubtitles_user_agent().starts_with("MediaPlayer v"));
+        assert!(cfg.opensubtitles_user_agent().starts_with("Ardeo v"));
 
         let bad = dir.path().join("bad.toml");
         std::fs::write(&bad, "[trakt]\nclient_idd = \"typo\"\n").unwrap();
