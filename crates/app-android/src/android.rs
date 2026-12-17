@@ -43,6 +43,14 @@ fn android_main(app: slint::android::AndroidApp) {
         eprintln!("av_jni_set_java_vm failed: no hardware decoding or audio");
     }
 
+    // Device pairing (an experimental feature for now) finds other devices
+    // with mDNS; Android drops multicast packets unless a lock is held.
+    if crate::experimental::enabled()
+        && let Err(e) = hold_multicast_lock()
+    {
+        eprintln!("multicast lock: {e}; device discovery may not work");
+    }
+
     if let Err(e) = slint::android::init(app) {
         eprintln!("slint android init: {e}");
         return;
@@ -50,4 +58,46 @@ fn android_main(app: slint::android::AndroidApp) {
     if let Err(e) = crate::main() {
         eprintln!("app exited with error: {e}");
     }
+}
+
+/// Take Wi-Fi's MulticastLock for the life of the process.
+fn hold_multicast_lock() -> jni::errors::Result<()> {
+    use jni::objects::{JObject, JValue};
+    let ctx = ndk_context::android_context();
+    // SAFETY: the VM and activity pointers come from the NativeActivity glue
+    // and stay valid for the life of the process.
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast())? };
+    let mut env = vm.attach_current_thread()?;
+    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let app = env
+        .call_method(
+            &activity,
+            "getApplicationContext",
+            "()Landroid/content/Context;",
+            &[],
+        )?
+        .l()?;
+    let service = env.new_string("wifi")?;
+    let wifi = env
+        .call_method(
+            &app,
+            "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            &[JValue::Object(&service)],
+        )?
+        .l()?;
+    let tag = env.new_string("nitebox-discovery")?;
+    let lock = env
+        .call_method(
+            &wifi,
+            "createMulticastLock",
+            "(Ljava/lang/String;)Landroid/net/wifi/WifiManager$MulticastLock;",
+            &[JValue::Object(&tag)],
+        )?
+        .l()?;
+    env.call_method(&lock, "setReferenceCounted", "(Z)V", &[JValue::Bool(0)])?;
+    env.call_method(&lock, "acquire", "()V", &[])?;
+    // Keep the lock object alive (and held) until the process ends.
+    std::mem::forget(env.new_global_ref(lock)?);
+    Ok(())
 }

@@ -3,7 +3,8 @@
 #
 #   crates/app-android/scripts/build-apk.sh [--release] [abi...]
 #
-# abi: arm64-v8a (default), armeabi-v7a, x86_64. Needs:
+# abi: arm64-v8a (default), armeabi-v7a, x86_64. --experimental turns on
+# the features hidden in releases (device pairing). Needs:
 #   ANDROID_HOME      SDK with build-tools and platforms/android-35
 #   ANDROID_NDK_HOME  NDK r27 (see README: newer NDKs break armv7 bindgen)
 #   MPV_ANDROID_DIR   libmpv for Android (scripts/fetch-libmpv.sh)
@@ -15,10 +16,14 @@ crate="$here/.."
 cd "$crate"
 
 profile=debug
+features=()
+suffix=""
 abis=()
 for a in "$@"; do
   case "$a" in
     --release) profile=release ;;
+    # Experimental features on from the start (device pairing and sync).
+    --experimental) features=(--features experimental); suffix="-experimental" ;;
     *) abis+=("$a") ;;
   esac
 done
@@ -50,7 +55,7 @@ for abi in "${abis[@]}"; do
     x86_64) triple=x86_64-linux-android ;;
     *) echo "unknown abi $abi" >&2; exit 1 ;;
   esac
-  cargo ndk -t "$abi" -P 26 build "${cargo_flags[@]}"
+  cargo ndk -t "$abi" -P 26 build "${cargo_flags[@]}" "${features[@]}"
   mkdir -p "$stage/lib/$abi"
   # Debug info stays in target/; the APK gets a stripped copy. Only our
   # library: cargo also leaves dependency cdylibs in target/.
@@ -79,7 +84,7 @@ if [ ! -f "$ks" ]; then
     -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
     -dname "CN=Android Debug,O=Android,C=US" >/dev/null
 fi
-apk="$out/nitebox-$profile.apk"
+apk="$out/nitebox-$profile$suffix.apk"
 "$build_tools/apksigner" sign --ks "$ks" --ks-pass pass:android --key-pass pass:android \
   --out "$apk" "$stage/aligned.apk"
 "$build_tools/apksigner" verify "$apk"

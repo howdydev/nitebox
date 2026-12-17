@@ -311,6 +311,7 @@ dependencies = [
  "futures-util",
  "gilrs",
  "image",
+ "jni 0.21.1",
  "libmpv2-sys",
  "mp-core",
  "mp-meta",
