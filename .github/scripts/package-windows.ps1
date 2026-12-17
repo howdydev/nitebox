@@ -1,21 +1,27 @@
 # Packages target/release/ardeo.exe with libmpv-2.dll and licence
 # notices into <Out>/<name>.zip. Writes `name=<name>` to $GITHUB_OUTPUT.
+# -NoZip only stages the files in <Out>/<name> (used by the installer);
+# the script's output is then the stage folder's path.
 param(
     [Parameter(Mandatory)] [string] $MpvDir,
-    [string] $Out = 'dist'
+    [string] $Out = 'dist',
+    [string] $Name,
+    [switch] $NoZip
 )
 $ErrorActionPreference = 'Stop'
 
 $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
     Where-Object name -eq 'app-desktop' | Select-Object -ExpandProperty version
 $ref = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { (git rev-parse --short HEAD).Trim() }
-$name = "ardeo-$version-$ref-windows-x64"
+$name = if ($Name) { $Name } else { "ardeo-$version-$ref-windows-x64" }
 $stage = Join-Path $Out $name
 Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
 Copy-Item target/release/ardeo.exe (Join-Path $stage 'ardeo.exe')
-Copy-Item (Join-Path $MpvDir 'libmpv-2.dll') $stage
+$dll = Join-Path $MpvDir 'libmpv-2.dll'
+if (-not (Test-Path $dll)) { throw "libmpv-2.dll not found in $MpvDir (set MPV_DIR)" }
+Copy-Item $dll $stage
 Copy-Item LICENSE (Join-Path $stage 'LICENSE.txt')
 if (Test-Path app-config.example.toml) { Copy-Item app-config.example.toml $stage }
 
@@ -39,6 +45,11 @@ $lines += $meta.packages | Where-Object { $_.source } | Sort-Object name, versio
     "$($_.name) $($_.version): $lic, $src"
 }
 $lines | Set-Content -Encoding utf8 (Join-Path $stage 'THIRD-PARTY-NOTICES.txt')
+
+if ($NoZip) {
+    Write-Host "Staged $stage"
+    return (Resolve-Path $stage).Path
+}
 
 $zip = Join-Path $Out "$name.zip"
 Remove-Item -Force $zip -ErrorAction SilentlyContinue

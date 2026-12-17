@@ -56,6 +56,20 @@ Settings live in `%APPDATA%\Ardeo` and the library, add-ons and caches in
 Requires Rust (edition 2024), the MSVC build tools, and libmpv: see
 [third_party/README.md](third_party/README.md).
 
+### Windows installer
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\make-installer.ps1
+```
+
+builds a release `ardeo.exe` and produces `dist\Ardeo-Setup-<version>.exe`
+(Inno Setup: installs to Program Files with a Start menu entry, optional
+desktop shortcut, uninstaller, libmpv and the VC++ runtime if missing).
+Needs Inno Setup (`winget install JRSoftware.InnoSetup`) and libmpv in
+`MPV_DIR` or `..\media-player-deps\mpv`. The installer is not code-signed,
+so Windows SmartScreen shows "Windows protected your PC": click
+*More info*, then *Run anyway*. Uninstalling keeps your settings and library.
+
 `ardeo [url-or-path]` plays a video with libmpv inside the Slint window
 (defaults to the Big Buck Bunny trailer, (c) Blender Foundation, CC BY 3.0).
 Space or the on-screen button toggles pause.
