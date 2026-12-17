@@ -1,11 +1,13 @@
 fn main() {
     slint_build::compile("ui/app.slint").expect("compile slint UI");
+    println!("cargo:rerun-if-changed=assets/ardeo.ico");
 
     // Windows file properties (Details tab, Task Manager name).
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
-        res.set("ProductName", "Ardeo")
+        res.set_icon("assets/ardeo.ico")
+            .set("ProductName", "Ardeo")
             .set("FileDescription", "Ardeo")
             .set("InternalName", "ardeo")
             .set("OriginalFilename", "ardeo.exe")
