@@ -10,6 +10,9 @@
 //! The window is subclassed. While the move loop runs, a 16 ms Win32 timer
 //! drives Slint's timers and animations and asks for a redraw. The modal
 //! loop still dispatches `WM_TIMER` and `WM_PAINT` to the window.
+//!
+//! In picture-in-picture the subclass also keeps the window 16:9 while it
+//! is resized (`WM_SIZING`), within a width range.
 
 use crate::AppWindow;
 
@@ -40,16 +43,32 @@ pub fn install(ui: &slint::Weak<AppWindow>) {
 #[cfg(not(windows))]
 pub fn install(_ui: &slint::Weak<AppWindow>) {}
 
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
+static PIP: AtomicBool = AtomicBool::new(false);
+static PIP_MIN: AtomicI32 = AtomicI32::new(256);
+static PIP_MAX: AtomicI32 = AtomicI32::new(1280);
+
+/// Picture-in-picture on or off, with its width limits in physical pixels.
+pub fn set_pip(on: bool, min_width: i32, max_width: i32) {
+    PIP_MIN.store(min_width.max(64), Ordering::Relaxed);
+    PIP_MAX.store(max_width.max(min_width), Ordering::Relaxed);
+    PIP.store(on, Ordering::Relaxed);
+}
+
 #[cfg(windows)]
 mod win {
     use super::AppWindow;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use slint::ComponentHandle;
     use std::cell::RefCell;
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        KillTimer, SetTimer, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCDESTROY, WM_TIMER,
+        KillTimer, SetTimer, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCDESTROY, WM_SIZING, WM_TIMER,
+        WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_LEFT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT,
     };
 
     const SUBCLASS_ID: usize = 0x6d70_7469; // "mpti"
@@ -95,6 +114,12 @@ mod win {
             WM_EXITSIZEMOVE => unsafe {
                 KillTimer(hwnd, TIMER_ID);
             },
+            WM_SIZING if super::PIP.load(Ordering::Relaxed) && lparam != 0 => {
+                // SAFETY: for WM_SIZING lparam points at the drag rectangle.
+                let r = unsafe { &mut *(lparam as *mut RECT) };
+                keep_16_9(r, wparam as u32);
+                return 1;
+            }
             WM_TIMER if wparam == TIMER_ID => {
                 tick();
                 return 0;
@@ -106,6 +131,34 @@ mod win {
             _ => {}
         }
         unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
+    /// Fix the rectangle Windows proposes so it stays 16:9 within the width
+    /// limits, moving only the edges being dragged.
+    fn keep_16_9(r: &mut RECT, edge: u32) {
+        let min = super::PIP_MIN.load(Ordering::Relaxed);
+        let max = super::PIP_MAX.load(Ordering::Relaxed);
+        let (w0, h0) = (r.right - r.left, r.bottom - r.top);
+        // Top / bottom edges drive the size by height, the rest by width.
+        let width = if edge == WMSZ_TOP || edge == WMSZ_BOTTOM {
+            h0 * 16 / 9
+        } else {
+            w0
+        }
+        .clamp(min, max);
+        let height = width * 9 / 16;
+        let left = matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT);
+        let top = matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT);
+        if left {
+            r.left = r.right - width;
+        } else {
+            r.right = r.left + width;
+        }
+        if top {
+            r.top = r.bottom - height;
+        } else {
+            r.bottom = r.top + height;
+        }
     }
 
     /// One frame's worth of work while the modal loop owns the thread.

@@ -422,6 +422,34 @@ export component PlayerScreen inherits Rectangle {
         }
     }
 
+    // Picture-in-picture resize handles along the edges and corners (the
+    // window has no frame). Windows keeps the drag 16:9.
+    if root.pip: Rectangle {
+        property <length> e: 8px;
+        for h in [
+            { dir: 0, x: 1, y: 0, w: 1, hh: 0 },
+            { dir: 2, x: 2, y: 1, w: 0, hh: 1 },
+            { dir: 4, x: 1, y: 2, w: 1, hh: 0 },
+            { dir: 6, x: 0, y: 1, w: 0, hh: 1 },
+            { dir: 1, x: 2, y: 0, w: 0, hh: 0 },
+            { dir: 3, x: 2, y: 2, w: 0, hh: 0 },
+            { dir: 5, x: 0, y: 2, w: 0, hh: 0 },
+            { dir: 7, x: 0, y: 0, w: 0, hh: 0 },
+        ]: TouchArea {
+            // x / y: 0 start, 1 along the edge, 2 end; w / hh: 1 spans the edge.
+            x: h.x == 0 ? 0 : (h.x == 1 ? parent.e : parent.width - parent.e);
+            y: h.y == 0 ? 0 : (h.y == 1 ? parent.e : parent.height - parent.e);
+            width: h.w == 1 ? parent.width - parent.e * 2 : parent.e;
+            height: h.hh == 1 ? parent.height - parent.e * 2 : parent.e;
+            mouse-cursor: h.dir == 0 || h.dir == 4 ? ns-resize
+                : (h.dir == 2 || h.dir == 6 ? ew-resize
+                : (h.dir == 1 || h.dir == 5 ? nesw-resize : nwse-resize));
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { PlayerBridge.pip-resize(h.dir); }
+            }
+        }
+    }
+
     // Track / speed / adjustments panel: a side sheet on the right.
     TrackPanel {
         x: root.view.panel != 0 ? root.width - self.width - Space.xl : root.width + Space.xl;

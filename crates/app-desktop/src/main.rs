@@ -1240,6 +1240,23 @@ impl App {
         if !on && restore.is_none() {
             return;
         }
+        let scale = w.scale_factor();
+        modal_tick::set_pip(
+            on,
+            (PIP_MIN_WIDTH * scale) as i32,
+            (PIP_MAX_WIDTH * scale) as i32,
+        );
+        if !on {
+            // Remember where the mini window was, for next time.
+            let g = PipGeometry {
+                x: w.position().x,
+                y: w.position().y,
+                width: w.size().width,
+            };
+            if g.width > 0 {
+                g.save();
+            }
+        }
         let weak = ui.as_weak();
         slint::Timer::single_shot(Duration::from_millis(120), move || {
             let Some(ui) = weak.upgrade() else { return };
@@ -1247,13 +1264,29 @@ impl App {
             match restore {
                 None => {
                     use slint::winit_030::WinitWindowAccessor;
-                    let scale = w.scale_factor();
-                    let size = slint::PhysicalSize::new(
-                        (PIP_WIDTH * scale).round() as u32,
-                        (PIP_WIDTH * 9.0 / 16.0 * scale).round() as u32,
-                    );
+                    let (min, max) = (PIP_MIN_WIDTH * scale, PIP_MAX_WIDTH * scale);
+                    let saved = PipGeometry::load();
+                    let width = saved
+                        .map_or(PIP_WIDTH * scale, |g| g.width as f32)
+                        .clamp(min, max)
+                        .round() as u32;
+                    let size =
+                        slint::PhysicalSize::new(width, (width as f32 * 9.0 / 16.0).round() as u32);
                     let corner = w
                         .with_winit_window(|ww| {
+                            // The saved spot, if it is still on a screen.
+                            let on_screen = saved.filter(|g| {
+                                ww.available_monitors().any(|m| {
+                                    let (p, sz) = (m.position(), m.size());
+                                    g.x >= p.x
+                                        && g.y >= p.y
+                                        && g.x < p.x + sz.width as i32 - 40
+                                        && g.y < p.y + sz.height as i32 - 40
+                                })
+                            });
+                            if let Some(g) = on_screen {
+                                return Some(slint::PhysicalPosition::new(g.x, g.y));
+                            }
                             ww.current_monitor().map(|m| {
                                 let (p, sz) = (m.position(), m.size());
                                 let margin = (24.0 * scale) as i32;
@@ -3765,6 +3798,28 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
         let a = app.clone();
+        pb.on_pip_resize(move |dir| {
+            if let Ok(a) = a.try_borrow()
+                && let Some(ui) = a.ui()
+            {
+                use slint::winit_030::WinitWindowAccessor;
+                use slint::winit_030::winit::window::ResizeDirection as R;
+                let d = match dir {
+                    0 => R::North,
+                    1 => R::NorthEast,
+                    2 => R::East,
+                    3 => R::SouthEast,
+                    4 => R::South,
+                    5 => R::SouthWest,
+                    6 => R::West,
+                    _ => R::NorthWest,
+                };
+                if let Some(Err(e)) = ui.window().with_winit_window(|w| w.drag_resize_window(d)) {
+                    tracing::debug!("resize: {e}");
+                }
+            }
+        });
+        let a = app.clone();
         pb.on_pip_drag(move || {
             if let Ok(a) = a.try_borrow()
                 && let Some(ui) = a.ui()
@@ -4085,6 +4140,41 @@ fn toggle_fullscreen(ui: &AppWindow) {
 
 /// Width of the picture-in-picture window, logical pixels (16:9).
 const PIP_WIDTH: f32 = 480.0;
+/// Picture-in-picture width limits while resizing, logical pixels.
+const PIP_MIN_WIDTH: f32 = 256.0;
+const PIP_MAX_WIDTH: f32 = 1280.0;
+
+/// Where the picture-in-picture window was last (physical pixels), kept in
+/// the data folder so it opens there next time.
+#[derive(Debug, Clone, Copy)]
+struct PipGeometry {
+    x: i32,
+    y: i32,
+    width: u32,
+}
+
+impl PipGeometry {
+    fn path() -> std::path::PathBuf {
+        sources::data_dir().join("pip.json")
+    }
+
+    fn load() -> Option<Self> {
+        let v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(Self::path()).ok()?).ok()?;
+        Some(Self {
+            x: i32::try_from(v.get("x")?.as_i64()?).ok()?,
+            y: i32::try_from(v.get("y")?.as_i64()?).ok()?,
+            width: u32::try_from(v.get("width")?.as_u64()?).ok()?,
+        })
+    }
+
+    fn save(&self) {
+        let v = serde_json::json!({ "x": self.x, "y": self.y, "width": self.width });
+        if let Err(e) = std::fs::write(Self::path(), v.to_string()) {
+            tracing::debug!("save pip.json: {e}");
+        }
+    }
+}
 
 /// The window before picture-in-picture.
 #[derive(Debug, Clone, Copy)]

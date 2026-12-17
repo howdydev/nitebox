@@ -261,6 +261,7 @@ export global PlayerBridge {
     callback scrubbing(bool);            // drag on the seek bar started / ended
     callback panel-step(int, int);       // adjustments row, -1 / +1
     callback pip-drag();                 // mouse down on the mini window: move it
+    callback pip-resize(int);            // edge grabbed: 0 top, clockwise to 7 top-left
 }
 
 // Home commands.
