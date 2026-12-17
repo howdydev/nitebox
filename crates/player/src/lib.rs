@@ -86,6 +86,16 @@ impl Player {
             // No yt-dlp on Android: its fallback only hides the real error.
             #[cfg(target_os = "android")]
             init.set_option("ytdl", "no")?;
+            // TV chips are weak at 4K: cheap scalers, no HDR peak detection,
+            // and decode on the hardware decoder (copied back for the GL
+            // render API).
+            #[cfg(target_os = "android")]
+            {
+                init.set_option("profile", "fast")?;
+                init.set_option("hwdec", "mediacodec-copy,mediacodec")?;
+                init.set_option("hdr-compute-peak", "no")?;
+                init.set_option("vd-lavc-dr", "yes")?;
+            }
             Ok(())
         })?;
         Ok(Self { mpv: Arc::new(mpv) })
