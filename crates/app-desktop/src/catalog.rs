@@ -761,9 +761,34 @@ pub struct ContinueEntry {
     /// finished (playback falls through to the next that exists).
     pub episode: Option<(u32, u32)>,
     pub runtime_min: u16,
+    /// "Next episode" entries: the episode finished last. The real next
+    /// one comes from the episode list ([`ContinueEntry::resolve_next`]).
+    pub next_after: Option<(u32, u32)>,
 }
 
 impl ContinueEntry {
+    /// Set the episode after `next_after` from the series' real episode
+    /// list (S1 finale -> S2 E1). `false`: there is none, drop the entry.
+    pub fn resolve_next(&mut self, meta: &mp_core::addons::MetaItem) -> bool {
+        let Some(after) = self.next_after else {
+            return true;
+        };
+        let mut eps: Vec<(u32, u32)> = meta
+            .videos
+            .iter()
+            .filter_map(|v| Some((v.season?, v.episode?)))
+            .filter(|e| e.0 > 0)
+            .collect();
+        eps.sort_unstable();
+        match eps.into_iter().find(|&e| e > after) {
+            Some(e) => {
+                self.episode = Some(e);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn from_library(cw: &mp_core::library::ContinueWatching) -> Self {
         use mp_core::library::{ContinueKind, REMOTE_PROGRESS_SCALE};
         match &cw.kind {
@@ -776,12 +801,14 @@ impl ContinueEntry {
                 } else {
                     (p.duration_ms / 60_000).clamp(0, 6000) as u16
                 },
+                next_after: None,
             },
             ContinueKind::NextUp { after } => Self {
                 meta: cw.item.clone(),
                 progress: None,
                 episode: after.season.zip(after.episode).map(|(s, e)| (s, e + 1)),
                 runtime_min: 0,
+                next_after: after.season.zip(after.episode),
             },
         }
     }

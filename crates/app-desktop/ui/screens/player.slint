@@ -12,7 +12,8 @@ import { SeekBar, VolumeSlider, TrackPanel, NextEpisodeCard, StatsCard, Fmt } fr
 //   1  skip intro | [play now, cancel] (only while one is showing)
 //   2  seek bar
 //   3  prev, -10, play/pause, +10, next, mute, volume, subtitles, audio,
-//      speed, stats, fullscreen
+//      speed, stats, adjust, picture-in-picture, fullscreen
+// In picture-in-picture only a mini overlay shows (play, expand, close).
 // Open panels use the separate "panel" scope (one lane per item).
 export component PlayerScreen inherits Rectangle {
     in property <PlayerView> view;
@@ -23,6 +24,7 @@ export component PlayerScreen inherits Rectangle {
     out property <int> lane-controls: 3;
 
     property <bool> shown: root.view.overlay-visible || root.view.panel != 0;
+    property <bool> pip: root.view.pip;
 
     pure function f(lane: int, col: int) -> bool { return FocusState.is(FocusScopeId.player, lane, col); }
 
@@ -32,14 +34,16 @@ export component PlayerScreen inherits Rectangle {
         mouse-cursor: root.shown ? default : none;
         pointer-event(e) => {
             if (e.kind == PointerEventKind.move) { PlayerBridge.activity(); }
+            // The mini window has no title bar: drag it by the video.
+            if (root.pip && e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { PlayerBridge.pip-drag(); }
         }
-        clicked => { PlayerBridge.surface-clicked(); }
+        clicked => { if (!root.pip) { PlayerBridge.surface-clicked(); } }
         double-clicked => { PlayerBridge.surface-double-clicked(); }
     }
 
     // Scrims fade with the overlay but sit below the prompts, so the seek
     // tooltip (in the overlay) can draw over the prompts.
-    Rectangle {
+    if !root.pip: Rectangle {
         opacity: root.shown ? 1 : 0;
         animate opacity { duration: Motion.overlay; easing: root.shown ? Motion.emphasized : Motion.exit; }
         visible: self.opacity > 0.01;
@@ -63,7 +67,7 @@ export component PlayerScreen inherits Rectangle {
     property <length> prompt-bottom: root.shown ? bottom.preferred-height + Space.md : Space.xxl;
     animate prompt-bottom { duration: Motion.overlay; easing: Motion.emphasized; }
 
-    if root.view.show-skip-intro && !root.view.show-next-card: Button {
+    if root.view.show-skip-intro && !root.view.show-next-card && !root.pip: Button {
         x: root.width - Space.page - self.width;
         y: root.height - root.prompt-bottom - self.height;
         text: root.view.skip-label;
@@ -74,7 +78,7 @@ export component PlayerScreen inherits Rectangle {
         clicked => { FocusState.activate(FocusScopeId.player, root.lane-prompt, 0); }
     }
 
-    if root.view.show-next-card: NextEpisodeCard {
+    if root.view.show-next-card && !root.pip: NextEpisodeCard {
         x: root.width - Space.page - self.width;
         y: root.height - root.prompt-bottom - self.height;
         lane: root.lane-prompt;
@@ -86,7 +90,7 @@ export component PlayerScreen inherits Rectangle {
     }
 
     overlay := Rectangle {
-        opacity: root.shown ? 1 : 0;
+        opacity: root.shown && !root.pip ? 1 : 0;
         animate opacity { duration: Motion.overlay; easing: root.shown ? Motion.emphasized : Motion.exit; }
         visible: self.opacity > 0.01;
 
@@ -303,10 +307,23 @@ export component PlayerScreen inherits Rectangle {
                     clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 10); }
                 }
                 IconButton {
-                    icon: root.view.fullscreen ? "windowed" : "fullscreen";
+                    icon: "tune";
+                    active: root.view.panel == 5;
                     focused: root.f(root.lane-controls, 11);
                     hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 11); }
                     clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 11); }
+                }
+                IconButton {
+                    icon: "pip";
+                    focused: root.f(root.lane-controls, 12);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 12); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 12); }
+                }
+                IconButton {
+                    icon: root.view.fullscreen ? "windowed" : "fullscreen";
+                    focused: root.f(root.lane-controls, 13);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 13); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 13); }
                 }
             }
         }
@@ -333,13 +350,79 @@ export component PlayerScreen inherits Rectangle {
         }
     }
 
-    if root.view.stats-visible: StatsCard {
+    if root.view.stats-visible && !root.pip: StatsCard {
         x: root.width - Space.page - self.width;
         y: Space.xl;
         lines: root.view.stats;
     }
 
-    // Track / speed panel: a side sheet on the right.
+    // Picture-in-picture mini overlay: play / pause in the middle, expand
+    // and close top right, a thin progress line at the bottom.
+    if root.pip: mini := Rectangle {
+        opacity: root.shown ? 1 : 0;
+        animate opacity { duration: Motion.overlay; easing: root.shown ? Motion.emphasized : Motion.exit; }
+        visible: self.opacity > 0.01;
+        background: @linear-gradient(180deg, #00000099 0%, #00000000 40%, #00000000 70%, #00000099 100%);
+        property <length> btn: max(32px, min(root.width, root.height) * 0.16);
+
+        HorizontalLayout {
+            x: parent.width - self.width - 8px;
+            y: 8px;
+            width: self.preferred-width;
+            height: parent.btn;
+            spacing: 6px;
+            IconButton {
+                icon: "expand";
+                diameter: mini.btn;
+                icon-size: mini.btn * 0.5;
+                focused: root.f(root.lane-controls, 12);
+                hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 12); }
+                clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 12); }
+            }
+            IconButton {
+                icon: "close";
+                diameter: mini.btn;
+                icon-size: mini.btn * 0.5;
+                focused: root.f(root.lane-top, 0);
+                hovered => { FocusState.hover(FocusScopeId.player, root.lane-top, 0); }
+                clicked => { FocusState.activate(FocusScopeId.player, root.lane-top, 0); }
+            }
+        }
+        Rectangle {
+            property <bool> focused: root.f(root.lane-controls, 2);
+            width: parent.btn * 1.5;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: self.width / 2;
+            background: mini-play.pressed ? Palette.accent-fill-pressed : Palette.accent-fill;
+            border-width: self.focused ? 2px : 0;
+            border-color: Palette.text;
+            Icon {
+                x: (parent.width - self.width) / 2 + (root.view.paused ? 2px : 0);
+                y: (parent.height - self.height) / 2;
+                name: root.view.paused ? "play" : "pause";
+                size: parent.width * 0.45;
+                color: Palette.on-accent;
+            }
+            mini-play := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 2); }
+            }
+        }
+        Rectangle {
+            y: parent.height - self.height;
+            height: 3px;
+            background: #ffffff33;
+            Rectangle {
+                x: 0;
+                width: root.view.duration > 0 ? parent.width * clamp(root.view.position / root.view.duration, 0, 1) : 0;
+                background: Palette.accent-fill;
+            }
+        }
+    }
+
+    // Track / speed / adjustments panel: a side sheet on the right.
     TrackPanel {
         x: root.view.panel != 0 ? root.width - self.width - Space.xl : root.width + Space.xl;
         animate x { duration: Motion.slow; easing: Motion.emphasized; }

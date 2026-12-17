@@ -83,9 +83,9 @@ impl Menu {
             MenuEntry {
                 action: MenuAction::ToggleList,
                 label: if s.in_list {
-                    "Remove from My List"
+                    "Remove from Watchlist"
                 } else {
-                    "Add to My List"
+                    "Add to Watchlist"
                 }
                 .into(),
                 icon: if s.in_list { "check" } else { "plus" },
@@ -185,7 +185,7 @@ mod tests {
     fn entries_reflect_state() {
         let m = menu();
         assert_eq!(m.entries[0].label, "Resume S1 E3");
-        assert_eq!(m.entries[2].label, "Add to My List");
+        assert_eq!(m.entries[2].label, "Add to Watchlist");
         let m = Menu::new(
             1,
             None,
@@ -200,7 +200,7 @@ mod tests {
             true,
         );
         assert_eq!(m.entries[0].label, "Play");
-        assert_eq!(m.entries[2].label, "Remove from My List");
+        assert_eq!(m.entries[2].label, "Remove from Watchlist");
         assert_eq!(m.entries[3].label, "Mark as unwatched");
         assert_eq!(
             m.entries.len(),

@@ -14,7 +14,8 @@
 //!
 //! Always, in every state:
 //! * Space: play / pause.
-//! * F fullscreen, M mute, I stats, N next episode.
+//! * F fullscreen, M mute, I stats, N next episode, P picture-in-picture,
+//!   V the picture & subtitle adjustments panel.
 //! * C toggles the subtitles panel, A the audio panel (switching if the
 //!   other one is open).
 //!
@@ -39,6 +40,10 @@
 //! * Up / Down / Tab move through its items, Enter picks one and closes the
 //!   panel, Esc closes it. Left / Right do nothing. Focus returns to where it
 //!   was before the panel opened.
+//! * The adjustments panel stays open: Left / Right change the focused
+//!   setting, Enter steps it forward.
+//!
+//! Picture-in-picture: Esc (or double click) goes back to the full window.
 
 use crate::catalog::Episode;
 use crate::focus::{Focus, FocusModel, Move};
@@ -73,8 +78,10 @@ pub mod ctl {
     pub const AUDIO: usize = 8;
     pub const SPEED: usize = 9;
     pub const STATS: usize = 10;
-    pub const FULLSCREEN: usize = 11;
-    pub const COUNT: usize = 12;
+    pub const ADJUST: usize = 11;
+    pub const PIP: usize = 12;
+    pub const FULLSCREEN: usize = 13;
+    pub const COUNT: usize = 14;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +91,159 @@ pub enum Panel {
     Subtitles,
     Speed,
     Sources,
+    /// Aspect ratio, zoom, subtitle size / position / delay, audio delay.
+    Adjust,
+}
+
+/// Aspect ratio choices: label, mpv `video-aspect-override`.
+pub const ASPECTS: [(&str, &str); 6] = [
+    ("Auto", "no"),
+    ("16:9", "16:9"),
+    ("4:3", "4:3"),
+    ("1.85:1", "1.85"),
+    ("2.39:1", "2.39"),
+    ("21:9", "2.333"),
+];
+/// Zoom choices: label, mpv `panscan`, `keepaspect`, `video-zoom` (log2).
+pub const ZOOMS: [(&str, &str, &str, &str); 5] = [
+    ("Fit", "0", "yes", "0"),
+    ("Fill (crop)", "1", "yes", "0"),
+    ("Stretch", "0", "no", "0"),
+    ("Zoom 110%", "0", "yes", "0.1375"),
+    ("Zoom 125%", "0", "yes", "0.3219"),
+];
+/// Subtitle size, relative to the size set in Settings (mpv `sub-scale`).
+pub const SUB_SCALES: [f64; 6] = [0.7, 0.85, 1.0, 1.15, 1.3, 1.5];
+/// Subtitle height, mpv `sub-pos` (100 = bottom).
+pub const SUB_POSITIONS: [(&str, u32); 5] = [
+    ("Bottom", 100),
+    ("Up a little", 95),
+    ("Higher", 90),
+    ("Much higher", 82),
+    ("Top", 10),
+];
+pub const DELAY_STEP: f64 = 0.1;
+pub const DELAY_MAX: f64 = 30.0;
+
+/// Rows of the adjustments panel.
+pub mod adj {
+    pub const ASPECT: usize = 0;
+    pub const ZOOM: usize = 1;
+    pub const SUB_SIZE: usize = 2;
+    pub const SUB_POS: usize = 3;
+    pub const SUB_DELAY: usize = 4;
+    pub const AUDIO_DELAY: usize = 5;
+    pub const RESET: usize = 6;
+}
+
+/// Per-session picture and subtitle adjustments (reset for each title).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Adjust {
+    pub aspect: usize,
+    pub zoom: usize,
+    pub sub_scale: usize,
+    pub sub_pos: usize,
+    /// Seconds; positive shows subtitles later.
+    pub sub_delay: f64,
+    /// Seconds; positive plays audio later.
+    pub audio_delay: f64,
+}
+
+impl Default for Adjust {
+    fn default() -> Self {
+        Self {
+            aspect: 0,
+            zoom: 0,
+            sub_scale: 2,
+            sub_pos: 0,
+            sub_delay: 0.0,
+            audio_delay: 0.0,
+        }
+    }
+}
+
+impl Adjust {
+    /// The mpv properties for these adjustments.
+    pub fn props(&self) -> Vec<(&'static str, String)> {
+        let z = ZOOMS[self.zoom];
+        vec![
+            ("video-aspect-override", ASPECTS[self.aspect].1.to_owned()),
+            ("panscan", z.1.to_owned()),
+            ("keepaspect", z.2.to_owned()),
+            ("video-zoom", z.3.to_owned()),
+            ("sub-scale", SUB_SCALES[self.sub_scale].to_string()),
+            ("sub-pos", SUB_POSITIONS[self.sub_pos].1.to_string()),
+            ("sub-delay", format!("{:.2}", self.sub_delay)),
+            ("audio-delay", format!("{:.2}", self.audio_delay)),
+        ]
+    }
+
+    /// Change one row by `dir` (-1 / +1). Lists wrap, delays clamp.
+    pub fn step(&mut self, row: usize, dir: i32) {
+        let cycle = |i: usize, n: usize| (i as i32 + dir).rem_euclid(n as i32) as usize;
+        let delay = |d: f64| {
+            let v = (d + f64::from(dir) * DELAY_STEP).clamp(-DELAY_MAX, DELAY_MAX);
+            (v * 10.0).round() / 10.0
+        };
+        match row {
+            adj::ASPECT => self.aspect = cycle(self.aspect, ASPECTS.len()),
+            adj::ZOOM => self.zoom = cycle(self.zoom, ZOOMS.len()),
+            adj::SUB_SIZE => {
+                self.sub_scale =
+                    (self.sub_scale as i32 + dir).clamp(0, SUB_SCALES.len() as i32 - 1) as usize
+            }
+            adj::SUB_POS => self.sub_pos = cycle(self.sub_pos, SUB_POSITIONS.len()),
+            adj::SUB_DELAY => self.sub_delay = delay(self.sub_delay),
+            adj::AUDIO_DELAY => self.audio_delay = delay(self.audio_delay),
+            adj::RESET => *self = Self::default(),
+            _ => {}
+        }
+    }
+
+    /// Panel rows: label, current value, changed from the default.
+    pub fn rows(&self) -> Vec<(String, String, bool)> {
+        let d = Self::default();
+        let secs = |v: f64| {
+            if v == 0.0 {
+                "0 s".to_owned()
+            } else {
+                format!("{v:+.1} s")
+            }
+        };
+        vec![
+            (
+                "Aspect ratio".into(),
+                ASPECTS[self.aspect].0.into(),
+                self.aspect != d.aspect,
+            ),
+            (
+                "Zoom".into(),
+                ZOOMS[self.zoom].0.into(),
+                self.zoom != d.zoom,
+            ),
+            (
+                "Subtitle size".into(),
+                format!("{}%", (SUB_SCALES[self.sub_scale] * 100.0).round()),
+                self.sub_scale != d.sub_scale,
+            ),
+            (
+                "Subtitle position".into(),
+                SUB_POSITIONS[self.sub_pos].0.into(),
+                self.sub_pos != d.sub_pos,
+            ),
+            (
+                "Subtitle delay".into(),
+                secs(self.sub_delay),
+                self.sub_delay != 0.0,
+            ),
+            (
+                "Audio delay".into(),
+                secs(self.audio_delay),
+                self.audio_delay != 0.0,
+            ),
+            ("Reset all".into(), String::new(), false),
+        ]
+    }
 }
 
 /// What to do when a skippable segment starts (mirrors the setting).
@@ -133,6 +293,10 @@ pub enum Effect {
     SetSubtitleTrack(Option<i64>),
     /// Switch to source `n` of the list.
     PickSource(usize),
+    /// Set an mpv property (aspect, zoom, subtitle and audio adjustments).
+    SetProp(&'static str, String),
+    /// Enter or leave picture-in-picture (a small always-on-top window).
+    SetPip(bool),
     Leave,
 }
 
@@ -240,6 +404,9 @@ pub struct Session {
     pub source: usize,
     pub stats: bool,
     pub fullscreen: bool,
+    /// Picture-in-picture mini window.
+    pub pip: bool,
+    pub adjust: Adjust,
     /// mpv is reporting a loaded file.
     pub real: bool,
     /// A real item: no mock clock while nothing is loaded.
@@ -302,6 +469,8 @@ impl Session {
             source: 0,
             stats: false,
             fullscreen: false,
+            pip: false,
+            adjust: Adjust::default(),
             real: false,
             live: false,
             status: None,
@@ -538,6 +707,7 @@ impl Session {
                     )
                 })
                 .collect(),
+            Panel::Adjust => self.adjust.rows(),
         }
     }
 
@@ -596,6 +766,9 @@ impl Session {
                 return (true, fx);
             }
             Command::Fullscreen => {
+                if self.pip {
+                    self.toggle_pip(&mut fx);
+                }
                 self.fullscreen = !self.fullscreen;
                 fx.push(Effect::SetFullscreen(self.fullscreen));
                 return (true, fx);
@@ -620,7 +793,32 @@ impl Session {
                 self.toggle_panel(Panel::Audio);
                 return (true, fx);
             }
+            Command::Adjust => {
+                self.toggle_panel(Panel::Adjust);
+                return (true, fx);
+            }
+            Command::Pip => {
+                self.toggle_pip(&mut fx);
+                return (true, fx);
+            }
+            Command::Back if self.pip && self.panel == Panel::None => {
+                self.toggle_pip(&mut fx);
+                return (true, fx);
+            }
             _ => {}
+        }
+
+        if self.panel == Panel::Adjust {
+            let row = self.panel_focus.focus().map(|f| f.lane);
+            match (cmd, row) {
+                (Command::Left, Some(r)) => self.step_adjust(r, -1, &mut fx),
+                (Command::Right | Command::Activate, Some(r)) => self.step_adjust(r, 1, &mut fx),
+                (Command::Up | Command::Prev, _) => _ = self.panel_focus.go(Move::Up),
+                (Command::Down | Command::Next, _) => _ = self.panel_focus.go(Move::Down),
+                (Command::Back, _) => self.close_panel(),
+                _ => {}
+            }
+            return (true, fx);
         }
 
         if self.panel != Panel::None {
@@ -717,8 +915,61 @@ impl Session {
     pub fn click_panel(&mut self, item: usize) -> Vec<Effect> {
         let mut fx = Vec::new();
         self.wake();
-        self.pick(item, &mut fx);
+        if self.panel == Panel::Adjust {
+            self.panel_focus.focus_at(item, 0);
+            self.step_adjust(item, 1, &mut fx);
+        } else {
+            self.pick(item, &mut fx);
+        }
         fx
+    }
+
+    /// The ‹ / › arrows on an adjustments row.
+    pub fn step_panel(&mut self, item: usize, dir: i32) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        self.wake();
+        if self.panel == Panel::Adjust {
+            self.panel_focus.focus_at(item, 0);
+            self.step_adjust(item, dir, &mut fx);
+        }
+        fx
+    }
+
+    fn step_adjust(&mut self, row: usize, dir: i32, fx: &mut Vec<Effect>) {
+        self.adjust.step(row, dir);
+        fx.extend(
+            self.adjust
+                .props()
+                .into_iter()
+                .map(|(k, v)| Effect::SetProp(k, v)),
+        );
+    }
+
+    /// Everything mpv must be told when a file loads, so it matches what the
+    /// overlay shows (mpv keeps speed and these properties between files).
+    pub fn player_props(&self) -> Vec<Effect> {
+        let mut fx = vec![Effect::SetSpeed(SPEEDS[self.speed])];
+        fx.extend(
+            self.adjust
+                .props()
+                .into_iter()
+                .map(|(k, v)| Effect::SetProp(k, v)),
+        );
+        fx
+    }
+
+    fn toggle_pip(&mut self, fx: &mut Vec<Effect>) {
+        self.pip = !self.pip;
+        if self.pip {
+            if self.panel != Panel::None {
+                self.close_panel();
+            }
+            self.stats = false;
+            self.focus_active = false;
+            // The window leaves fullscreen itself (and goes back after).
+            self.fullscreen = false;
+        }
+        fx.push(Effect::SetPip(self.pip));
     }
 
     /// Click on the bare video: close a panel, else play / pause.
@@ -734,6 +985,11 @@ impl Session {
     }
 
     pub fn surface_double_click(&mut self) -> Vec<Effect> {
+        if self.pip {
+            let mut fx = Vec::new();
+            self.toggle_pip(&mut fx);
+            return fx;
+        }
         self.fullscreen = !self.fullscreen;
         vec![Effect::SetFullscreen(self.fullscreen)]
     }
@@ -880,7 +1136,12 @@ impl Session {
             (_, ctl::AUDIO) => self.toggle_panel(Panel::Audio),
             (_, ctl::SPEED) => self.toggle_panel(Panel::Speed),
             (_, ctl::STATS) => self.stats = !self.stats,
+            (_, ctl::ADJUST) => self.toggle_panel(Panel::Adjust),
+            (_, ctl::PIP) => self.toggle_pip(fx),
             (_, ctl::FULLSCREEN) => {
+                if self.pip {
+                    self.toggle_pip(fx);
+                }
                 self.fullscreen = !self.fullscreen;
                 fx.push(Effect::SetFullscreen(self.fullscreen));
             }

@@ -14,11 +14,19 @@ use std::sync::mpsc;
 pub const NAV_LANE: usize = 0;
 pub const HERO_LANE: usize = 1;
 pub const FIRST_ROW_LANE: usize = 2;
-pub const TABS: [&str; 5] = ["Home", "Discover", "Movies", "Series", "Library"];
+pub const TABS: [&str; 6] = [
+    "Home",
+    "Discover",
+    "Movies",
+    "Series",
+    "Watchlist",
+    "Library",
+];
 pub const TAB_DISCOVER: usize = 1;
 pub const TAB_MOVIES: usize = 2;
 pub const TAB_SERIES: usize = 3;
-pub const TAB_LIBRARY: usize = 4;
+pub const TAB_WATCHLIST: usize = 4;
+pub const TAB_LIBRARY: usize = 5;
 /// Nav lane: the tabs, then search and settings.
 pub const NAV_LEN: usize = TABS.len() + 3;
 pub const HERO_BUTTONS: usize = 3;
@@ -418,6 +426,41 @@ impl Home {
                 }
                 (preview(rows), genres)
             }
+            TAB_WATCHLIST => {
+                // Watchlist page: series and movies saved by the user,
+                // newest id order is good enough (ids follow load order).
+                let mut ids: Vec<u32> = self
+                    .in_list
+                    .iter()
+                    .copied()
+                    .filter(|id| self.catalog.item(*id).is_some())
+                    .collect();
+                ids.sort_unstable();
+                let entries = |series: bool| -> Vec<Entry> {
+                    ids.iter()
+                        .filter(|&&id| is_series(id) == series)
+                        .map(|&item| Entry {
+                            item,
+                            progress: None,
+                            episode: None,
+                        })
+                        .collect()
+                };
+                let mut rows = Vec::new();
+                for (title, series) in [("Series", true), ("Movies", false)] {
+                    let e = entries(series);
+                    if !e.is_empty() {
+                        rows.push(Row {
+                            title: title.into(),
+                            source: None,
+                            style: RowStyle::Poster,
+                            entries: e,
+                        });
+                    }
+                }
+                let n = rows.len();
+                (rows, vec![None; n])
+            }
             TAB_LIBRARY => {
                 let mut rows = Vec::new();
                 let resume: Vec<Entry> = self
@@ -453,7 +496,7 @@ impl Home {
                 let list = ordered(&self.in_list);
                 if !list.is_empty() {
                     rows.push(Row {
-                        title: "My List".into(),
+                        title: "Watchlist".into(),
                         source: None,
                         style: RowStyle::Poster,
                         entries: list,
@@ -504,8 +547,10 @@ impl Home {
         ui.set_rows(self.row_models());
         ui.set_home_state(if empty { 3 } else { 0 });
         ui.set_page_message(
-            if empty && tab == TAB_LIBRARY {
-                "Your library is empty. Add titles to My List from a poster's menu or a title's page, and what you start watching will show up here."
+            if empty && tab == TAB_WATCHLIST {
+                "Your watchlist is empty. Add titles from a poster's ⋯ menu or a title's page."
+            } else if empty && tab == TAB_LIBRARY {
+                "Your library is empty. Add titles to your Watchlist from a poster's menu or a title's page, and what you start watching will show up here."
             } else if empty {
                 "Nothing here yet. Your add-ons don't list any titles of this type."
             } else {
@@ -604,12 +649,21 @@ impl Home {
 
     /// Add to or remove from My List. (Kept in memory until the library
     /// store is wired in.)
+    /// My List as saved in the library.
+    pub fn set_my_list(&mut self, ui: &AppWindow, ids: Vec<u32>) {
+        self.in_list = ids.into_iter().collect();
+        if matches!(self.active_tab, TAB_LIBRARY | TAB_WATCHLIST) {
+            self.show_tab(ui, self.active_tab, false);
+        }
+        self.sync_hero(ui);
+    }
+
     pub fn toggle_list(&mut self, ui: &AppWindow, id: u32) {
         if !self.in_list.remove(&id) {
             self.in_list.insert(id);
         }
-        if self.active_tab == TAB_LIBRARY {
-            self.show_tab(ui, TAB_LIBRARY, false);
+        if matches!(self.active_tab, TAB_LIBRARY | TAB_WATCHLIST) {
+            self.show_tab(ui, self.active_tab, false);
         }
         self.sync_hero(ui);
     }
@@ -645,8 +699,8 @@ impl Home {
         if !self.watched.remove(&id) {
             self.watched.insert(id);
         }
-        if self.active_tab == TAB_LIBRARY {
-            self.show_tab(ui, TAB_LIBRARY, false);
+        if matches!(self.active_tab, TAB_LIBRARY | TAB_WATCHLIST) {
+            self.show_tab(ui, self.active_tab, false);
         }
     }
 

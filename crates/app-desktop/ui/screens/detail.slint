@@ -420,7 +420,7 @@ export component DetailScreen inherits Rectangle {
                     clicked => { FocusState.activate(FocusScopeId.detail, root.actions-lane, 0); }
                 }
                 Button {
-                    text: root.view.in-list ? "In My List" : "My List";
+                    text: root.view.in-list ? "On Watchlist" : "Watchlist";
                     icon: root.view.in-list ? "check" : "plus";
                     kind: "secondary";
                     focused: FocusState.is(FocusScopeId.detail, root.actions-lane, 1);
@@ -475,6 +475,15 @@ export component DetailScreen inherits Rectangle {
                             focused: FocusState.is(FocusScopeId.detail, root.seasons-lane, i);
                             hovered => { FocusState.hover(FocusScopeId.detail, root.seasons-lane, i); }
                             clicked => { FocusState.activate(FocusScopeId.detail, root.seasons-lane, i); }
+                        }
+                    }
+                    if root.view.season-action != "": VerticalLayout {
+                        alignment: center;
+                        SeasonChip {
+                            text: "✓ " + root.view.season-action;
+                            focused: FocusState.is(FocusScopeId.detail, root.seasons-lane, root.view.seasons.length);
+                            hovered => { FocusState.hover(FocusScopeId.detail, root.seasons-lane, root.view.seasons.length); }
+                            clicked => { FocusState.activate(FocusScopeId.detail, root.seasons-lane, root.view.seasons.length); }
                         }
                     }
                     if root.view.episodes-loading: VerticalLayout {
@@ -596,7 +605,8 @@ export component DetailScreen inherits Rectangle {
     // Enter plays, Back closes. Mouse: click a source, click outside or the
     // close button to close, wheel scrolls the list. Hover never scrolls.
     picker := Rectangle {
-        property <length> head-h: max(56px, 96px * Theme.s);
+        property <length> chips-h: SourceList.chips.length > 0 ? Sizes.control-sm + Space.sm : 0;
+        property <length> head-h: max(56px, 96px * Theme.s) + self.chips-h;
         property <length> pad: Space.lg;
         property <length> ring: max(6px, 10px * Theme.s);
         property <length> body-h: root.view.streams-state == 0 && SourceList.total > 0
@@ -658,7 +668,7 @@ export component DetailScreen inherits Rectangle {
                 x: picker.pad;
                 y: picker.pad;
                 width: parent.width - picker.pad * 2;
-                height: picker.head-h;
+                height: picker.head-h - picker.chips-h;
                 spacing: Space.md;
                 VerticalLayout {
                     horizontal-stretch: 1;
@@ -672,7 +682,9 @@ export component DetailScreen inherits Rectangle {
                         color: Palette.text;
                     }
                     Text {
-                        text: root.view.picker-subtitle;
+                        text: SourceList.total < SourceList.all
+                            ? root.view.picker-subtitle + "  ·  " + SourceList.total + " of " + SourceList.all + " sources"
+                            : root.view.picker-subtitle;
                         font-size: Type.caption;
                         color: Palette.text-dim;
                         overflow: elide;
@@ -685,6 +697,28 @@ export component DetailScreen inherits Rectangle {
                         diameter: Sizes.control-sm;
                         icon-size: Sizes.icon-sm;
                         clicked => { FocusState.activate(FocusScopeId.detail, 999, 0); }
+                    }
+                }
+            }
+
+            // Filter chips: click or Enter toggles one; Up from the first
+            // source reaches them. Hover only moves focus.
+            if SourceList.chips.length > 0: Flickable {
+                x: picker.pad;
+                y: picker.pad + picker.head-h - picker.chips-h + Space.sm;
+                width: parent.width - picker.pad * 2;
+                height: Sizes.control-sm;
+                content-width: chiprow.preferred-width;
+                interactive: false;
+                chiprow := HorizontalLayout {
+                    spacing: Space.xs;
+                    alignment: start;
+                    for c[i] in SourceList.chips: SeasonChip {
+                        text: (c.on ? "✓ " : "") + c.label;
+                        current: c.on;
+                        focused: FocusState.is(FocusScopeId.detail, 2000 + i, 0);
+                        hovered => { FocusState.hover(FocusScopeId.detail, 2000 + i, 0); }
+                        clicked => { FocusState.activate(FocusScopeId.detail, 2000 + i, 0); }
                     }
                 }
             }
@@ -705,6 +739,13 @@ export component DetailScreen inherits Rectangle {
                         color: Palette.text-dim;
                         vertical-alignment: center;
                     }
+                }
+                if root.view.streams-state == 0 && SourceList.total == 0 && SourceList.all > 0: Text {
+                    text: "No sources match these filters. Turn a filter off to see more.";
+                    font-size: Type.label;
+                    color: Palette.text-dim;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
                 if root.view.streams-state == 2: Text {
                     text: root.view.streams-message;

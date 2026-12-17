@@ -130,6 +130,8 @@ struct App {
     was_minimized: bool,
     /// The window was fullscreen at the last tick.
     last_full: Option<bool>,
+    /// Window geometry to go back to after picture-in-picture.
+    pip_restore: Option<PipRestore>,
     /// The detail page, over the home screen.
     detail: Option<Detail>,
     /// Episode thumbnails for the detail page, by episode index.
@@ -147,6 +149,8 @@ struct App {
     /// The source picker's rows (SourceList.rows), and which title,
     /// sources version and row count they hold.
     picker_rows: Rc<VecModel<StreamData>>,
+    /// The pointer is hidden (playing, controls hidden).
+    cursor_hidden: bool,
     picker_key: ((u32, u64), usize),
     /// Full meta for the title selected in Discover (cast, trailer...).
     discover_meta: Option<(u32, Box<mp_core::addons::MetaItem>)>,
@@ -1178,6 +1182,20 @@ impl App {
     }
 
     fn load_url(&mut self, url: &str, opts: LoadOptions) {
+        // mpv keeps speed, delays, zoom etc. between files: make it match
+        // what this session shows (defaults for a new title).
+        if let Some(s) = &self.session {
+            for e in s.player_props() {
+                let r = match e {
+                    Effect::SetSpeed(v) => self.player.set_speed(v),
+                    Effect::SetProp(k, v) => self.player.set_string(k, &v),
+                    _ => Ok(()),
+                };
+                if let Err(e) = r {
+                    tracing::debug!("{e}");
+                }
+            }
+        }
         self.loaded = false;
         self.subs_searched = false;
         self.last_paused = None;
@@ -1198,6 +1216,75 @@ impl App {
         }
     }
 
+    /// Enter or leave picture-in-picture: a small, frameless, always-on-top
+    /// window in the bottom-right corner of the screen. The frame, topmost
+    /// flag and minimum size follow `PlayerView.pip` in app.slint; the size
+    /// change waits a moment so the smaller minimum size applies first.
+    fn set_pip(&mut self, ui: &AppWindow, on: bool) {
+        let w = ui.window();
+        if on {
+            if self.pip_restore.is_none() {
+                self.pip_restore = Some(PipRestore {
+                    position: w.position(),
+                    size: w.size(),
+                    maximized: w.is_maximized(),
+                    fullscreen: w.is_fullscreen(),
+                });
+            }
+            if w.is_fullscreen() {
+                set_fullscreen(ui, false);
+            }
+            w.set_maximized(false);
+        }
+        let restore = if on { None } else { self.pip_restore.take() };
+        if !on && restore.is_none() {
+            return;
+        }
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(120), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let w = ui.window();
+            match restore {
+                None => {
+                    use slint::winit_030::WinitWindowAccessor;
+                    let scale = w.scale_factor();
+                    let size = slint::PhysicalSize::new(
+                        (PIP_WIDTH * scale).round() as u32,
+                        (PIP_WIDTH * 9.0 / 16.0 * scale).round() as u32,
+                    );
+                    let corner = w
+                        .with_winit_window(|ww| {
+                            ww.current_monitor().map(|m| {
+                                let (p, sz) = (m.position(), m.size());
+                                let margin = (24.0 * scale) as i32;
+                                // Clear of a bottom taskbar.
+                                let taskbar = (56.0 * scale) as i32;
+                                slint::PhysicalPosition::new(
+                                    p.x + sz.width as i32 - size.width as i32 - margin,
+                                    p.y + sz.height as i32 - size.height as i32 - margin - taskbar,
+                                )
+                            })
+                        })
+                        .flatten();
+                    w.set_size(size);
+                    if let Some(p) = corner {
+                        w.set_position(p);
+                    }
+                }
+                Some(r) => {
+                    if r.fullscreen {
+                        set_fullscreen(&ui, true);
+                    } else if r.maximized {
+                        w.set_maximized(true);
+                    } else {
+                        w.set_size(r.size);
+                        w.set_position(r.position);
+                    }
+                }
+            }
+        });
+    }
+
     fn leave_player(&mut self, ui: &AppWindow) {
         if let Some(s) = &self.session
             && s.live
@@ -1215,7 +1302,15 @@ impl App {
             let _ = self.devices.send(devices::Request::SyncSoon);
         }
         self.session = None;
+        if self.pip_restore.is_some() {
+            self.set_pip(ui, false);
+        }
         set_awake(false);
+        if std::mem::take(&mut self.cursor_hidden) {
+            use slint::winit_030::WinitWindowAccessor;
+            ui.window()
+                .with_winit_window(|w| w.set_cursor_visible(true));
+        }
         self.pending_subs.clear();
         if let Err(e) = self.player.stop() {
             tracing::warn!("stop: {e}");
@@ -1293,6 +1388,7 @@ impl App {
             }
         }
         self.detail = Some(d);
+        self.load_episode_state();
         self.render_detail(ui);
     }
 
@@ -1442,7 +1538,7 @@ impl App {
                     open_url(&format!("https://www.youtube.com/watch?v={yt}"));
                 }
             }
-            DiscoverAction::ToggleList(id) => self.home.toggle_list(ui, id),
+            DiscoverAction::ToggleList(id) => self.toggle_list(ui, id),
             DiscoverAction::ToggleWatched(id) => self.home.toggle_watched(ui, id),
             DiscoverAction::Select(id) => {
                 self.discover_meta = None;
@@ -1613,8 +1709,24 @@ impl App {
                 }
                 self.play(ui, item, episode, url, episodes, prefer);
             }
-            DetailAction::ToggleList => self.home.toggle_list(ui, item),
+            DetailAction::ToggleList => self.toggle_list(ui, item),
             DetailAction::ToggleWatched => self.home.toggle_watched(ui, item),
+            DetailAction::ToggleEpisodeWatched => {
+                let Some(e) = d.selected_episode() else {
+                    return;
+                };
+                let on = !d.ep_watched.contains(&(e.season, e.number));
+                let eps = vec![e.clone()];
+                self.set_episodes_watched(ui, eps, on);
+            }
+            DetailAction::SetSeasonWatched(on) => {
+                let eps = d
+                    .season_episodes()
+                    .into_iter()
+                    .map(|i| d.episodes[i].clone())
+                    .collect();
+                self.set_episodes_watched(ui, eps, on);
+            }
             DetailAction::LoadStreams => self.request_streams(),
             DetailAction::PlayTrailer(n) => {
                 let Some(e) = d.extras.as_deref() else { return };
@@ -1777,6 +1889,8 @@ impl App {
                     })
                     .unwrap_or_else(|| fallback.clone());
                 let selected = d.selected == Some(i);
+                let key = (e.season, e.number);
+                let watched = d.ep_watched.contains(&key);
                 CardData {
                     title: format!("{}. {}", e.number, e.title).into(),
                     subtitle: e
@@ -1790,16 +1904,18 @@ impl App {
                             }
                         })
                         .into(),
-                    badge: if selected {
+                    badge: if watched {
+                        "✓ WATCHED".into()
+                    } else if selected {
                         "SELECTED".into()
                     } else {
                         SharedString::new()
                     },
                     art: img,
-                    progress: if selected {
-                        d.progress.unwrap_or(-1.0)
-                    } else {
-                        -1.0
+                    progress: match d.ep_progress.get(&key) {
+                        Some(&p) if !watched && p > 0.0 => p,
+                        _ if selected && !watched => d.progress.unwrap_or(-1.0),
+                        _ => -1.0,
                     },
                 }
             })
@@ -1827,17 +1943,28 @@ impl App {
         // Picker rows: only when the sources (or how many are shown)
         // changed, and only the new ones when more are shown.
         let key = (d.item, d.streams_version);
-        let shown = d.picker_rows();
+        let shown: Vec<&detail::StreamRow> = d.picker_rows().collect();
         if self.picker_key.0 != key || self.picker_key.1 > shown.len() {
             self.picker_rows
-                .set_vec(shown.iter().map(stream_data).collect::<Vec<_>>());
+                .set_vec(shown.iter().map(|r| stream_data(r)).collect::<Vec<_>>());
         } else {
             for r in &shown[self.picker_key.1..] {
                 self.picker_rows.push(stream_data(r));
             }
         }
         self.picker_key = (key, shown.len());
-        ui.global::<SourceList>().set_total(d.streams.len() as i32);
+        let sl = ui.global::<SourceList>();
+        sl.set_total(d.picker_count() as i32);
+        sl.set_all(d.streams.len() as i32);
+        let chips: Vec<ChipData> = d
+            .chips
+            .iter()
+            .map(|&c| ChipData {
+                label: d.chip_label(c).into(),
+                on: d.chips_on.contains(&c),
+            })
+            .collect();
+        sl.set_chips(ModelRc::new(VecModel::from(chips)));
         let seasons: Vec<SharedString> = d
             .seasons
             .iter()
@@ -1859,7 +1986,16 @@ impl App {
             backdrop: art.backdrop.get(&d.item).cloned().unwrap_or_default(),
             play_label: d.play_label().into(),
             in_list: self.home.in_list(d.item),
-            watched: self.home.watched(d.item),
+            watched: d
+                .episode_watched()
+                .unwrap_or_else(|| self.home.watched(d.item)),
+            season_action: if d.seasons.is_empty() {
+                SharedString::new()
+            } else if d.season_all_watched() {
+                "Mark season unwatched".into()
+            } else {
+                "Mark season watched".into()
+            },
             is_series: d.kind_series,
             seasons: ModelRc::new(VecModel::from(seasons)),
             season: d.season as i32,
@@ -2288,7 +2424,7 @@ impl App {
                     MenuAction::Play => self.choose_source(ui, m.item, m.episode),
                     MenuAction::Details => self.open_detail(ui, m.item, m.episode, progress),
                     MenuAction::ToggleList => {
-                        self.home.toggle_list(ui, m.item);
+                        self.toggle_list(ui, m.item);
                         self.sync_top(ui);
                     }
                     MenuAction::ToggleWatched => {
@@ -2300,6 +2436,112 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Mark episodes of the open title watched or unwatched, in the library
+    /// (shared with paired devices). Watched episodes lose their resume point.
+    fn set_episodes_watched(&mut self, ui: &AppWindow, eps: Vec<detail::DetailEpisode>, on: bool) {
+        let Some(d) = self.detail.as_mut() else {
+            return;
+        };
+        let Some((kind, id)) = d.source.clone() else {
+            // Mock titles: only in memory.
+            for e in &eps {
+                let k = (e.season, e.number);
+                if on {
+                    d.ep_watched.insert(k);
+                } else {
+                    d.ep_watched.remove(&k);
+                }
+            }
+            self.render_detail(ui);
+            return;
+        };
+        if let Some(lib) = self.services.library.as_ref() {
+            let it = self.home.item(d.item);
+            let mut meta = mp_core::library::ItemMeta::new(
+                id.clone(),
+                kind,
+                it.map(|i| i.title.clone()).unwrap_or_default(),
+            );
+            meta.poster = it.and_then(|i| i.poster_url.clone());
+            meta.background = it.and_then(|i| i.backdrop_url.clone());
+            let now = mp_core::library::now_ms();
+            for e in &eps {
+                let video_id = e
+                    .video_id
+                    .clone()
+                    .unwrap_or_else(|| format!("{id}:{}:{}", e.season, e.number));
+                let r = if on {
+                    let video = mp_core::library::VideoRef {
+                        video_id: video_id.clone(),
+                        season: Some(e.season),
+                        episode: Some(e.number),
+                    };
+                    let _ = lib.clear_progress(&id, &video_id);
+                    lib.mark_watched(&meta, &video, now)
+                } else {
+                    lib.mark_unwatched_at(&id, &video_id, now)
+                };
+                if let Err(err) = r {
+                    tracing::warn!("mark watched {video_id}: {err}");
+                }
+            }
+            let _ = self.devices.send(devices::Request::SyncSoon);
+        }
+        self.load_episode_state();
+        self.render_detail(ui);
+        if let Some(tx) = &self.requests {
+            let _ = tx.send(Request::LoadHome);
+        }
+    }
+
+    /// Watched marks and resume points of the open title's episodes.
+    fn load_episode_state(&mut self) {
+        let (Some(d), Some(lib)) = (self.detail.as_mut(), self.services.library.as_ref()) else {
+            return;
+        };
+        let Some((_, id)) = d.source.clone() else {
+            return;
+        };
+        d.ep_watched = lib
+            .watched_for_item(&id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|w| Some((w.video.season?, w.video.episode?)))
+            .collect();
+        d.ep_progress = lib
+            .item_progress(&id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| Some(((p.video.season?, p.video.episode?), p.fraction() as f32)))
+            .collect();
+    }
+
+    /// Add to or remove from My List, saved in the library (and shared
+    /// with paired devices).
+    fn toggle_list(&mut self, ui: &AppWindow, item: u32) {
+        self.home.toggle_list(ui, item);
+        let (Some(lib), Some(it)) = (self.services.library.as_ref(), self.home.item(item)) else {
+            return;
+        };
+        let Some((kind, id)) = it.source.clone() else {
+            return;
+        };
+        let now = mp_core::library::now_ms();
+        let r = if self.home.in_list(item) {
+            let mut meta = mp_core::library::ItemMeta::new(id, kind, it.title.clone());
+            meta.poster = it.poster_url.clone();
+            meta.background = it.backdrop_url.clone();
+            meta.year = (it.year > 0).then(|| it.year.to_string());
+            lib.add_to_library(&meta, now)
+        } else {
+            lib.remove_from_library(&id, now)
+        };
+        if let Err(e) = r {
+            tracing::warn!("my list: {e}");
+        }
+        let _ = self.devices.send(devices::Request::SyncSoon);
     }
 
     /// Remove a title from Continue watching, in the library too so it
@@ -2331,6 +2573,13 @@ impl App {
     fn playback_event(&mut self, ui: &AppWindow, ev: playback::Event) {
         use playback::Event as E;
         if let E::LibraryChanged = ev {
+            // Episode marks and progress on an open title page.
+            if self.detail.is_some() {
+                self.load_episode_state();
+                if self.session.is_none() {
+                    self.render_detail(ui);
+                }
+            }
             // Rebuild the home rows so "continue watching" is current.
             if self.session.is_none()
                 && let Some(tx) = &self.requests
@@ -2547,6 +2796,11 @@ impl App {
                 }
                 Effect::SetAudioTrack(id) => self.player.set_audio_track(id),
                 Effect::SetSubtitleTrack(id) => self.player.set_subtitle_track(id),
+                Effect::SetProp(k, v) => self.player.set_string(k, &v),
+                Effect::SetPip(on) => {
+                    self.set_pip(ui, on);
+                    Ok(())
+                }
                 Effect::PickSource(i) => {
                     if let Some(s) = self.session.as_mut() {
                         let position = s.position;
@@ -2590,6 +2844,18 @@ impl App {
             s.fullscreen = full;
         }
         self.last_full = Some(full);
+        // Hide the pointer with the controls while playing (Slint's own
+        // cursor only changes on the next move, which shows them again).
+        let hide_cursor = self
+            .session
+            .as_ref()
+            .is_some_and(|s| !s.overlay && !s.paused && s.panel == session::Panel::None);
+        if hide_cursor != self.cursor_hidden {
+            self.cursor_hidden = hide_cursor;
+            use slint::winit_030::WinitWindowAccessor;
+            ui.window()
+                .with_winit_window(|w| w.set_cursor_visible(!hide_cursor));
+        }
         // Keep the screen on while something plays.
         set_awake(
             self.session
@@ -2703,6 +2969,7 @@ impl App {
                 ui.set_install_busy(false);
                 self.home.set_mode(ui, Mode::Empty);
             }
+            Event::MyList(ids) => self.home.set_my_list(ui, ids),
             Event::Home(catalog, sources) => {
                 ui.set_install_busy(false);
                 ui.set_install_message(SharedString::new());
@@ -2824,22 +3091,77 @@ impl App {
             .get(s.audio)
             .cloned()
             .unwrap_or_else(session::Track::off);
-        [
+        // Pixel format and transfer (pq / hlg = HDR).
+        let format = match (get("video-params/pixelformat"), get("video-params/gamma")) {
+            (Some(f), Some(g)) => {
+                let hdr = match g.as_str() {
+                    "pq" => " · HDR10 (PQ)",
+                    "hlg" => " · HLG",
+                    _ => "",
+                };
+                format!("{f}{hdr}")
+            }
+            (Some(f), None) => f,
+            _ => "yuv420p10 · HDR10 (mock)".into(),
+        };
+        let audio_codec = get("audio-codec-name").unwrap_or_default();
+        let buffer = get("demuxer-cache-duration")
+            .and_then(|b| b.parse::<f64>().ok())
+            .map_or_else(|| "—".into(), |b| format!("{b:.0} s ahead"));
+        let source = s
+            .sources
+            .get(s.source)
+            .map(|(l, d)| {
+                if d.is_empty() {
+                    l.clone()
+                } else {
+                    format!("{l} · {d}")
+                }
+            })
+            .unwrap_or_else(|| "—".into());
+        let mut lines = vec![
             ("Resolution", res),
             ("Frame rate", fps),
             ("Video codec", codec),
+            ("Format", format),
             ("Hardware dec.", hwdec),
             ("Dropped", dropped),
             ("Bitrate", bitrate),
-            ("Audio", format!("{} · {}", audio.label, audio.detail)),
+            ("Buffer", buffer),
+            (
+                "Audio",
+                if audio_codec.is_empty() {
+                    format!("{} · {}", audio.label, audio.detail)
+                } else {
+                    format!("{} · {audio_codec}", audio.label)
+                },
+            ),
+            ("Source", source),
             ("Speed", session::speed_label(session::SPEEDS[s.speed])),
-        ]
-        .into_iter()
-        .map(|(l, v)| StatLine {
-            label: l.into(),
-            value: v.into(),
-        })
-        .collect()
+        ];
+        // Adjustments that differ from the defaults.
+        for (label, value, changed) in s.adjust.rows() {
+            if changed {
+                lines.push((
+                    match label.as_str() {
+                        "Aspect ratio" => "Aspect",
+                        "Subtitle size" => "Sub size",
+                        "Subtitle position" => "Sub position",
+                        "Subtitle delay" => "Sub delay",
+                        "Audio delay" => "Audio delay",
+                        _ => "Zoom",
+                    },
+                    value,
+                ));
+            }
+        }
+        lines
+            .into_iter()
+            .map(|(l, v)| StatLine {
+                label: l.into(),
+                value: v.into(),
+            })
+            .collect()
     }
 
     fn render_player(&self, ui: &AppWindow) {
@@ -2869,6 +3191,7 @@ impl App {
             Panel::Subtitles => "Subtitles",
             Panel::Speed => "Playback speed",
             Panel::Sources => "Sources",
+            Panel::Adjust => "Picture & subtitles",
         };
         let panel_items: Vec<PanelItem> = s
             .panel_items()
@@ -2877,14 +3200,25 @@ impl App {
                 label: label.into(),
                 detail: detail.into(),
                 selected,
+                stepper: s.panel == Panel::Adjust,
             })
             .collect();
         let chapters: Vec<f32> = s.chapters().into_iter().map(|c| c as f32).collect();
-        // Next-episode art: a neighbouring seed so it differs from the current one.
-        let next_art = art
-            .thumb
-            .get(&(self.playing_item % 36 + 1))
-            .cloned()
+        // Next-episode art: its still from the title page, else the title's
+        // backdrop, else (mock) a sample image.
+        let mut next_art = None;
+        if let (Some(n), Some(d)) = (s.next_episode(), self.detail.as_ref())
+            && d.item == self.playing_item
+            && let Some(i) = d
+                .episodes
+                .iter()
+                .position(|e| e.season == n.season && e.number == n.number)
+        {
+            next_art = self.detail_thumbs.get(&i).cloned();
+        }
+        let next_art = next_art
+            .or_else(|| art.backdrop.get(&self.playing_item).cloned())
+            .or_else(|| art.thumb.get(&(self.playing_item % 36 + 1)).cloned())
             .unwrap_or_default();
         let sub = s
             .subtitle_tracks
@@ -2927,7 +3261,9 @@ impl App {
                 Panel::Subtitles => 2,
                 Panel::Speed => 3,
                 Panel::Sources => 4,
+                Panel::Adjust => 5,
             },
+            pip: s.pip,
             panel_title: panel_title.into(),
             panel_items: ModelRc::new(VecModel::from(panel_items)),
             subtitle_label: sub.into(),
@@ -3081,6 +3417,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         prefs: Prefs::of(&services.settings()),
         was_minimized: false,
         last_full: None,
+        pip_restore: None,
         detail: None,
         detail_thumbs: HashMap::new(),
         thumbs_requested: HashSet::new(),
@@ -3090,6 +3427,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         discover: None,
         discover_cards: discover_cards.clone(),
         picker_rows: picker_rows.clone(),
+        cursor_hidden: false,
         picker_key: ((u32::MAX, 0), 0),
         discover_meta: None,
         search: None,
@@ -3421,6 +3759,23 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
         let a = app.clone();
+        pb.on_panel_step(move |item, dir| {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                a.with_session(|s| s.step_panel(item.max(0) as usize, dir.signum()));
+            }
+        });
+        let a = app.clone();
+        pb.on_pip_drag(move || {
+            if let Ok(a) = a.try_borrow()
+                && let Some(ui) = a.ui()
+            {
+                use slint::winit_030::WinitWindowAccessor;
+                if let Some(Err(e)) = ui.window().with_winit_window(|w| w.drag_window()) {
+                    tracing::debug!("drag: {e}");
+                }
+            }
+        });
+        let a = app.clone();
         pb.on_scrubbing(move |on| {
             if let Ok(mut a) = a.try_borrow_mut() {
                 a.with_session(|s| {
@@ -3726,6 +4081,18 @@ fn set_fullscreen(ui: &AppWindow, on: bool) {
 
 fn toggle_fullscreen(ui: &AppWindow) {
     set_fullscreen(ui, !ui.window().is_fullscreen());
+}
+
+/// Width of the picture-in-picture window, logical pixels (16:9).
+const PIP_WIDTH: f32 = 480.0;
+
+/// The window before picture-in-picture.
+#[derive(Debug, Clone, Copy)]
+struct PipRestore {
+    position: slint::PhysicalPosition,
+    size: slint::PhysicalSize,
+    maximized: bool,
+    fullscreen: bool,
 }
 
 /// Settings the player tick needs.

@@ -38,6 +38,8 @@ pub enum RowId {
     SubSize,
     SubStyle,
     SubColor,
+    /// Subtitle height above the bottom edge.
+    SubPosition,
     /// Show a pairing code for another device.
     ShowCode,
     /// A device on the network that shows a pairing code.
@@ -263,7 +265,27 @@ pub enum AddonDialog {
 
 const COUNTDOWNS: &[u32] = &[5, 10, 15, 20, 30];
 
+/// Subtitle background: label, border style, mpv colour (`#AARRGGBB`).
+const SUB_BACKS: &[(&str, SubtitleBorder, &str)] = &[
+    ("Outline", SubtitleBorder::Outline, "#000000"),
+    ("See-through box", SubtitleBorder::Box, "#99000000"),
+    ("Solid box", SubtitleBorder::Box, "#000000"),
+];
+/// Subtitle lift from the bottom (mpv `sub-margin-y`).
+const SUB_MARGINS: &[(u32, &str)] = &[(34, "Bottom"), (70, "Raised"), (120, "High")];
 const SUB_SIZES: &[(u32, &str)] = &[(36, "Small"), (46, "Medium"), (56, "Large"), (68, "Huge")];
+/// Which [`SUB_BACKS`] entry the saved style is.
+fn sub_back(s: &Settings) -> usize {
+    let st = &s.subtitles.style;
+    SUB_BACKS
+        .iter()
+        .position(|b| b.1 == st.border && b.2.eq_ignore_ascii_case(&st.border_color))
+        .unwrap_or(match st.border {
+            SubtitleBorder::Outline => 0,
+            SubtitleBorder::Box => 2,
+        })
+}
+
 const SUB_COLORS: &[(&str, &str)] = &[
     ("#FFFFFF", "White"),
     ("#FFE14D", "Yellow"),
@@ -570,6 +592,7 @@ impl SettingsPage {
                 (RowId::SubSize, ""),
                 (RowId::SubStyle, ""),
                 (RowId::SubColor, ""),
+                (RowId::SubPosition, ""),
             ],
             Section::Play => {
                 let mut rows = vec![(RowId::PlayLink, "")];
@@ -898,14 +921,11 @@ impl SettingsPage {
                 let i = nearest(SUB_SIZES.iter().map(|x| x.0), s.subtitles.style.font_size);
                 choice("Size", SUB_SIZES[i].1, "")
             }
-            RowId::SubStyle => choice(
-                "Style",
-                match s.subtitles.style.border {
-                    SubtitleBorder::Outline => "Outline",
-                    SubtitleBorder::Box => "Box",
-                },
-                "",
-            ),
+            RowId::SubStyle => choice("Background", SUB_BACKS[sub_back(s)].0, ""),
+            RowId::SubPosition => {
+                let i = nearest(SUB_MARGINS.iter().map(|x| x.0), s.subtitles.style.margin_y);
+                choice("Position", SUB_MARGINS[i].1, "")
+            }
             RowId::SubColor => {
                 let c = s.subtitles.style.color.to_ascii_uppercase();
                 let name = SUB_COLORS
@@ -1684,10 +1704,13 @@ impl SettingsPage {
                 s.subtitles.style.font_size = SUB_SIZES[wrap(i, dir, SUB_SIZES.len())].0;
             }
             RowId::SubStyle => {
-                s.subtitles.style.border = match s.subtitles.style.border {
-                    SubtitleBorder::Outline => SubtitleBorder::Box,
-                    SubtitleBorder::Box => SubtitleBorder::Outline,
-                }
+                let (_, border, color) = SUB_BACKS[wrap(sub_back(s), dir, SUB_BACKS.len())];
+                s.subtitles.style.border = border;
+                s.subtitles.style.border_color = color.to_owned();
+            }
+            RowId::SubPosition => {
+                let i = nearest(SUB_MARGINS.iter().map(|x| x.0), s.subtitles.style.margin_y);
+                s.subtitles.style.margin_y = SUB_MARGINS[wrap(i, dir, SUB_MARGINS.len())].0;
             }
             RowId::SubColor => {
                 let c = s.subtitles.style.color.to_ascii_uppercase();

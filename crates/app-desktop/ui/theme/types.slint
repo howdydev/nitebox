@@ -14,6 +14,8 @@ export enum NavKey {
     audio,                 // A
     next-episode,          // N
     stats,                 // I
+    adjust,                // V: picture & subtitle adjustments
+    pip,                   // P: picture-in-picture
     menu,                  // Menu key, Shift+F10: options for the focused item
 }
 
@@ -49,6 +51,7 @@ export struct PanelItem {
     label: string,
     detail: string,
     selected: bool,
+    stepper: bool,          // adjustments row: value on the right with ‹ › arrows
 }
 
 export struct StatLine {
@@ -81,7 +84,8 @@ export struct PlayerView {
     stats: [StatLine],
     overlay-visible: bool,
     fullscreen: bool,
-    panel: int,             // 0 none, 1 audio, 2 subtitles, 3 speed, 4 sources
+    pip: bool,              // picture-in-picture mini window
+    panel: int,             // 0 none, 1 audio, 2 subtitles, 3 speed, 4 sources, 5 adjust
     panel-title: string,
     panel-items: [PanelItem],
     subtitle-label: string,
@@ -156,6 +160,8 @@ export struct DetailView {
     in-list: bool,
     watched: bool,
     is-series: bool,
+    // "Mark season watched" / "unwatched" chip after the seasons ("" hides it).
+    season-action: string,
     seasons: [string],
     season: int,
     episodes: [CardData],
@@ -253,6 +259,8 @@ export global PlayerBridge {
     callback surface-clicked();
     callback surface-double-clicked();
     callback scrubbing(bool);            // drag on the seek bar started / ended
+    callback panel-step(int, int);       // adjustments row, -1 / +1
+    callback pip-drag();                 // mouse down on the mini window: move it
 }
 
 // Home commands.
@@ -288,10 +296,19 @@ export global DiscoverBridge {
 // The source picker's rows, kept apart from DetailView so focus moves on
 // the page don't rebuild them. Only the first rows are filled; `more()`
 // asks for the next batch (scrolled near the end).
+export struct ChipData {
+    label: string,
+    on: bool,
+}
+
 export global SourceList {
     in property <[StreamData]> rows;
-    // All sources found (rows holds the first of them).
+    // Sources that pass the filters (rows holds the first of them).
     in property <int> total;
+    // All sources found, before filtering.
+    in property <int> all;
+    // Filter chips (quality, format, cached, add-on).
+    in property <[ChipData]> chips;
     callback more();
 }
 
