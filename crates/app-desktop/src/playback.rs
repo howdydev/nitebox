@@ -362,10 +362,15 @@ impl JobCtx {
             self.status(seq, format!("Checking {}…", d.display_name()));
         }
         let total = streams.len();
-        let list = self
+        let mut list = self
             .resolver
             .candidates(streams, &RankingConfig::default())
             .await;
+        // Season packs: the file must be this episode.
+        let wanted = video.season.zip(video.episode);
+        for c in &mut list {
+            c.route.set_episode(wanted);
+        }
         // The source picked last time for this title goes first.
         let last = self
             .services

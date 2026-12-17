@@ -102,6 +102,9 @@ pub struct TorrentRef {
     pub filename: Option<String>,
     /// Extra trackers to put in the magnet link.
     pub trackers: Vec<String>,
+    /// Season and episode wanted, for season packs: a file is only picked
+    /// by index or size when it does not name another episode.
+    pub episode: Option<(u32, u32)>,
 }
 
 impl TorrentRef {
@@ -111,7 +114,13 @@ impl TorrentRef {
             file_idx: None,
             filename: None,
             trackers: Vec::new(),
+            episode: None,
         }
+    }
+
+    pub fn with_episode(mut self, season: u32, episode: u32) -> Self {
+        self.episode = Some((season, episode));
+        self
     }
 
     pub fn with_file_idx(mut self, idx: u32) -> Self {

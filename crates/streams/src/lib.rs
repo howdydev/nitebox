@@ -37,6 +37,15 @@ pub enum Route {
     Torrent(TorrentRef),
 }
 
+impl Route {
+    /// Tell a torrent route which episode is wanted (season packs).
+    pub fn set_episode(&mut self, episode: Option<(u32, u32)>) {
+        if let Route::Debrid(t) | Route::Torrent(t) = self {
+            t.episode = episode;
+        }
+    }
+}
+
 /// What the user has available to play torrents with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Capabilities {
