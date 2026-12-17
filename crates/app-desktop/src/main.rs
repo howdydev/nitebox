@@ -140,6 +140,10 @@ struct App {
     /// Discover / See all, over the home screen (under the detail page).
     discover: Option<Discover>,
     discover_cards: Rc<VecModel<CardData>>,
+    /// The source picker's rows (SourceList.rows), and which title,
+    /// sources version and row count they hold.
+    picker_rows: Rc<VecModel<StreamData>>,
+    picker_key: ((u32, u64), usize),
     /// Full meta for the title selected in Discover (cast, trailer...).
     discover_meta: Option<(u32, Box<mp_core::addons::MetaItem>)>,
     /// The search screen, over home and under the detail page.
@@ -1625,39 +1629,20 @@ impl App {
             Load::Ready => (0, String::new()),
             Load::Failed(e) => (2, format!("Couldn't load streams: {e}")),
         };
-        let streams: Vec<StreamData> = d
-            .streams
-            .iter()
-            .map(|s| {
-                let list = |v: &[String]| {
-                    ModelRc::new(VecModel::from(
-                        v.iter().map(SharedString::from).collect::<Vec<_>>(),
-                    ))
-                };
-                let i = &s.info;
-                StreamData {
-                    addon: s.addon.as_str().into(),
-                    name: s.name.as_str().into(),
-                    detail: s.detail.as_str().into(),
-                    badges: list(&s.badges),
-                    resolution: i.resolution.as_str().into(),
-                    release: if i.release.is_empty() {
-                        s.detail.as_str()
-                    } else {
-                        i.release.as_str()
-                    }
-                    .into(),
-                    video: list(&i.video),
-                    audio: list(&i.audio),
-                    size: i.size.as_str().into(),
-                    seeders: i.seeders.map(|n| n.to_string()).unwrap_or_default().into(),
-                    origin: i.origin.as_str().into(),
-                    route: i.route.as_str().into(),
-                    cached: i.cached,
-                    last_used: i.last_used,
-                }
-            })
-            .collect();
+        // Picker rows: only when the sources (or how many are shown)
+        // changed, and only the new ones when more are shown.
+        let key = (d.item, d.streams_version);
+        let shown = d.picker_rows();
+        if self.picker_key.0 != key || self.picker_key.1 > shown.len() {
+            self.picker_rows
+                .set_vec(shown.iter().map(stream_data).collect::<Vec<_>>());
+        } else {
+            for r in &shown[self.picker_key.1..] {
+                self.picker_rows.push(stream_data(r));
+            }
+        }
+        self.picker_key = (key, shown.len());
+        ui.global::<SourceList>().set_total(d.streams.len() as i32);
         let seasons: Vec<SharedString> = d
             .seasons
             .iter()
@@ -1689,7 +1674,6 @@ impl App {
             episode_overview: overview.into(),
             episodes_loading: d.meta == Load::Loading && d.kind_series,
             streams_heading: streams_heading.into(),
-            streams: ModelRc::new(VecModel::from(streams)),
             streams_state,
             streams_message: streams_message.into(),
             picker_open: d.picker_open,
@@ -2821,6 +2805,9 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let discover_cards = Rc::new(VecModel::<CardData>::default());
+    let picker_rows = Rc::new(VecModel::<StreamData>::default());
+    ui.global::<SourceList>()
+        .set_rows(ModelRc::from(picker_rows.clone()));
     let app = Rc::new(RefCell::new(App {
         ui: ui.as_weak(),
         home,
@@ -2860,6 +2847,8 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         menu: None,
         discover: None,
         discover_cards: discover_cards.clone(),
+        picker_rows: picker_rows.clone(),
+        picker_key: ((u32::MAX, 0), 0),
         discover_meta: None,
         search: None,
         search_gen: 0,
@@ -3043,6 +3032,15 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
+        let a = app.clone();
+        ui.global::<SourceList>().on_more(move || {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && a.detail.as_mut().is_some_and(|d| d.picker_more())
+            {
+                a.render_detail(&ui);
+            }
+        });
         let hb = ui.global::<HomeBridge>();
         let a = app.clone();
         hb.on_field_key(move |k| {
@@ -3296,6 +3294,37 @@ fn hit_subtitle(h: &mp_search::SearchHit) -> String {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// One source row for the picker.
+fn stream_data(s: &detail::StreamRow) -> StreamData {
+    let list = |v: &[String]| {
+        ModelRc::new(VecModel::from(
+            v.iter().map(SharedString::from).collect::<Vec<_>>(),
+        ))
+    };
+    let i = &s.info;
+    StreamData {
+        addon: s.addon.as_str().into(),
+        name: s.name.as_str().into(),
+        detail: s.detail.as_str().into(),
+        badges: list(&s.badges),
+        resolution: i.resolution.as_str().into(),
+        release: if i.release.is_empty() {
+            s.detail.as_str()
+        } else {
+            i.release.as_str()
+        }
+        .into(),
+        video: list(&i.video),
+        audio: list(&i.audio),
+        size: i.size.as_str().into(),
+        seeders: i.seeders.map(|n| n.to_string()).unwrap_or_default().into(),
+        origin: i.origin.as_str().into(),
+        route: i.route.as_str().into(),
+        cached: i.cached,
+        last_used: i.last_used,
+    }
 }
 
 /// Search the built-in mock catalog (development mode, no network).

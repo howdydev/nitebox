@@ -188,7 +188,14 @@ pub struct Detail {
     /// Source picker: open, and the highlighted source.
     pub picker_open: bool,
     pub picker_sel: usize,
+    /// How many sources the picker shows so far (more load on scroll).
+    pub picker_limit: usize,
+    /// Bumped whenever `streams` changes, so the UI rebuilds rows only then.
+    pub streams_version: u64,
 }
+
+/// Sources the picker shows at first, and how many more load at a time.
+pub const PICKER_BATCH: usize = 24;
 
 impl Detail {
     /// Open the page for `item`. `episode` preselects an episode (resume).
@@ -214,6 +221,8 @@ impl Detail {
             extras: None,
             picker_open: false,
             picker_sel: 0,
+            picker_limit: PICKER_BATCH,
+            streams_version: 0,
         }
     }
 
@@ -291,6 +300,8 @@ impl Detail {
     /// Streams arrived for the current selection.
     pub fn set_streams(&mut self, result: Result<Vec<StreamRow>, String>) {
         self.picker_sel = 0;
+        self.picker_limit = PICKER_BATCH;
+        self.streams_version += 1;
         match result {
             Ok(rows) => {
                 self.streams = rows;
@@ -312,6 +323,22 @@ impl Detail {
         self.streams.clear();
         self.streams_load = Load::Loading;
         self.picker_sel = 0;
+        self.picker_limit = PICKER_BATCH;
+        self.streams_version += 1;
+    }
+
+    /// Show the next batch of sources (scrolled near the end).
+    pub fn picker_more(&mut self) -> bool {
+        if self.picker_limit >= self.streams.len() {
+            return false;
+        }
+        self.picker_limit += PICKER_BATCH;
+        true
+    }
+
+    /// The sources the picker shows now.
+    pub fn picker_rows(&self) -> &[StreamRow] {
+        &self.streams[..self.picker_limit.min(self.streams.len())]
     }
 
     /// First lane after the episodes: the cast row.
@@ -339,6 +366,10 @@ impl Detail {
             Command::Down | Command::Next => {
                 if self.picker_sel + 1 < n {
                     self.picker_sel += 1;
+                }
+                // Keep a few loaded rows below the highlight.
+                if self.picker_sel + 4 >= self.picker_limit {
+                    self.picker_more();
                 }
                 DetailAction::None
             }
@@ -475,19 +506,15 @@ impl Detail {
     }
 
     fn go(&mut self, m: Move) -> DetailAction {
-        if self.focus.go(m) {
-            self.on_focus_moved();
-        }
+        self.focus.go(m);
         DetailAction::None
     }
 
-    /// Season chips switch the episode list as soon as they get focus.
-    fn on_focus_moved(&mut self) {
-        if let Some(f) = self.focus.focus()
-            && f.lane == LANE_SEASONS
-            && f.col != self.season
-        {
-            self.season = f.col;
+    /// Season chips switch the episode list only when clicked or
+    /// activated, never on focus or hover.
+    fn show_season(&mut self, i: usize) {
+        if i != self.season && i < self.seasons.len() {
+            self.season = i;
             self.focus.reset_memory(LANE_EPISODES);
             self.refresh_episode_lane();
         }
@@ -506,9 +533,7 @@ impl Detail {
         if lane >= LANE_PICKER_CLOSE {
             return;
         }
-        if self.focus.focus_at(lane, col) {
-            self.on_focus_moved();
-        }
+        self.focus.focus_at(lane, col);
     }
 
     pub fn click(&mut self, lane: usize, col: usize) -> DetailAction {
@@ -564,8 +589,7 @@ impl Detail {
                 _ => DetailAction::None,
             },
             LANE_SEASONS => {
-                // Already switched on focus; jump down to the episodes.
-                self.focus.go(Move::Down);
+                self.show_season(f.col);
                 DetailAction::None
             }
             LANE_EPISODES => {
@@ -746,11 +770,17 @@ mod tests {
     }
 
     #[test]
-    fn focusing_a_season_chip_switches_episodes() {
+    fn activating_a_season_chip_switches_episodes() {
         let mut d = series();
         d.command(Command::Down); // seasons, remembered on season 2
         assert_eq!(d.focused(), Focus::new(LANE_SEASONS, 1));
         d.command(Command::Right);
+        assert_eq!(d.season, 1, "focus alone does not switch");
+        d.hover(LANE_SEASONS, 0);
+        assert_eq!(d.season, 1, "hover does not switch");
+        d.command(Command::Right);
+        d.command(Command::Right);
+        d.command(Command::Activate);
         assert_eq!(d.season, 2);
         d.command(Command::Down);
         assert_eq!(
@@ -808,6 +838,30 @@ mod tests {
         );
         assert_eq!(d.click(LANE_PICKER_CLOSE, 0), DetailAction::None);
         assert!(!d.picker_open);
+    }
+
+    #[test]
+    fn picker_loads_sources_in_batches() {
+        let c = catalog::mock();
+        let mut d = Detail::new(c.item(2).unwrap(), None, None);
+        d.set_episodes(Vec::new());
+        let many: Vec<StreamRow> = (0..60)
+            .map(|_| sample_streams(2, None)[0].clone())
+            .collect();
+        d.set_streams(Ok(many));
+        assert_eq!(d.picker_rows().len(), PICKER_BATCH);
+        d.command(Command::Activate);
+        for _ in 0..PICKER_BATCH - 4 {
+            d.command(Command::Down);
+        }
+        assert_eq!(
+            d.picker_rows().len(),
+            PICKER_BATCH * 2,
+            "more load near the end"
+        );
+        assert!(d.picker_more());
+        assert_eq!(d.picker_rows().len(), 60);
+        assert!(!d.picker_more());
     }
 
     #[test]

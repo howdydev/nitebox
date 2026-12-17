@@ -285,6 +285,16 @@ export global DiscoverBridge {
     callback double-clicked(int);
 }
 
+// The source picker's rows, kept apart from DetailView so focus moves on
+// the page don't rebuild them. Only the first rows are filled; `more()`
+// asks for the next batch (scrolled near the end).
+export global SourceList {
+    in property <[StreamData]> rows;
+    // All sources found (rows holds the first of them).
+    in property <int> total;
+    callback more();
+}
+
 export global HomeBridge {
     // "See all" on the row in this focus lane.
     callback see-all(int);

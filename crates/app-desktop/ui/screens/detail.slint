@@ -3,7 +3,7 @@
 // lanes are documented in src/detail.rs.
 
 import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing, Elevation } from "../theme/tokens.slint";
-import { DetailView, StreamData, FocusState, FocusScopeId, HomeBridge } from "../theme/types.slint";
+import { DetailView, StreamData, FocusState, FocusScopeId, HomeBridge, SourceList } from "../theme/types.slint";
 import { Button, IconButton } from "../components/buttons.slint";
 import { ContentRow, RowMetrics } from "../components/content-row.slint";
 import { Tag } from "../components/backdrop.slint";
@@ -301,13 +301,14 @@ export component DetailScreen inherits Rectangle {
         height: root.content-h;
         animate y { duration: 260ms; easing: cubic-bezier(0.2, 0.7, 0.2, 1); }
 
+        // Fixed height, actions at the bottom: ratings, logo and the fuller
+        // description arrive later and must not push the episodes down.
         header := VerticalLayout {
             x: Space.page;
             y: Sizes.nav-height + Space.xl;
             width: root.width - Space.page * 2;
-            height: self.preferred-height;
+            height: max(root.height * 0.64 - self.y, self.preferred-height);
             spacing: Space.sm;
-            alignment: start;
 
             Text {
                 text: root.view.eyebrow;
@@ -404,10 +405,12 @@ export component DetailScreen inherits Rectangle {
                 overflow: elide;
                 max-width: max(Theme.window-width * 0.6, 520px * Theme.s);
             }
+            Rectangle { vertical-stretch: 1; }
             HorizontalLayout {
                 padding-top: Space.lg;
                 spacing: Space.md;
                 alignment: start;
+                vertical-stretch: 0;
                 Button {
                     text: root.view.play-label;
                     icon: "play";
@@ -596,8 +599,8 @@ export component DetailScreen inherits Rectangle {
         property <length> head-h: max(56px, 96px * Theme.s);
         property <length> pad: Space.lg;
         property <length> ring: max(6px, 10px * Theme.s);
-        property <length> body-h: root.view.streams-state == 0 && root.view.streams.length > 0
-            ? root.view.streams.length * root.stream-stride - StreamMetrics.gap + picker.ring * 2
+        property <length> body-h: root.view.streams-state == 0 && SourceList.total > 0
+            ? SourceList.total * root.stream-stride - StreamMetrics.gap + picker.ring * 2
             : max(80px, 140px * Theme.s);
         property <int> sel: FocusState.base-lane - 1000;
         function reveal() {
@@ -612,8 +615,15 @@ export component DetailScreen inherits Rectangle {
         }
         property <bool> open: root.view.picker-open;
         changed open => { flick.content-y = 0; }
-        property <int> count: root.view.streams.length;
+        property <int> count: SourceList.total;
         changed count => { flick.content-y = 0; }
+        // Near the end of the filled rows: ask for more.
+        function check-more() {
+            if (SourceList.rows.length < SourceList.total
+                && -flick.content-y + flick.height * 2 > SourceList.rows.length * root.stream-stride) {
+                SourceList.more();
+            }
+        }
 
         opacity: root.view.picker-open ? 1 : 0;
         visible: self.opacity > 0.001;
@@ -706,13 +716,18 @@ export component DetailScreen inherits Rectangle {
                 }
                 flick := Flickable {
                     visible: root.view.streams-state == 0;
-                    content-height: list.preferred-height;
+                    // Room for every source, filled or not, so the
+                    // scroll range doesn't jump as rows load.
+                    content-height: SourceList.total * root.stream-stride - StreamMetrics.gap + picker.ring * 2;
+                    changed content-y => { picker.check-more(); }
                     list := VerticalLayout {
                         width: flick.width;
+                        height: self.preferred-height;
+                        alignment: start;
                         // Room for the focus ring, which draws outside a row.
                         padding: picker.ring;
                         spacing: StreamMetrics.gap;
-                        for s[i] in root.view.streams: SourceRow {
+                        for s[i] in SourceList.rows: SourceRow {
                             data: s;
                             focused: FocusState.is(FocusScopeId.detail, 1000 + i, 0);
                             hovered => { FocusState.hover(FocusScopeId.detail, 1000 + i, 0); }
