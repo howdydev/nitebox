@@ -94,6 +94,11 @@ struct App {
     /// The URL waiting for mpv's render context (vo=libmpv needs it first).
     pending_url: Rc<RefCell<Option<String>>>,
     renderer_ready: Rc<Cell<bool>>,
+    /// Why mpv's render context couldn't be made, if it couldn't.
+    render_error: Rc<RefCell<Option<String>>>,
+    /// When the current URL was handed to mpv; cleared once it reports a
+    /// duration. Used to explain a stream that never starts.
+    load_started: Option<Instant>,
     session: Option<Session>,
     /// Item playing, for artwork.
     playing_item: u32,
@@ -1227,6 +1232,7 @@ impl App {
             }
         }
         self.loaded = false;
+        self.load_started = Some(Instant::now());
         self.subs_searched = false;
         self.last_paused = None;
         self.track_sig = (usize::MAX, usize::MAX);
@@ -2968,6 +2974,19 @@ impl App {
             p.property_string("paused-for-cache")
                 .is_some_and(|v| v == "yes"),
         );
+        if reported.is_some() {
+            self.load_started = None;
+        } else if self
+            .load_started
+            .is_some_and(|t| t.elapsed() >= LOAD_TIMEOUT)
+        {
+            self.load_started = None;
+            let why = self.why_not_playing();
+            tracing::warn!("stream didn't start: {why}");
+            if let Some(s) = self.session.as_mut() {
+                s.set_status(Some(why), true);
+            }
+        }
         if let Some(s) = self.session.as_mut() {
             let fx = s.tick(dt, reported);
             self.apply(&ui, fx);
@@ -2990,6 +3009,40 @@ impl App {
             });
         }
         self.render_player(&ui);
+    }
+
+    /// A stream that never started: the render context's error, or the
+    /// last errors in mpv's log.
+    fn why_not_playing(&self) -> String {
+        if !self.renderer_ready.get() {
+            let detail = self
+                .render_error
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| "the video surface was never set up".into());
+            return format!("The video player couldn't start: {detail}");
+        }
+        let log = std::fs::read_to_string(mpv_log_file()).unwrap_or_default();
+        let errors: Vec<&str> = log
+            .lines()
+            .filter(|l| l.contains("][e][") || l.contains("][f]["))
+            .map(|l| l.splitn(2, "][e][").last().unwrap_or(l))
+            .map(|l| l.splitn(2, "][f][").last().unwrap_or(l))
+            .collect();
+        match errors.len() {
+            0 => "The stream didn't start. The server didn't send any video".into(),
+            n => {
+                let mut msg = errors[n.saturating_sub(2)..].join(" · ");
+                if msg.len() > 220 {
+                    let mut cut = 220;
+                    while !msg.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    msg.truncate(cut);
+                }
+                format!("The stream didn't start: {msg}")
+            }
+        }
     }
 
     /// Show (or clear) what is playing on Discord.
@@ -3408,6 +3461,11 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     let services = Services::open();
     let ui = AppWindow::new()?;
     let player = Player::new()?;
+    // mpv writes its own log here (rewritten each launch); a stream that
+    // never starts is explained from it.
+    if let Err(e) = player.set_string("log-file", &mpv_log_file().to_string_lossy()) {
+        tracing::debug!("mpv log-file: {e}");
+    }
     apply_player_settings(&player, &services.settings());
     let (play_tx, play_rx) = playback::spawn(services.clone());
     let (accounts_tx, accounts_rx) = accounts::spawn(services.clone());
@@ -3416,6 +3474,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     let renderer: Rc<RefCell<Option<GlRenderer>>> = Rc::default();
     let pending_url: Rc<RefCell<Option<String>>> = Rc::default();
     let renderer_ready: Rc<Cell<bool>> = Rc::default();
+    let render_error: Rc<RefCell<Option<String>>> = Rc::default();
 
     // `--mock` (or MP_MOCK_CATALOG=1) shows the built-in mock catalog with
     // generated art instead of add-on catalogs: a development fallback.
@@ -3476,6 +3535,8 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         video_url,
         pending_url: pending_url.clone(),
         renderer_ready: renderer_ready.clone(),
+        render_error: render_error.clone(),
+        load_started: None,
         session: None,
         playing_item: 0,
         last_tick: Instant::now(),
@@ -3579,6 +3640,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                 slint::RenderingState::RenderingSetup => {
                     let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else {
                         tracing::error!("renderer is not OpenGL; video disabled");
+                        *render_error.borrow_mut() = Some("the UI isn't drawn with OpenGL".into());
                         return;
                     };
                     let weak = weak.clone();
@@ -3602,7 +3664,10 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 tracing::error!("load {url}: {e}");
                             }
                         }
-                        Err(e) => tracing::error!("mpv render context: {e}"),
+                        Err(e) => {
+                            tracing::error!("mpv render context: {e}");
+                            *render_error.borrow_mut() = Some(format!("mpv render context: {e}"));
+                        }
                     }
                 }
                 slint::RenderingState::BeforeRendering => {
@@ -4261,6 +4326,14 @@ impl Prefs {
 }
 
 /// Subtitle style and language preferences, as mpv options.
+/// How long a stream may take to report a duration before the player
+/// explains why it hasn't started.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn mpv_log_file() -> std::path::PathBuf {
+    sources::data_dir().join("mpv.log")
+}
+
 fn apply_player_settings(player: &Player, settings: &mp_core::settings::Settings) {
     use mp_core::settings::settings::SubtitleBorder;
     let st = &settings.subtitles.style;
