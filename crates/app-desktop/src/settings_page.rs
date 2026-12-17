@@ -84,6 +84,9 @@ pub enum Section {
     About,
 }
 
+/// Built for Android (TV): hides desktop-only settings.
+const ANDROID: bool = cfg!(target_os = "android");
+
 impl Section {
     pub const ALL: [Self; 8] = [
         Self::Accounts,
@@ -128,13 +131,19 @@ impl Section {
         !matches!(self, Self::Integrations)
     }
 
+    /// Whether the section means anything on this platform (Discord and
+    /// the like are desktop-only).
+    fn on_this_platform(self) -> bool {
+        !(ANDROID && matches!(self, Self::Integrations))
+    }
+
     /// The sections in the sidebar: unfinished ones only with experimental
     /// features on.
     pub fn shown() -> Vec<Self> {
         let all = crate::experimental::enabled();
         Self::ALL
             .into_iter()
-            .filter(|s| all || s.released())
+            .filter(|s| (all || s.released()) && s.on_this_platform())
             .collect()
     }
 
@@ -612,7 +621,10 @@ impl SettingsPage {
                 (RowId::Autoplay, ""),
                 (RowId::Countdown, ""),
                 (RowId::PauseMinimized, "Window"),
-            ],
+            ]
+            .into_iter()
+            .filter(|(r, _)| !ANDROID || *r != RowId::PauseMinimized)
+            .collect(),
             Section::AudioSubtitles => vec![
                 (RowId::AudioLanguage, "Audio"),
                 (RowId::AudioLanguage2, ""),
@@ -633,7 +645,9 @@ impl SettingsPage {
             Section::Keys => ApiKey::ALL
                 .iter()
                 // Discord presence is experimental.
-                .filter(|&&k| k != ApiKey::DiscordApp || crate::experimental::enabled())
+                .filter(|&&k| {
+                    k != ApiKey::DiscordApp || (crate::experimental::enabled() && !ANDROID)
+                })
                 .map(|&k| {
                     let heading = match k {
                         ApiKey::Tmdb => "Metadata",
@@ -652,7 +666,11 @@ impl SettingsPage {
                 (RowId::UpdateOnStart, ""),
                 (RowId::CrashReports, "Troubleshooting"),
                 (RowId::DataFolder, ""),
-            ],
+            ]
+            .into_iter()
+            // No file browser to open on a TV.
+            .filter(|(r, _)| !ANDROID || !matches!(r, RowId::CrashReports | RowId::DataFolder))
+            .collect(),
         }
     }
 
@@ -746,11 +764,7 @@ impl SettingsPage {
                 let (label, value, detail, on) = if a.is_guest() {
                     (
                         "Guest mode",
-                        if crate::experimental::enabled() {
-                            "Sign in"
-                        } else {
-                            ""
-                        },
+                        "Sign in",
                         "No account needed. Everything stays on this device",
                         false,
                     )
@@ -767,12 +781,7 @@ impl SettingsPage {
                     label: label.into(),
                     value: value.into(),
                     detail: detail.into(),
-                    // Sign-in isn't released yet: an info row until it is.
-                    kind: if crate::experimental::enabled() || on {
-                        2
-                    } else {
-                        3
-                    },
+                    kind: 2,
                     on,
                 }
             }
@@ -1495,7 +1504,7 @@ impl SettingsPage {
             self.version_taps = 0;
         }
         match self.row() {
-            RowId::NiteboxAccount if crate::experimental::enabled() => {
+            RowId::NiteboxAccount => {
                 if self.account.is_guest() {
                     self.cloud_email_dialog(String::new());
                 } else {
@@ -1516,19 +1525,6 @@ impl SettingsPage {
                         ..Default::default()
                     });
                 }
-                Vec::new()
-            }
-            RowId::NiteboxAccount => {
-                let body = if self.account.is_guest() {
-                    "A free Nitebox account will sync your add-ons, settings, watchlist and progress between your PC and TV, end-to-end encrypted. It's coming soon. Until then Nitebox works fully in Guest mode, with everything kept on this device."
-                } else {
-                    "Signing out of cloud sync is coming with cloud sync itself."
-                };
-                self.dialog = Some(Dialog {
-                    title: "Nitebox account".into(),
-                    body: body.into(),
-                    ..Default::default()
-                });
                 Vec::new()
             }
             RowId::Version => {
