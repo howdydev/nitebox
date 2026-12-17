@@ -35,6 +35,29 @@ The installer is not code-signed yet, so Windows SmartScreen may show
 "Windows protected your PC": click *More info*, then *Run anyway*.
 A portable zip is attached to each release too.
 
+## Add-ons
+
+Nitebox starts with no add-ons. Add-ons are small web services described by
+a *manifest URL* (ending in `manifest.json`) that give Nitebox catalogs,
+metadata, subtitles or streams. To install one, open **Settings > Add-ons >
+Install an add-on** and paste its manifest URL or a `stremio://` link. Any
+Stremio-compatible add-on works; which ones you install is up to you.
+
+Some popular catalog and metadata add-ons to start with (third-party, not
+affiliated with Nitebox; some need a quick setup on their *configure* page,
+which then gives you the manifest URL):
+
+| add-on | adds | install |
+|---|---|---|
+| Cinemeta | popular movies and series, basic metadata | `https://v3-cinemeta.strem.io/manifest.json` |
+| TMDB | TMDB catalogs and metadata, many languages | [configure](https://94c8cb9f702d-tmdb-addon.baby-beamup.club/configure) |
+| Streaming Catalogs | what's on Netflix, Disney+, Prime Video and others | [configure](https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/configure) |
+| MDBList | your MDBList lists as catalogs | [configure](https://1fe84bc728af-stremio-mdblist.baby-beamup.club/configure) |
+| Trakt | your Trakt lists, watchlist and recommendations | [configure](https://2ecbbd610840-trakt.baby-beamup.club/configure) |
+| Anime Kitsu | anime catalogs and metadata | `https://anime-kitsu.strem.fun/manifest.json` |
+
+These add catalogs and information, not video sources.
+
 To try playback without any add-on, see [docs/try-playback.md](docs/try-playback.md).
 
 ## Crates
