@@ -533,6 +533,8 @@ pub struct SettingsPage {
     /// Crash reports kept, and how many are new.
     pub crash_count: usize,
     pub crash_new: usize,
+    /// The newest new crash report's first lines (shown on Android).
+    pub crash_text: String,
     /// Presses on the version row (see `experimental::TAPS`).
     version_taps: u8,
 }
@@ -563,6 +565,7 @@ impl SettingsPage {
             update: Default::default(),
             crash_count: 0,
             crash_new: 0,
+            crash_text: String::new(),
             version_taps: 0,
         }
     }
@@ -669,7 +672,7 @@ impl SettingsPage {
             ]
             .into_iter()
             // No file browser to open on a TV.
-            .filter(|(r, _)| !ANDROID || !matches!(r, RowId::CrashReports | RowId::DataFolder))
+            .filter(|(r, _)| !ANDROID || *r != RowId::DataFolder)
             .collect(),
         }
     }
@@ -1324,6 +1327,7 @@ impl SettingsPage {
                     vec![Action::Update(UpdateAction::Install)]
                 }
                 (AboutDialog::Update, 1) => vec![Action::Update(UpdateAction::OpenPage)],
+                (AboutDialog::Crash, _) if ANDROID => vec![Action::Crash(CrashAction::Dismiss)],
                 (AboutDialog::Crash, 0) => vec![
                     Action::Crash(CrashAction::Report),
                     Action::Crash(CrashAction::Dismiss),
@@ -1488,6 +1492,17 @@ impl SettingsPage {
 
     /// Offer to report new crash reports.
     pub fn show_crash_dialog(&mut self) {
+        if ANDROID {
+            // No browser or file manager on a TV: show the report itself.
+            self.dialog = Some(Dialog {
+                about: Some(AboutDialog::Crash),
+                title: "Nitebox closed unexpectedly".into(),
+                body: self.crash_text.clone(),
+                buttons: vec!["Dismiss".into()],
+                ..Default::default()
+            });
+            return;
+        }
         self.dialog = Some(Dialog {
             about: Some(AboutDialog::Crash),
             title: "Nitebox closed unexpectedly".into(),

@@ -606,6 +606,7 @@ impl App {
         page.update = self.update_status.clone();
         page.crash_count = crash::count(&self.crash_dir);
         page.crash_new = self.crash_new.len();
+        page.crash_text = crash_summary(&self.crash_new);
         page.persistent = svc.accounts_persistent;
         page.account = svc.account();
         page.torrent_compiled_in = mp_core::torrent::TorrentEngine::is_compiled_in();
@@ -782,6 +783,7 @@ impl App {
         }
         if let Some(p) = self.settings.as_mut() {
             p.crash_new = self.crash_new.len();
+            p.crash_text = crash_summary(&self.crash_new);
             p.crash_count = crash::count(&self.crash_dir);
         }
         if let Some(ui) = self.ui() {
@@ -791,7 +793,10 @@ impl App {
 
     /// The update worker reported in.
     fn update_event(&mut self, ui: &AppWindow, status: update::Status) {
-        if matches!(status, update::Status::Available(_)) && self.notice.is_none() {
+        if matches!(status, update::Status::Available(_))
+            && self.notice.is_none()
+            && !cfg!(target_os = "android")
+        {
             self.notice = Some(Notice::Update);
         }
         let installing = status == update::Status::Installing;
@@ -3587,7 +3592,9 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     }));
     {
         let mut a = app.borrow_mut();
-        if !a.crash_new.is_empty() {
+        // The corner notice is mouse-only; a TV reads crash reports in
+        // Settings > About instead.
+        if !a.crash_new.is_empty() && !cfg!(target_os = "android") {
             a.notice = Some(Notice::Crash);
         }
         a.render_notice(&ui);
@@ -4328,6 +4335,22 @@ impl Prefs {
 /// Subtitle style and language preferences, as mpv options.
 /// How long a stream may take to report a duration before the player
 /// explains why it hasn't started.
+/// The start of the newest crash report, for a TV to show on screen.
+fn crash_summary(reports: &[crash::Report]) -> String {
+    let Some(r) = reports.last() else {
+        return String::new();
+    };
+    let mut t: String = r.text.lines().take(14).collect::<Vec<_>>().join("\n");
+    if t.len() > 900 {
+        let mut cut = 900;
+        while !t.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        t.truncate(cut);
+    }
+    t
+}
+
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn mpv_log_file() -> std::path::PathBuf {
