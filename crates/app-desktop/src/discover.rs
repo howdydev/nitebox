@@ -126,6 +126,14 @@ impl Discover {
         d
     }
 
+    /// Preset the genre filter (a genre row's "See all"); ignored when the
+    /// catalog does not offer it.
+    pub fn set_genre(&mut self, genre: Option<String>) {
+        self.genre = genre;
+        self.fix_genre();
+        self.restart();
+    }
+
     pub fn current(&self) -> Option<&CatalogSource> {
         self.sources.get(self.source)
     }
