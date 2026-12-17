@@ -8,7 +8,7 @@ import { Button, IconButton } from "../components/buttons.slint";
 import { PosterCard } from "../components/cards.slint";
 import { Tag } from "../components/backdrop.slint";
 import { Icon } from "../components/icons.slint";
-import { LoadingDots } from "detail.slint";
+import { Skeleton } from "../components/skeleton.slint";
 
 // A filter button that opens a list of options.
 component Dropdown {
@@ -92,9 +92,15 @@ export component DiscoverScreen inherits Rectangle {
     property <length> cell-h: root.cell-w * 1.5;
     property <length> row-h: root.cell-h + root.gap;
     property <int> row-count: ceil(root.items.length / root.cols);
+    // Skeleton cells: a screenful while the first page loads, then the rest
+    // of the last row plus one more while the next page loads.
+    property <int> skeleton-from: root.view.state == 1 ? 0 : root.items.length;
+    property <int> skeleton-count: root.view.state == 1 ? root.cols * max(1, ceil(root.view-h / root.row-h))
+        : root.view.state == 0 && root.view.loading-more ? root.cols - mod(root.items.length, root.cols) + root.cols : 0;
+    property <int> laid-rows: ceil((root.skeleton-from + root.skeleton-count) / root.cols);
     property <length> top-h: Sizes.nav-height;
     property <length> view-h: root.height - root.top-h;
-    property <length> content-h: root.row-count * root.row-h + root.bleed * 2 + Space.huge;
+    property <length> content-h: max(root.row-count, root.view.loading-more ? root.laid-rows : 0) * root.row-h + root.bleed * 2 + Space.huge;
     property <length> max-scroll: max(0px, root.content-h - root.view-h);
     in-out property <length> scroll;
 
@@ -183,21 +189,19 @@ export component DiscoverScreen inherits Rectangle {
                 }
             }
 
-            if root.view.loading-more: Rectangle {
-                y: root.row-count * root.row-h + Space.lg;
-                height: Space.xxl;
-                LoadingDots { }
+            for k in root.skeleton-count: Skeleton {
+                x: root.bleed + mod(root.skeleton-from + k, root.cols) * (root.cell-w + root.gap);
+                y: floor((root.skeleton-from + k) / root.cols) * root.row-h;
+                width: root.cell-w;
+                height: root.cell-h;
+                radius: Radius.md;
             }
         }
 
-        if root.view.state != 0: VerticalLayout {
+        if root.view.state >= 2: VerticalLayout {
             alignment: center;
             spacing: Space.md;
-            if root.view.state == 1: HorizontalLayout {
-                alignment: center;
-                LoadingDots { }
-            }
-            if root.view.state != 1: Text {
+            Text {
                 text: root.view.message;
                 horizontal-alignment: center;
                 wrap: word-wrap;
@@ -296,7 +300,8 @@ export component DiscoverScreen inherits Rectangle {
             height: parent.width * 0.5625;
             source: root.view.p-backdrop;
             image-fit: cover;
-            opacity: 0.85;
+            opacity: self.source.width > 0 ? 0.85 : 0;
+            animate opacity { duration: Motion.reveal; easing: Motion.standard; }
         }
         if root.view.panel: Rectangle {
             x: 0;

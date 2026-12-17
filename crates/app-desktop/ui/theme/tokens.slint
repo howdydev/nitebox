@@ -44,6 +44,12 @@ export global Palette {
     out property <brush> accent-fill: @linear-gradient(90deg, #ff9a1f 0%, #ff6a00 100%);
     out property <brush> accent-fill-pressed: @linear-gradient(90deg, #ef8a10 0%, #e85d00 100%);
 
+    // Loading skeletons: base block, the sweeping highlight and the warm
+    // tint that breathes under it.
+    out property <color> skeleton: #232428;
+    out property <color> skeleton-glint: #fff4e612;
+    out property <color> skeleton-warm: #ff8c1a0d;
+
     // Track colours for progress and seek bars.
     out property <color> track: #fff4e62e;
     out property <color> track-buffered: #fff4e659;
@@ -132,6 +138,9 @@ export global Motion {
     out property <duration> slow: 380ms;
     out property <duration> crossfade: 650ms;
     out property <duration> overlay: 420ms;
+    // One sweep of the skeleton shimmer; loaded images fade in over `reveal`.
+    out property <duration> shimmer: 1600ms;
+    out property <duration> reveal: 420ms;
     // Standard: most transitions. Emphasized: things arriving. Exit: leaving.
     out property <easing> standard: cubic-bezier(0.2, 0, 0, 1);
     out property <easing> emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);

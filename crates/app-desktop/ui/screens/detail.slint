@@ -10,6 +10,7 @@ import { Tag } from "../components/backdrop.slint";
 import { Icon } from "../components/icons.slint";
 import { FocusRingFrame } from "../components/focus-ring.slint";
 import { RatingBadge, PersonRow, PersonMetrics } from "../components/extras.slint";
+import { Skeleton, SkeletonText, SkeletonCards } from "../components/skeleton.slint";
 
 // Three softly pulsing dots.
 export component LoadingDots {
@@ -224,6 +225,38 @@ component SourceRow {
     }
 }
 
+// A source row while sources are still being found: same box, resolution
+// tile and two lines of detail, shimmering.
+component SourceRowSkeleton {
+    in property <int> index;
+    height: StreamMetrics.row-h;
+    Rectangle {
+        border-radius: Radius.md;
+        background: #ffffff0b;
+        border-width: 1px;
+        border-color: Palette.outline;
+        HorizontalLayout {
+            padding-left: Space.md;
+            padding-right: Space.lg;
+            padding-top: Space.sm;
+            padding-bottom: Space.sm;
+            spacing: Space.lg;
+            Skeleton { width: max(64px, 112px * Theme.s); radius: Radius.sm; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: Space.xs;
+                SkeletonText { line-height: Type.label * 1.3; fill: mod(root.index, 2) == 0 ? 0.62 : 0.48; }
+                SkeletonText { line-height: Type.caption * 1.3; fill: mod(root.index, 3) == 0 ? 0.4 : 0.32; }
+            }
+            VerticalLayout {
+                alignment: center;
+                Skeleton { width: max(90px, 150px * Theme.s); height: Sizes.control-sm * 0.7; radius: self.height / 2; }
+            }
+        }
+    }
+}
+
 export component DetailScreen inherits Rectangle {
     in property <DetailView> view;
     out property <int> top-lane: 0;
@@ -335,6 +368,10 @@ export component DetailScreen inherits Rectangle {
                 padding-top: Space.xs;
                 padding-bottom: Space.xs;
                 Image {
+                    property <bool> shown;
+                    init => { self.shown = true; }
+                    opacity: self.shown && self.source.width > 0 ? 1 : 0;
+                    animate opacity { duration: Motion.reveal; easing: Motion.standard; }
                     source: root.view.logo;
                     image-fit: contain;
                     horizontal-alignment: left;
@@ -344,7 +381,11 @@ export component DetailScreen inherits Rectangle {
                     accessible-label: root.view.title;
                 }
             }
-            HorizontalLayout {
+            if root.view.meta == "" && root.view.meta-loading: SkeletonText {
+                width: max(Theme.window-width * 0.2, 240px * Theme.s);
+                line-height: Type.body * 1.3;
+            }
+            if root.view.meta != "" || !root.view.meta-loading: HorizontalLayout {
                 spacing: Space.md;
                 alignment: start;
                 Text {
@@ -380,7 +421,12 @@ export component DetailScreen inherits Rectangle {
                 overflow: elide;
                 max-width: max(Theme.window-width * 0.48, 520px * Theme.s);
             }
-            Text {
+            for k in (root.view.description == "" && root.view.meta-loading ? 3 : 0): SkeletonText {
+                width: max(Theme.window-width * 0.48, 520px * Theme.s);
+                line-height: Type.body * 1.3;
+                fill: k == 2 ? 0.55 : (k == 1 ? 0.92 : 0.97);
+            }
+            if root.view.description != "" || !root.view.meta-loading: Text {
                 text: root.view.description;
                 font-family: Type.family-text;
                 font-size: Type.body;
@@ -486,18 +532,26 @@ export component DetailScreen inherits Rectangle {
                             clicked => { FocusState.activate(FocusScopeId.detail, root.seasons-lane, root.view.seasons.length); }
                         }
                     }
-                    if root.view.episodes-loading: VerticalLayout {
+                    for k in (root.view.episodes-loading && root.view.seasons.length == 0 ? 3 : 0): VerticalLayout {
                         alignment: center;
-                        LoadingDots { }
+                        Skeleton { width: (k == 0 ? 150px : 130px) * Theme.s; height: Sizes.control-sm * 0.8; radius: self.height / 2; }
                     }
                 }
-                ContentRow {
-                    width: root.width;
-                    show-title: false;
-                    scope: FocusScopeId.detail;
-                    lane: root.episodes-lane;
-                    row-active: root.lane == root.episodes-lane;
-                    data: { title: "", landscape: true, items: root.view.episodes, posters-before: 0, landscapes-before: 0 };
+                Rectangle {
+                    height: eps-row.height;
+                    eps-row := ContentRow {
+                        width: root.width;
+                        show-title: false;
+                        scope: FocusScopeId.detail;
+                        lane: root.episodes-lane;
+                        row-active: root.lane == root.episodes-lane;
+                        data: { title: "", landscape: true, items: root.view.episodes, posters-before: 0, landscapes-before: 0 };
+                    }
+                    if root.view.episodes-loading && root.view.episodes.length == 0: SkeletonCards {
+                        y: 0;
+                        width: root.width;
+                        landscape: true;
+                    }
                 }
             }
         }
@@ -609,8 +663,11 @@ export component DetailScreen inherits Rectangle {
         property <length> head-h: max(56px, 96px * Theme.s) + self.chips-h;
         property <length> pad: Space.lg;
         property <length> ring: max(6px, 10px * Theme.s);
+        // While loading, room for the skeleton rows.
+        property <int> skeleton-rows: 4;
         property <length> body-h: root.view.streams-state == 0 && SourceList.total > 0
             ? SourceList.total * root.stream-stride - StreamMetrics.gap + picker.ring * 2
+            : root.view.streams-state == 1 ? self.skeleton-rows * root.stream-stride - StreamMetrics.gap + picker.ring * 2
             : max(80px, 140px * Theme.s);
         property <int> sel: FocusState.base-lane - 1000;
         function reveal() {
@@ -729,16 +786,11 @@ export component DetailScreen inherits Rectangle {
                 width: parent.width - (picker.pad - picker.ring) * 2;
                 height: parent.height - self.y - (picker.pad - picker.ring);
 
-                if root.view.streams-state == 1: HorizontalLayout {
-                    spacing: Space.md;
-                    alignment: center;
-                    VerticalLayout { alignment: center; LoadingDots { } }
-                    Text {
-                        text: "Finding sources…";
-                        font-size: Type.label;
-                        color: Palette.text-dim;
-                        vertical-alignment: center;
-                    }
+                if root.view.streams-state == 1: VerticalLayout {
+                    alignment: start;
+                    padding: picker.ring;
+                    spacing: StreamMetrics.gap;
+                    for k in picker.skeleton-rows: SourceRowSkeleton { index: k; }
                 }
                 if root.view.streams-state == 0 && SourceList.total == 0 && SourceList.all > 0: Text {
                     text: "No sources match these filters. Turn a filter off to see more.";

@@ -2037,6 +2037,7 @@ impl App {
             episode_heading: SharedString::new(),
             episode_overview: overview.into(),
             episodes_loading: d.meta == Load::Loading && d.kind_series,
+            meta_loading: d.meta == Load::Loading,
             streams_heading: streams_heading.into(),
             streams_state,
             streams_message: streams_message.into(),

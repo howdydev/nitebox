@@ -2,6 +2,7 @@ import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion, Elevation } fro
 import { CardData, FocusState } from "../theme/types.slint";
 import { FocusRingFrame } from "focus-ring.slint";
 import { Icon } from "icons.slint";
+import { Skeleton } from "skeleton.slint";
 
 // Thin progress bar used on cards.
 export component ProgressBar inherits Rectangle {
@@ -32,6 +33,13 @@ component CardFrame {
     callback double-clicked();
     out property <bool> pointer-over: touch.has-hover || more.has-hover;
 
+    property <bool> art-gave-up;
+    Timer {
+        interval: 12s;
+        running: root.art.width == 0 && !root.art-gave-up;
+        triggered => { root.art-gave-up = true; }
+    }
+
     frame := Rectangle {
         width: root.width;
         height: root.height;
@@ -49,11 +57,18 @@ component CardFrame {
             height: parent.height;
             border-radius: root.radius;
             clip: true;
+            // Shimmer until the art arrives, then fade it in (art that is
+            // already there when the card appears shows at once).
+            // Art that never comes (no poster, failed download) stops
+            // shimmering after a while and settles to a plain tile.
+            if root.art.width == 0 && !root.art-gave-up: Skeleton { radius: root.radius; }
             Image {
                 width: parent.width;
                 height: parent.height;
                 source: root.art;
                 image-fit: cover;
+                opacity: root.art.width > 0 ? 1 : 0;
+                animate opacity { duration: Motion.reveal; easing: Motion.standard; }
             }
             @children
             // Dim unfocused cards slightly so the focused one pops.

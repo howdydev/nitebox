@@ -171,6 +171,8 @@ export struct DetailView {
     episode-heading: string,   // "S2 · E5 · Cold Light"
     episode-overview: string,
     episodes-loading: bool,
+    // The add-on meta (fuller description, episodes) is still loading.
+    meta-loading: bool,
     streams-heading: string,
     streams: [StreamData],
     streams-state: int,        // 0 ready, 1 loading, 2 empty or failed

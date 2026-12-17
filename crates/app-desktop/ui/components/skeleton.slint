@@ -1,0 +1,74 @@
+import { Palette, Radius, Sizes, Space, Type, Motion, Theme } from "../theme/tokens.slint";
+
+// Loading placeholders. Every skeleton is drawn at the exact size of the
+// element it stands in for, so nothing moves when the real content lands.
+// The shimmer runs on animation-tick(), so every block on screen sweeps in
+// step, and it stops costing frames as soon as the skeleton is removed.
+
+// A shimmering block: a charcoal shape with a warm tint that breathes and a
+// soft highlight sweeping left to right.
+export component Skeleton inherits Rectangle {
+    in property <length> radius: Radius.sm;
+    property <float> t: mod(animation-tick() / Motion.shimmer, 1.0);
+    property <length> band: max(160px, 420px * Theme.s);
+    border-radius: self.radius;
+    background: Palette.skeleton;
+    clip: true;
+    Rectangle {
+        background: Palette.skeleton-warm;
+        opacity: 0.5 + 0.5 * sin(root.t * 360deg);
+    }
+    Rectangle {
+        // Sweep in window space-ish terms: the band crosses each block at a
+        // pace that doesn't depend on the block's width.
+        x: -root.band + (root.width + root.band * 2) * root.t;
+        width: root.band;
+        background: @linear-gradient(90deg, #00000000 0%, Palette.skeleton-glint 50%, #00000000 100%);
+    }
+}
+
+// A line of text that hasn't arrived yet: a rounded bar a little shorter
+// than the line height, vertically centred in it.
+export component SkeletonText {
+    in property <length> line-height: Type.body * 1.3;
+    in property <float> fill: 1.0;
+    height: self.line-height;
+    Skeleton {
+        y: (parent.height - self.height) / 2;
+        width: parent.width * root.fill;
+        height: root.line-height * 0.62;
+        radius: self.height / 2;
+    }
+}
+
+// A row of card placeholders laid out like ContentRow's cards: first card at
+// `page-margin`, Sizes.card-gap apart, as many as fit the width.
+export component SkeletonCards {
+    in property <bool> landscape;
+    in property <length> page-margin: Space.page;
+    property <length> card-w: root.landscape ? Sizes.landscape-w : Sizes.poster-w;
+    property <length> art-h: root.landscape ? Sizes.landscape-h : Sizes.poster-h;
+    property <int> count: max(1, ceil((root.width - root.page-margin) / (root.card-w + Sizes.card-gap)));
+    height: root.landscape ? Sizes.landscape-h + Type.label * 1.4 + Type.caption * 1.4 + Space.lg : Sizes.poster-h;
+    for i in root.count: Rectangle {
+        x: root.page-margin + i * (root.card-w + Sizes.card-gap);
+        y: 0;
+        width: root.card-w;
+        height: root.height;
+        Skeleton {
+            y: 0;
+            height: root.art-h;
+            radius: Radius.md;
+        }
+        if root.landscape: SkeletonText {
+            y: root.art-h + Space.sm;
+            width: parent.width * 0.72;
+            line-height: Type.label * 1.3;
+        }
+        if root.landscape: SkeletonText {
+            y: root.art-h + Space.sm + Type.label * 1.4;
+            width: parent.width * 0.44;
+            line-height: Type.caption * 1.3;
+        }
+    }
+}

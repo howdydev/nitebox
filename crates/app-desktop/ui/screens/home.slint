@@ -5,6 +5,7 @@ import { Button, IconButton } from "../components/buttons.slint";
 import { ContentRow, RowMetrics } from "../components/content-row.slint";
 import { EmptyState } from "../components/empty-state.slint";
 import { Backdrop, Tag } from "../components/backdrop.slint";
+import { Skeleton, SkeletonText, SkeletonCards } from "../components/skeleton.slint";
 
 // Home / Movies / Series / Library page.
 //
@@ -200,6 +201,50 @@ export component HomeScreen inherits Rectangle {
             }
         }
 
+        // Loading: the hero and a few rows drawn as skeletons, in the same
+        // places as the real ones so nothing jumps when the catalogs land.
+        if root.state == 1: VerticalLayout {
+            x: Space.page;
+            y: Sizes.nav-height + Space.lg;
+            width: min(root.width - Space.page * 2, max(Theme.window-width * 0.55, 600px * Theme.s));
+            height: root.hero-h - Sizes.nav-height - Space.lg - Space.xxl;
+            spacing: Space.sm;
+            alignment: end;
+            SkeletonText { line-height: Type.caption * 1.3; fill: 0.32; }
+            SkeletonText { line-height: Type.display * 1.2; fill: 0.78; }
+            SkeletonText { line-height: Type.body * 1.3; fill: 0.42; }
+            SkeletonText { line-height: Type.body * 1.3; fill: 0.82; }
+            SkeletonText { line-height: Type.body * 1.3; fill: 0.76; }
+            SkeletonText { line-height: Type.body * 1.3; fill: 0.5; }
+            HorizontalLayout {
+                padding-top: Space.md;
+                spacing: Space.md;
+                alignment: start;
+                Skeleton { width: Sizes.control * 2.3; height: Sizes.control; radius: self.height / 2; }
+                Skeleton { width: Sizes.control * 2.7; height: Sizes.control; radius: self.height / 2; }
+                Skeleton { width: Sizes.control; height: Sizes.control; radius: self.height / 2; }
+            }
+        }
+        for k in (root.state == 1 ? 3 : 0): Rectangle {
+            x: 0;
+            width: root.width;
+            y: root.rows-top + k * RowMetrics.poster-row-height;
+            height: RowMetrics.poster-row-height;
+            SkeletonText {
+                x: Space.page;
+                y: 0;
+                width: 320px * Theme.s;
+                height: RowMetrics.title-height;
+                line-height: Type.row-title * 1.2;
+                fill: k == 0 ? 0.8 : (k == 1 ? 0.6 : 0.7);
+            }
+            SkeletonCards {
+                x: 0;
+                y: RowMetrics.title-height + Space.lg;
+                width: root.width;
+            }
+        }
+
         if root.state == 0: Rectangle {
             x: 0;
             width: root.width;
@@ -215,12 +260,12 @@ export component HomeScreen inherits Rectangle {
         }
     }
 
-    // Loading, first run and empty pages, below the nav bar.
-    if root.state == 1 || root.state == 2: EmptyState {
+    // First run and empty pages, below the nav bar.
+    if root.state == 2: EmptyState {
         y: Sizes.nav-height;
         width: root.width;
         height: root.height - Sizes.nav-height;
-        loading: root.state == 1;
+        loading: false;
         busy: root.install-busy;
         message: root.install-message;
         error: root.install-error;

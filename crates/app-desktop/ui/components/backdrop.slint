@@ -10,7 +10,7 @@ export component Backdrop {
         height: parent.height;
         source: root.a;
         image-fit: cover;
-        opacity: root.show-b ? 0 : 1;
+        opacity: root.show-b || root.a.width == 0 ? 0 : 1;
         animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
     }
     Image {
@@ -18,7 +18,7 @@ export component Backdrop {
         height: parent.height;
         source: root.b;
         image-fit: cover;
-        opacity: root.show-b ? 1 : 0;
+        opacity: root.show-b && root.b.width > 0 ? 1 : 0;
         animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
     }
     // Scrims: left for the hero text, bottom for the rows, top for the bar.

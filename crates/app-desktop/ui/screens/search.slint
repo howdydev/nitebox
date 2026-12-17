@@ -9,6 +9,7 @@ import { IconButton } from "../components/buttons.slint";
 import { PosterCard } from "../components/cards.slint";
 import { Icon } from "../components/icons.slint";
 import { FocusRingFrame } from "../components/focus-ring.slint";
+import { Skeleton, SkeletonText } from "../components/skeleton.slint";
 
 export global SearchMetrics {
     out property <length> key: 66px * Theme.s;
@@ -373,7 +374,35 @@ export component SearchScreen inherits Rectangle {
                     }
                 }
 
-                if root.view.state != 3 && !(root.view.state == 0 && root.view.recents.length > 0): Message {
+                // Searching, nothing back yet: result groups as skeletons, laid
+                // out exactly like the results grid below.
+                if root.view.state == 2: sk := Rectangle {
+                    property <int> per-line: max(1, ceil((self.width - Space.md) / (SearchMetrics.poster-w + SearchMetrics.poster-gap)));
+                    property <length> group-h: SearchMetrics.heading-h + SearchMetrics.line-h;
+                    for g in 2: Rectangle {
+                        x: Space.md;
+                        y: Space.xs + g * sk.group-h;
+                        width: parent.width - Space.md;
+                        height: sk.group-h;
+                        SkeletonText {
+                            x: 0;
+                            y: 0;
+                            width: 260px * Theme.s;
+                            height: SearchMetrics.heading-h;
+                            line-height: Type.row-title * 1.2;
+                            fill: g == 0 ? 0.7 : 0.55;
+                        }
+                        for i in sk.per-line: Skeleton {
+                            x: i * (SearchMetrics.poster-w + SearchMetrics.poster-gap);
+                            y: SearchMetrics.heading-h;
+                            width: SearchMetrics.poster-w;
+                            height: SearchMetrics.poster-h;
+                            radius: Radius.md;
+                        }
+                    }
+                }
+
+                if root.view.state != 3 && root.view.state != 2 && !(root.view.state == 0 && root.view.recents.length > 0): Message {
                     width: parent.width;
                     height: parent.height * 0.8;
                     icon: root.view.state == 5 ? "info" : "search";
