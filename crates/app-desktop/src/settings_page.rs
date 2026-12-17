@@ -1340,22 +1340,20 @@ impl SettingsPage {
             self.dialog = None;
             return Vec::new();
         };
-        {
-            self.dialog = None;
-            let enabled = self
-                .addons
-                .iter()
-                .find(|a| a.id == id)
-                .is_some_and(|a| a.enabled);
-            let a = match button {
-                0 => AddonAction::SetEnabled(id, !enabled),
-                1 => AddonAction::Move(id, -1),
-                2 => AddonAction::Move(id, 1),
-                3 => AddonAction::Remove(id),
-                _ => return Vec::new(),
-            };
-            return vec![Action::Addon(a)];
-        }
+        self.dialog = None;
+        let enabled = self
+            .addons
+            .iter()
+            .find(|a| a.id == id)
+            .is_some_and(|a| a.enabled);
+        let a = match button {
+            0 => AddonAction::SetEnabled(id, !enabled),
+            1 => AddonAction::Move(id, -1),
+            2 => AddonAction::Move(id, 1),
+            3 => AddonAction::Remove(id),
+            _ => return Vec::new(),
+        };
+        vec![Action::Addon(a)]
     }
 
     /// The API key (or pairing code) typed in the dialog.
