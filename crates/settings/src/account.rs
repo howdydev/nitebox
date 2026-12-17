@@ -36,6 +36,9 @@ pub struct Account {
     pub server: Option<String>,
     /// This device's id in synced data (tags its plays); set at sign-in.
     pub device_uid: Option<String>,
+    /// Also sync debrid, OpenSubtitles and metadata sign-ins (encrypted).
+    /// Off unless the user turns it on.
+    pub sync_signins: bool,
     /// The first-run "Continue as guest / Sign in" choice was made (or this
     /// install predates it).
     pub welcome_done: bool,

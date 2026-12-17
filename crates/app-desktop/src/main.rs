@@ -986,6 +986,18 @@ impl App {
 
     fn cloud_event(&mut self, ui: &AppWindow, ev: cloud::Event) {
         use cloud::Event as E;
+        if let E::Synced(_) = ev {
+            // Settings and add-ons may have changed on disk.
+            self.services.reload_settings();
+            let now = self.services.settings();
+            apply_player_settings(&self.player, &now);
+            self.prefs = Prefs::of(&now);
+            let _ = self.play.send(playback::Request::Reconfigure);
+            if let Some(p) = self.settings.as_mut() {
+                p.settings = now;
+                p.addons = Self::addon_views();
+            }
+        }
         if matches!(ev, E::Synced(_) | E::SignedIn | E::ShowRecovery(..))
             && self.session.is_none()
             && let Some(tx) = &self.requests

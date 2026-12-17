@@ -20,6 +20,8 @@ use std::collections::HashMap;
 pub enum RowId {
     /// Guest mode or the Nitebox cloud sync account.
     NiteboxAccount,
+    /// Sync debrid and other sign-ins through the cloud account.
+    CloudSignins,
     Debrid(DebridService),
     Trakt,
     Torrent,
@@ -604,14 +606,20 @@ impl SettingsPage {
     pub fn section_rows(&self, section: Section) -> Vec<(RowId, &'static str)> {
         use DebridService as D;
         match section {
-            Section::Accounts => vec![
-                (RowId::NiteboxAccount, "Nitebox account"),
-                (RowId::Debrid(D::RealDebrid), "Debrid services"),
-                (RowId::Debrid(D::AllDebrid), ""),
-                (RowId::Debrid(D::Premiumize), ""),
-                (RowId::Debrid(D::TorBox), ""),
-                (RowId::Trakt, "Trakt"),
-            ],
+            Section::Accounts => {
+                let mut rows = vec![(RowId::NiteboxAccount, "Nitebox account")];
+                if !self.account.is_guest() {
+                    rows.push((RowId::CloudSignins, ""));
+                }
+                rows.extend([
+                    (RowId::Debrid(D::RealDebrid), "Debrid services"),
+                    (RowId::Debrid(D::AllDebrid), ""),
+                    (RowId::Debrid(D::Premiumize), ""),
+                    (RowId::Debrid(D::TorBox), ""),
+                    (RowId::Trakt, "Trakt"),
+                ]);
+                rows
+            }
             Section::Addons => {
                 let mut rows = vec![(RowId::AddAddon, "")];
                 rows.extend(
@@ -761,6 +769,11 @@ impl SettingsPage {
         };
         match id {
             RowId::Key(_) => unreachable!("handled above"),
+            RowId::CloudSignins => switch(
+                "Sync sign-ins",
+                self.account.sync_signins,
+                "Debrid, OpenSubtitles and metadata keys, end-to-end encrypted. Trakt signs in on each device",
+            ),
             RowId::NiteboxAccount => {
                 let a = &self.account;
                 let (label, value, detail, on) = if a.is_guest() {
@@ -1828,6 +1841,12 @@ impl SettingsPage {
         let s = &mut self.settings;
         let mut engine = false;
         match row {
+            RowId::CloudSignins => {
+                self.account.sync_signins = !self.account.sync_signins;
+                return vec![Action::CloudAccount(crate::cloud::Request::ShareSignins(
+                    self.account.sync_signins,
+                ))];
+            }
             RowId::NiteboxAccount
             | RowId::AddAddon
             | RowId::PlayLink

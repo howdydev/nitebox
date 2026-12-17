@@ -18,6 +18,10 @@ use mp_cloud::{AccountKey, Client, PasswordKeys};
 use mp_core::settings::account::AccountMode;
 use tokio::sync::mpsc;
 
+use mp_cloud::{Blob, Put};
+use mp_pairing::merge::{self, Base, SyncData};
+use mp_pairing::{AppSource, Section, Side, SyncSource};
+
 use crate::services::Services;
 
 const TOKEN_KEY: &str = "nitebox-cloud/token";
@@ -55,6 +59,8 @@ pub enum Request {
     },
     /// Sync shortly (playback stopped).
     SyncSoon,
+    /// Turn syncing sign-ins on or off.
+    ShareSignins(bool),
     /// Replace the recovery key and show the new one.
     NewRecoveryKey,
     SignOut,
@@ -218,6 +224,14 @@ impl Worker {
             }
             Request::Sync { manual } => self.sync(manual).await,
             Request::SyncSoon => {}
+            Request::ShareSignins(on) => {
+                if let Ok(mut a) = self.services.account.lock() {
+                    let _ = a.update(|a| a.sync_signins = on);
+                }
+                if on {
+                    self.sync(false).await;
+                }
+            }
             Request::NewRecoveryKey => {
                 let Some(key) = self.key.clone() else {
                     return self.send(Event::Failed("Not signed in to cloud sync".into()));
@@ -320,12 +334,80 @@ impl Worker {
     fn forget(&mut self) {
         let _ = self.services.store.delete(TOKEN_KEY);
         let _ = self.services.store.delete(ACCOUNT_KEY);
+        let _ = std::fs::remove_file(base_file(&self.services));
         if let Ok(mut a) = self.services.account.lock() {
             let _ = a.sign_out();
         }
         self.client.set_token(None);
         self.key = None;
         self.pending = Pending::default();
+    }
+
+    /// Sync flat data (settings and add-ons, or sign-ins) through one blob
+    /// with the same three-way merge LAN pairing uses, the server being the
+    /// peer. Returns whether anything changed on this device.
+    async fn sync_data(
+        &self,
+        key: &AccountKey,
+        source: &AppSource,
+        kind: &str,
+        sections: &[Section],
+    ) -> mp_cloud::Result<bool> {
+        let version_now = source.settings_version();
+        let mut bases = load_bases(&self.services);
+        let base = bases.get(kind).cloned().unwrap_or_default();
+        for _ in 0..4 {
+            let (version, remote) = match self.client.get_blob(kind, None).await? {
+                Blob::Data { version, bytes } => {
+                    let v: serde_json::Value = serde_json::from_slice(&key.decrypt(kind, &bytes)?)?;
+                    let sv = v["settings_version"].as_u64().unwrap_or(0) as u32;
+                    if sections.contains(&Section::Settings) && sv != version_now {
+                        // Another Nitebox version: its settings don't map 1:1.
+                        tracing::warn!(
+                            sv,
+                            version_now,
+                            "cloud settings from another version; not syncing them"
+                        );
+                        return Ok(false);
+                    }
+                    let data: SyncData = serde_json::from_value(v["data"].clone())?;
+                    (version, Some(data))
+                }
+                _ => (0, None),
+            };
+            let local = source
+                .export(sections)
+                .map_err(|e| mp_cloud::Error::Server(0, e.to_string()))?;
+            let remote_data = remote.clone().unwrap_or_default();
+            // A device's first sync takes the account's values where they
+            // differ; after that, this device's newer edits win.
+            let winner = if base.is_empty() && remote.is_some() {
+                Side::Responder
+            } else {
+                Side::Initiator
+            };
+            let merged = merge::merge(&base, &local, &remote_data, winner);
+            let changes = merge::changes(&local, &merged);
+            if !changes.is_empty() {
+                source
+                    .apply(&changes)
+                    .map_err(|e| mp_cloud::Error::Server(0, e.to_string()))?;
+            }
+            let upload = remote
+                .as_ref()
+                .is_none_or(|r| merge::base_of(r) != merge::base_of(&merged));
+            if upload {
+                let body = serde_json::json!({ "settings_version": version_now, "data": merged });
+                let blob = key.encrypt(kind, &serde_json::to_vec(&body)?);
+                if self.client.put_blob(kind, version, blob).await? == Put::Conflict {
+                    continue;
+                }
+            }
+            bases.insert(kind.to_owned(), merge::base_of(&merged));
+            save_bases(&self.services, &bases);
+            return Ok(!changes.is_empty());
+        }
+        Err(mp_cloud::Error::Busy)
     }
 
     async fn sync(&mut self, manual: bool) {
@@ -339,13 +421,41 @@ impl Worker {
         if account.is_guest() || !self.client.is_signed_in() {
             return;
         }
-        let me = account.device_uid.unwrap_or_else(|| "cloud".into());
+        let me = account.device_uid.clone().unwrap_or_else(|| "cloud".into());
+        let mut data_changed = false;
+        let source = AppSource::new(
+            self.services.paths.settings_file(),
+            crate::sources::data_dir(),
+            self.services.accounts.clone(),
+        );
+        let mut kinds = vec![(SETTINGS_BLOB, vec![Section::Settings, Section::Addons])];
+        if account.sync_signins {
+            kinds.push((SECRETS_BLOB, vec![Section::Credentials]));
+        }
+        for (kind, sections) in kinds {
+            match self.sync_data(&key, &source, kind, &sections).await {
+                Ok(changed) => data_changed |= changed,
+                Err(e) if e.is_unauthorized() => {
+                    tracing::warn!("cloud sync: signed out on the server");
+                    self.forget();
+                    return self.send(Event::SignedOut);
+                }
+                Err(e) => {
+                    tracing::warn!("cloud sync {kind}: {e}");
+                    if manual {
+                        return self.send(Event::Failed(e.to_string()));
+                    }
+                }
+            }
+        }
         match sync_library(&self.client, &key, &library, &me).await {
             Ok(stats) => {
                 tracing::info!(?stats, "cloud sync done");
                 if manual {
-                    let msg = if stats.is_empty() {
+                    let msg = if stats.is_empty() && !data_changed {
                         "Everything is up to date".to_owned()
+                    } else if stats.is_empty() {
+                        "Settings and add-ons updated".to_owned()
                     } else {
                         format!(
                             "Updated {} titles, {} resume points, {} watched marks",
@@ -353,7 +463,7 @@ impl Worker {
                         )
                     };
                     self.send(Event::Synced(msg));
-                } else if !stats.is_empty() {
+                } else if !stats.is_empty() || data_changed {
                     self.send(Event::Synced(String::new()));
                 }
             }
@@ -369,5 +479,29 @@ impl Worker {
                 }
             }
         }
+    }
+}
+
+const SETTINGS_BLOB: &str = "settings";
+const SECRETS_BLOB: &str = "secrets";
+
+/// Digests of what each blob held after the last sync (no values, so no
+/// secrets), for the three-way merge.
+fn base_file(services: &Services) -> std::path::PathBuf {
+    services.paths.data_dir.join("cloud-sync-base.json")
+}
+
+fn load_bases(services: &Services) -> std::collections::BTreeMap<String, Base> {
+    std::fs::read(base_file(services))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_bases(services: &Services, bases: &std::collections::BTreeMap<String, Base>) {
+    if let Ok(b) = serde_json::to_vec(bases)
+        && let Err(e) = std::fs::write(base_file(services), b)
+    {
+        tracing::warn!("saving cloud sync base: {e}");
     }
 }
