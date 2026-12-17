@@ -348,21 +348,73 @@ export component SettingsScreen inherits Rectangle {
                     font-size: Type.body;
                     color: root.dialog.error ? Palette.danger : Palette.text-dim;
                 }
-                if root.dialog.url != "": Text {
-                    text: root.dialog.url;
-                    font-size: Type.body-lg;
-                    font-weight: Type.semibold;
-                    color: Palette.text;
-                    wrap: word-wrap;
+                // Links and codes are selectable (read-only fields) and have
+                // Copy; links also open in the browser.
+                if root.dialog.url != "": HorizontalLayout {
+                    spacing: Space.md;
+                    url-text := TextInput {
+                        text: root.dialog.url;
+                        read-only: true;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                        font-size: Type.body-lg;
+                        font-weight: Type.semibold;
+                        color: Palette.accent;
+                        selection-background-color: Palette.accent-soft;
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: Space.sm;
+                            Button {
+                                text: "Open";
+                                kind: "secondary";
+                                clicked => { SettingsBridge.open-url(root.dialog.url); }
+                            }
+                            url-copy := Button {
+                                property <bool> done;
+                                text: self.done ? "Copied" : "Copy";
+                                kind: "secondary";
+                                clicked => {
+                                    url-text.select-all();
+                                    url-text.copy();
+                                    url-text.clear-selection();
+                                    self.done = true;
+                                }
+                            }
+                        }
+                    }
                 }
-                if root.dialog.code != "": Text {
-                    text: root.dialog.code;
-                    horizontal-alignment: center;
-                    font-family: Type.family-display;
-                    font-size: Type.display;
-                    font-weight: Type.heavy;
-                    letter-spacing: 8px * Theme.s;
-                    color: Palette.accent;
+                if root.dialog.code != "": VerticalLayout {
+                    spacing: Space.sm;
+                    code-text := TextInput {
+                        text: root.dialog.code;
+                        read-only: true;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                        font-family: Type.family-display;
+                        // Short sign-in codes big; long keys smaller so they fit.
+                        font-size: root.dialog.code.character-count > 12 ? Type.title : Type.display;
+                        font-weight: Type.heavy;
+                        letter-spacing: (root.dialog.code.character-count > 12 ? 2px : 8px) * Theme.s;
+                        color: Palette.accent;
+                        selection-background-color: Palette.accent-soft;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        code-copy := Button {
+                            property <bool> done;
+                            text: self.done ? "Copied" : "Copy";
+                            kind: "secondary";
+                            clicked => {
+                                code-text.select-all();
+                                code-text.copy();
+                                code-text.clear-selection();
+                                self.done = true;
+                            }
+                        }
+                    }
                 }
                 if root.dialog.has-qr: HorizontalLayout {
                     alignment: center;
@@ -387,14 +439,20 @@ export component SettingsScreen inherits Rectangle {
                     border-color: key-input.has-focus ? FocusRing.color : Palette.outline-strong;
                     FocusScope {
                         x: Space.lg;
+                        y: 0;
                         width: parent.width - Space.lg * 2;
+                        height: parent.height;
                         capture-key-pressed(event) => {
                             if (event.text == Key.Escape) { SettingsBridge.close-dialog(); return accept; }
                             reject
                         }
+                        // Full height and centred, like the add-on URL field
+                        // (empty-state.slint), so text sits in the middle.
                         key-input := TextInput {
-                            y: (parent.height - self.height) / 2;
+                            y: 0;
                             width: parent.width;
+                            height: parent.height;
+                            vertical-alignment: center;
                             text <=> root.key-text;
                             single-line: true;
                             enabled: !root.dialog.busy;

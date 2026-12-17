@@ -103,6 +103,21 @@ pub async fn save_password_key(client: &Client, key: &AccountKey, pw: &PasswordK
     Err(Error::Busy)
 }
 
+/// Make a new recovery key (the old one stops working) and return it.
+pub async fn new_recovery_key(client: &Client, key: &AccountKey) -> Result<RecoveryKey> {
+    let recovery = RecoveryKey::generate();
+    for _ in 0..TRIES {
+        let version = match client.get_blob(KEYS, None).await? {
+            Blob::Data { version, .. } => version,
+            _ => 0,
+        };
+        if let Put::Saved(_) = client.put_blob(KEYS, version, key.wrap(&recovery)).await? {
+            return Ok(recovery);
+        }
+    }
+    Err(Error::Busy)
+}
+
 /// The account key from the `keys` blob and a typed recovery key.
 pub fn unlock(keys_blob: &[u8], typed: &str) -> Result<AccountKey> {
     let r = RecoveryKey::parse(typed).ok_or(Error::WrongRecoveryKey)?;

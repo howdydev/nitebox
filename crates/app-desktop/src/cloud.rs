@@ -11,7 +11,9 @@
 use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
-use mp_cloud::sync::{KeySetup, save_password_key, setup_keys, sync_library, unlock};
+use mp_cloud::sync::{
+    KeySetup, new_recovery_key, save_password_key, setup_keys, sync_library, unlock,
+};
 use mp_cloud::{AccountKey, Client, PasswordKeys};
 use mp_core::settings::account::AccountMode;
 use tokio::sync::mpsc;
@@ -53,6 +55,8 @@ pub enum Request {
     },
     /// Sync shortly (playback stopped).
     SyncSoon,
+    /// Replace the recovery key and show the new one.
+    NewRecoveryKey,
     SignOut,
     /// Abandon a sign-in in progress.
     Cancel,
@@ -64,8 +68,8 @@ pub enum Event {
     NeedRegister,
     /// Ask for the recovery key.
     NeedRecovery,
-    /// New account: show this recovery key once.
-    ShowRecovery(String),
+    /// Show this recovery key once (`true`: the account was just created).
+    ShowRecovery(String, bool),
     SignedIn,
     Synced(String),
     SignedOut,
@@ -214,6 +218,15 @@ impl Worker {
             }
             Request::Sync { manual } => self.sync(manual).await,
             Request::SyncSoon => {}
+            Request::NewRecoveryKey => {
+                let Some(key) = self.key.clone() else {
+                    return self.send(Event::Failed("Not signed in to cloud sync".into()));
+                };
+                match new_recovery_key(&self.client, &key).await {
+                    Ok(r) => self.send(Event::ShowRecovery(r.display(), false)),
+                    Err(e) => self.send(Event::Failed(e.to_string())),
+                }
+            }
             Request::SignOut => {
                 if self.client.is_signed_in() {
                     let _ = self.client.logout().await;
@@ -264,7 +277,7 @@ impl Worker {
                     return self.send(Event::Failed(e));
                 }
                 self.pending = Pending::default();
-                self.send(Event::ShowRecovery(recovery.display()));
+                self.send(Event::ShowRecovery(recovery.display(), true));
                 self.sync(false).await;
             }
             Ok(KeySetup::NeedsRecovery(blob)) => {

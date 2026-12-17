@@ -367,6 +367,8 @@ export struct SettingsDialog {
 }
 
 export global SettingsBridge {
+    // Open a link from a dialog in the browser.
+    callback open-url(string);
     // The API key field was submitted.
     callback submit-key(string);
     // Close / cancel the dialog.

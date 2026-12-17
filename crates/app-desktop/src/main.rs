@@ -81,6 +81,8 @@ pub(crate) fn set_focus(ui: &AppWindow, scope: FocusScopeId, f: focus::Focus, ac
 type DetailReturn = (u32, Option<(u32, u32)>, Option<f32>);
 
 struct App {
+    /// The entry dialog last shown in Settings (its field clears on change).
+    entry_dialog: Option<String>,
     ui: slint::Weak<AppWindow>,
     home: Home,
     player: Player,
@@ -984,7 +986,7 @@ impl App {
 
     fn cloud_event(&mut self, ui: &AppWindow, ev: cloud::Event) {
         use cloud::Event as E;
-        if matches!(ev, E::Synced(_) | E::SignedIn | E::ShowRecovery(_))
+        if matches!(ev, E::Synced(_) | E::SignedIn | E::ShowRecovery(..))
             && self.session.is_none()
             && let Some(tx) = &self.requests
         {
@@ -1007,7 +1009,7 @@ impl App {
                 ui.set_settings_key(SharedString::new());
                 p.cloud_need_recovery();
             }
-            E::ShowRecovery(key) => p.cloud_show_recovery(key, account),
+            E::ShowRecovery(key, created) => p.cloud_show_recovery(key, created, account),
             E::SignedIn => p.cloud_signed_in(account),
             E::Synced(msg) => p.cloud_synced(msg),
             E::SignedOut => p.cloud_signed_out(account),
@@ -1113,6 +1115,27 @@ impl App {
     }
 
     fn render_settings(&mut self, ui: &AppWindow) {
+        // A different (or no) entry dialog starts with an empty field, so
+        // one step's text (an email) never carries into the next (a password).
+        let entry = self
+            .settings
+            .as_ref()
+            .and_then(|p| p.dialog.as_ref())
+            .filter(|d| d.key_entry)
+            .map(|d| {
+                (
+                    d.title.clone(),
+                    d.cloud,
+                    d.api_key,
+                    d.link_entry,
+                    d.addon.is_some(),
+                )
+            })
+            .map(|k| format!("{k:?}"));
+        if entry != self.entry_dialog {
+            ui.set_settings_key(SharedString::new());
+            self.entry_dialog = entry;
+        }
         if let Some(t) = self
             .settings
             .as_ref()
@@ -1178,6 +1201,13 @@ impl App {
                 "Install"
             } else if d.device.is_some() {
                 "Pair"
+            } else if let Some(step) = d.cloud {
+                use settings_page::CloudStep as S;
+                match step {
+                    S::Password => "Sign in",
+                    S::ConfirmPassword => "Create account",
+                    _ => "Continue",
+                }
             } else {
                 "Save"
             }
@@ -3509,6 +3539,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings: None,
         subs_searched: false,
         last_paused: None,
+        entry_dialog: None,
         accounts: accounts_tx,
         cloud: cloud_tx,
         devices: devices_tx,
@@ -3785,6 +3816,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let sb = ui.global::<SettingsBridge>();
         let a = app.clone();
+        sb.on_open_url(|url| open_url(&url));
         sb.on_submit_key(move |key| {
             if let Ok(mut a) = a.try_borrow_mut()
                 && let Some(ui) = a.ui()

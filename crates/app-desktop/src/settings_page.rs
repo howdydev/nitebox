@@ -1356,6 +1356,10 @@ impl SettingsPage {
                     vec![Action::CloudAccount(C::Sync { manual: true })]
                 }
                 1 => {
+                    self.cloud_busy("Making a new recovery key…");
+                    vec![Action::CloudAccount(C::NewRecoveryKey)]
+                }
+                2 => {
                     self.cloud_busy("Signing out…");
                     vec![Action::CloudAccount(C::SignOut)]
                 }
@@ -1590,7 +1594,12 @@ impl SettingsPage {
                             "Signed in as {}. Your library and progress sync, end-to-end encrypted. Signing out keeps everything on this device.",
                             self.account.email.as_deref().unwrap_or("your account")
                         ),
-                        buttons: vec!["Sync now".into(), "Sign out".into(), "Close".into()],
+                        buttons: vec![
+                            "Sync now".into(),
+                            "New recovery key".into(),
+                            "Sign out".into(),
+                            "Close".into(),
+                        ],
                         ..Default::default()
                     });
                 }
@@ -2171,13 +2180,21 @@ impl SettingsPage {
     pub fn cloud_show_recovery(
         &mut self,
         key: String,
+        created: bool,
         account: mp_core::settings::account::Account,
     ) {
         self.account = account;
+        let first = if created {
+            "Account created. "
+        } else {
+            "This replaces your old recovery key, which no longer works. "
+        };
         self.dialog = Some(Dialog {
             cloud: Some(CloudStep::ShowRecovery),
             title: "Save your recovery key".into(),
-            body: "Account created. Write this key down or save it in a password manager. If you ever reset your password, you need it to get your synced data back. Nobody, including us, can recover it without the key.".into(),
+            body: format!(
+                "{first}Copy it into a password manager or write it down. If you ever reset your password, you need it to get your synced data back. Nobody, including us, can recover it without the key."
+            ),
             code: key,
             ..Default::default()
         });
