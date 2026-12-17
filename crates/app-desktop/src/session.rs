@@ -54,6 +54,8 @@ use mp_core::skip::{Segment, SegmentKind, SkipSegments, SkipSource};
 pub const SEEK_STEP: f64 = 10.0;
 pub const VOLUME_STEP: f64 = 5.0;
 pub const HIDE_AFTER: f64 = 4.0;
+/// How long the volume indicator shows after a change, seconds.
+pub const VOLUME_FLASH: f64 = 1.2;
 /// Default next-episode countdown, seconds.
 pub const NEXT_COUNTDOWN: f64 = 12.0;
 /// How long a seek target overrides stale positions reported by mpv.
@@ -407,6 +409,9 @@ pub struct Session {
     /// Picture-in-picture mini window.
     pub pip: bool,
     pub adjust: Adjust,
+    /// Seconds left showing the volume indicator (after wheel / arrow keys).
+    pub volume_flash: f64,
+    wheel_acc: f64,
     /// mpv is reporting a loaded file.
     pub real: bool,
     /// A real item: no mock clock while nothing is loaded.
@@ -471,6 +476,8 @@ impl Session {
             fullscreen: false,
             pip: false,
             adjust: Adjust::default(),
+            volume_flash: 0.0,
+            wheel_acc: 0.0,
             real: false,
             live: false,
             status: None,
@@ -1002,6 +1009,28 @@ impl Session {
         vec![Effect::SeekTo(self.position)]
     }
 
+    /// Mouse wheel over the video, in logical pixels (positive = up). A
+    /// wheel notch is one volume step; touchpad scrolling adds up.
+    pub fn wheel(&mut self, delta: f64) -> Vec<Effect> {
+        const NOTCH: f64 = 30.0;
+        const SMOOTH: f64 = 60.0;
+        let steps = if delta.abs() >= NOTCH {
+            self.wheel_acc = 0.0;
+            delta.signum()
+        } else {
+            self.wheel_acc += delta;
+            let n = (self.wheel_acc / SMOOTH).trunc();
+            self.wheel_acc -= n * SMOOTH;
+            n
+        };
+        if steps == 0.0 {
+            return Vec::new();
+        }
+        let fx = self.set_volume(self.volume + steps * VOLUME_STEP);
+        self.volume_flash = VOLUME_FLASH;
+        fx
+    }
+
     pub fn set_volume(&mut self, v: f64) -> Vec<Effect> {
         self.wake();
         self.volume = v.clamp(0.0, 100.0);
@@ -1024,6 +1053,7 @@ impl Session {
     /// otherwise a mock clock runs.
     pub fn tick(&mut self, dt: f64, reported: Option<Reported>) -> Vec<Effect> {
         let mut fx = Vec::new();
+        self.volume_flash = (self.volume_flash - dt).max(0.0);
         // Ignore a stale end-of-file right after switching episodes.
         let eof = reported.is_some_and(|r| r.eof) && self.seek_hold <= 0.0 && self.eof_guard <= 0.0;
         if reported.is_some() {
@@ -1181,6 +1211,7 @@ impl Session {
     fn volume_by(&mut self, d: f64, fx: &mut Vec<Effect>) {
         let v = self.volume + d;
         fx.extend(self.set_volume(v));
+        self.volume_flash = VOLUME_FLASH;
     }
 
     fn skip_episode(&mut self, delta: isize, fx: &mut Vec<Effect>) {

@@ -253,6 +253,11 @@ export component TrackPanel inherits Rectangle {
     opacity: root.open ? 1 : 0;
     animate opacity { duration: Motion.base; easing: Motion.standard; }
 
+    // Keep the wheel from reaching the video (which changes the volume).
+    if root.open: TouchArea {
+        scroll-event(e) => { accept }
+    }
+
     VerticalLayout {
         padding: Space.lg;
         spacing: Space.xxs;

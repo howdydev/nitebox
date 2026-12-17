@@ -3297,6 +3297,7 @@ impl App {
                 Panel::Adjust => 5,
             },
             pip: s.pip,
+            volume_flash: s.volume_flash > 0.0,
             panel_title: panel_title.into(),
             panel_items: ModelRc::new(VecModel::from(panel_items)),
             subtitle_label: sub.into(),
@@ -3817,6 +3818,12 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(Err(e)) = ui.window().with_winit_window(|w| w.drag_resize_window(d)) {
                     tracing::debug!("resize: {e}");
                 }
+            }
+        });
+        let a = app.clone();
+        pb.on_wheel(move |d| {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                a.with_session(|s| s.wheel(f64::from(d)));
             }
         });
         let a = app.clone();

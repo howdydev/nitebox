@@ -38,6 +38,13 @@ export component PlayerScreen inherits Rectangle {
             if (root.pip && e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { PlayerBridge.pip-drag(); }
         }
         clicked => { if (!root.pip) { PlayerBridge.surface-clicked(); } }
+        // Wheel over the video: volume (panels on top keep their own wheel).
+        scroll-event(e) => {
+            let d = e.delta-y != 0 ? e.delta-y : -e.delta-x;
+            if (d == 0) { return reject; }
+            PlayerBridge.wheel(d / 1px);
+            accept
+        }
         double-clicked => { PlayerBridge.surface-double-clicked(); }
     }
 
@@ -418,6 +425,54 @@ export component PlayerScreen inherits Rectangle {
                 x: 0;
                 width: root.view.duration > 0 ? parent.width * clamp(root.view.position / root.view.duration, 0, 1) : 0;
                 background: Palette.accent-fill;
+            }
+        }
+    }
+
+    // Volume indicator after a wheel or arrow-key change.
+    vol := Rectangle {
+        property <length> pad: root.pip ? 8px : Space.md;
+        x: (root.width - self.width) / 2;
+        y: root.pip ? 10px : Space.xxl;
+        width: vol-row.preferred-width;
+        height: vol-row.preferred-height;
+        border-radius: self.height / 2;
+        background: Palette.ink.with-alpha(0.8);
+        opacity: root.view.volume-flash ? 1 : 0;
+        animate opacity { duration: Motion.fast; }
+        visible: self.opacity > 0.01;
+        vol-row := HorizontalLayout {
+            padding-left: vol.pad * 1.5;
+            padding-right: vol.pad * 1.5;
+            padding-top: vol.pad;
+            padding-bottom: vol.pad;
+            spacing: vol.pad;
+            Icon {
+                y: (parent.height - self.height) / 2;
+                name: root.view.muted || root.view.volume <= 0 ? "mute" : "volume";
+                size: root.pip ? 18px : Sizes.icon-sm;
+                color: Palette.text;
+            }
+            Rectangle {
+                width: root.pip ? 80px : 160px * Theme.s;
+                height: 4px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 2px;
+                background: #ffffff33;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(root.view.volume / 100, 0, 1);
+                    border-radius: 2px;
+                    background: Palette.accent-fill;
+                }
+            }
+            Text {
+                text: Math.round(root.view.volume) + "%";
+                min-width: root.pip ? 32px : 56px * Theme.s;
+                font-size: root.pip ? 12px : Type.label;
+                font-weight: Type.semibold;
+                color: Palette.text;
+                vertical-alignment: center;
             }
         }
     }
