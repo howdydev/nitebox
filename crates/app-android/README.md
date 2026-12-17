@@ -42,7 +42,9 @@ adb logcat -s mediaplayer
 ```
 
 No Gradle: `build-apk.sh` runs `cargo ndk`, then `aapt2`, `zipalign` and
-`apksigner` (debug key in `~/.android/debug.keystore`). Add `--release` for
+`apksigner` (debug key committed at `android/debug.keystore`, password
+`android`, so every build installs over the last. Anyone with the repo can sign
+with it, so public releases need their own key, kept as a CI secret). Add `--release` for
 an optimised build.
 
 The APK shows on the Android TV home screen (leanback launcher, 320x180

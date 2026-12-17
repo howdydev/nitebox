@@ -77,13 +77,9 @@ aapt2="$build_tools/aapt2"
 
 # 4. Align (16 KiB pages for .so) and sign with a debug key.
 "$build_tools/zipalign" -f -P 16 4 "$stage/base.apk" "$stage/aligned.apk"
-ks="${DEBUG_KEYSTORE:-$HOME/.android/debug.keystore}"
-if [ ! -f "$ks" ]; then
-  mkdir -p "$(dirname "$ks")"
-  keytool -genkeypair -keystore "$ks" -storepass android -keypass android \
-    -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=Android Debug,O=Android,C=US" >/dev/null
-fi
+# The repo's debug key (not a secret: debug builds only), so every build,
+# local or CI, can install over the previous one.
+ks="${DEBUG_KEYSTORE:-$crate/android/debug.keystore}"
 apk="$out/nitebox-$profile$suffix.apk"
 "$build_tools/apksigner" sign --ks "$ks" --ks-pass pass:android --key-pass pass:android \
   --out "$apk" "$stage/aligned.apk"
