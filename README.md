@@ -1,28 +1,57 @@
 # Nitebox
 
-Nitebox is a fast, open-source media center written in
-Rust, with its own libmpv-based player. Windows first; an Android TV app is planned on the same core.
+Nitebox is a fast, open-source media center for Windows, written in Rust,
+with its own libmpv-based player. It has a TV-style interface that works
+just as well with a mouse and keyboard, a remote or a gamepad.
+
+<!-- Screenshots: add images to docs/screenshots/ and link them here. -->
+
+## Features
 
 - Works with **Stremio-compatible add-ons** (the public add-on protocol).
-- **Ships no content sources.** No add-ons, catalogs, torrents or links are
-  bundled; you choose which add-ons and debrid accounts to use.
-- **Not affiliated with, endorsed by, or connected to Stremio.**
+- Debrid support: TorBox, Real-Debrid, AllDebrid and Premiumize.
+- Built-in player (libmpv/FFmpeg) with hardware decoding, audio and
+  subtitle tracks, skip intro and continue watching.
+- Optional Trakt sync, OpenSubtitles, and TMDB / OMDb / MDBList / Fanart.tv
+  metadata with your own free keys.
+- In-app updates from GitHub Releases. No telemetry.
 
-## Layout
+## Disclaimer
+
+**Nitebox ships no content and no content sources.** No add-ons, catalogs,
+torrents or links are bundled or recommended. You choose which add-ons and
+services to install and use, and you are solely responsible for them and
+for complying with the laws and the terms of service that apply to you.
+The built-in torrent engine can be turned off in Settings.
+
+Nitebox is **not affiliated with, endorsed by, or connected to Stremio** or
+any add-on, debrid or metadata service.
+
+## Install
+
+Download `Nitebox-Setup-<version>.exe` from the
+[latest release](../../releases/latest) and run it. Windows 10 or 11, x64.
+The installer is not code-signed yet, so Windows SmartScreen may show
+"Windows protected your PC": click *More info*, then *Run anyway*.
+A portable zip is attached to each release too.
+
+To try playback without any add-on, see [docs/try-playback.md](docs/try-playback.md).
+
+## Crates
 
 | crate | purpose |
 |---|---|
-| `crates/core` | public async API facade for the front-ends |
+| `crates/app-desktop` | the Slint desktop app (`nitebox.exe`) |
+| `crates/core` | async API facade for the front-ends |
 | `crates/addons` | Stremio-compatible protocol models + HTTP client |
-| `crates/debrid` | `DebridProvider` trait |
+| `crates/debrid` | debrid providers |
 | `crates/player` | libmpv player: control handle + OpenGL renderer |
-| `crates/streams`, `library`, `net`, `sync`, `torrent` | stubs |
-| `crates/pairing` | pair PC and TV on the local network (code or QR), then sync add-ons, settings and, if allowed, debrid sign-ins |
-| `crates/meta` | optional TMDB / OMDb / MDBList / Fanart.tv enrichment: ratings, cast, trailers, logos, similar titles |
+| `crates/torrent` | built-in torrent streaming (can be compiled out) |
+| `crates/meta` | optional TMDB / OMDb / MDBList / Fanart.tv enrichment |
+| `crates/search`, `subtitles`, `skip`, `library`, `settings`, `streams`, `thumbs`, `net`, `sync`, `pairing` | supporting crates |
 | `crates/devtool` | developer CLI |
-| `crates/app-desktop` | Slint desktop app |
 
-## Build
+## Build from source
 
 ```
 cargo build --workspace
@@ -116,4 +145,20 @@ browser.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+Nitebox is free software under the GNU General Public License,
+version 3 or later (GPL-3.0-or-later). See [LICENSE](LICENSE).
+
+### Third-party software
+
+- **libmpv / FFmpeg**: the Windows builds bundle `libmpv-2.dll` from
+  [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake)
+  (see [third_party/README.md](third_party/README.md) for the exact release),
+  licensed GPL-2.0-or-later and including FFmpeg and other libraries under
+  GPL/LGPL. Source: [mpv](https://github.com/mpv-player/mpv),
+  [FFmpeg](https://ffmpeg.org) and that build recipe.
+- **Slint**: the UI toolkit ([slint.dev](https://slint.dev)), used under its
+  GPL-3.0-only option.
+- **Rust crates**: each release includes `THIRD-PARTY-NOTICES.txt`
+  listing every linked crate with its licence and source.
+- **Microsoft Visual C++ Redistributable**: the installer runs it only if
+  the runtime is missing.

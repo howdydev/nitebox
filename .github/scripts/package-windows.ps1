@@ -36,6 +36,8 @@ $lines = @(
     '  Licence: GPL-2.0-or-later (includes FFmpeg and other libraries under GPL/LGPL).',
     '  Source: https://github.com/mpv-player/mpv and the build recipe above.',
     '',
+    'Slint (UI toolkit, https://slint.dev): used under its GPL-3.0-only option.',
+    '',
     'Rust crates (name version: licence, source):',
     ''
 )

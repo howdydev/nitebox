@@ -2457,8 +2457,8 @@ mod tests {
             vec![Action::Account(AccountAction::Cancel)]
         );
         assert!(p.dialog.is_none());
-        p.signed_in(rd, Some("liam".into()));
-        assert_eq!(p.views()[p.focus].detail, "Signed in as liam");
+        p.signed_in(rd, Some("alice".into()));
+        assert_eq!(p.views()[p.focus].detail, "Signed in as alice");
         p.command(Command::Activate); // closes the "All set" dialog
         assert!(p.dialog.is_none());
         assert_eq!(
