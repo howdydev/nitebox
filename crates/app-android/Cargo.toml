@@ -26,6 +26,11 @@ experimental = []
 
 [dependencies]
 mp-core = { path = "../core" }
+mp-meta = { path = "../meta" }
+mp-settings = { path = "../settings" }
+mp-search = { path = "../search" }
+mp-pairing = { path = "../pairing" }
+mp-thumbs = { path = "../thumbs" }
 slint = { version = "1.19", features = ["backend-android-activity-06", "renderer-skia-opengl"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -36,6 +41,9 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 dirs = "6"
 gilrs = "0.11"
 discord-rich-presence = "1"
+serde_json = "1.0"
+async-trait = "0.1"
+sha2 = "0.10"
 ndk-context = "0.1"
 
 # libmpv2-sys ships bindings generated for 64-bit targets only; regenerate
@@ -52,3 +60,11 @@ serde_json = "1.0"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# Slint's Android backend drops TV remote media keys and gamepad buttons
+# (maps them to nothing). This copy of 1.19.1 maps them to the keys the app
+# already handles: play/pause -> Space, fast-forward/rewind -> Right/Left
+# (seek), next -> N, gamepad A/B -> Enter/Back. Lines marked "nitebox" in
+# vendor/.../androidwindowadapter.rs. Drop it once upstream maps them.
+[patch.crates-io]
+i-slint-backend-android-activity = { path = "vendor/i-slint-backend-android-activity-1.19.1" }
