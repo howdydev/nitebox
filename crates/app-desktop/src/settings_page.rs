@@ -2601,9 +2601,8 @@ mod tests {
         row(&mut p, RowId::NiteboxAccount);
         assert_eq!(p.views()[p.focus].label, "Guest mode");
         assert!(p.command(Command::Activate).1.is_empty());
-        assert!(p.dialog.is_some(), "explains cloud sync is coming");
-        p.command(Command::Activate);
-        assert!(p.dialog.is_none());
+        let d = p.dialog.clone().expect("sign-in dialog");
+        assert_eq!(d.cloud, Some(CloudStep::Email));
     }
 
     #[test]
