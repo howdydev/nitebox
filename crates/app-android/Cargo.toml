@@ -75,3 +75,5 @@ opt-level = 2
 # vendor/.../androidwindowadapter.rs. Drop it once upstream maps them.
 [patch.crates-io]
 i-slint-backend-android-activity = { path = "vendor/i-slint-backend-android-activity-1.19.1" }
+# Android TLS roots without rustls-platform-verifier (it panics un-initialised).
+reqwest = { path = "vendor/reqwest-0.13.5" }
