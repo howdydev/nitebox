@@ -284,11 +284,12 @@ struct SearchState {
     running: std::sync::Mutex<Option<tokio::task::AbortHandle>>,
 }
 
-/// The user's TMDB key, if any. Until the metadata settings land, it comes
-/// from `MP_TMDB_KEY`.
+/// The user's TMDB key, if any: Settings > API keys, else `MP_TMDB_KEY`.
 fn tmdb_key() -> Option<String> {
-    std::env::var("MP_TMDB_KEY")
-        .ok()
+    let (store, _) = mp_settings::secrets::default_store();
+    let accounts = mp_settings::Accounts::new(store);
+    crate::extras::load_keys(Some(&accounts))
+        .get(mp_meta::Provider::Tmdb)
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty())
 }

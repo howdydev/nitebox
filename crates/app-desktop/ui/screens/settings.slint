@@ -319,7 +319,7 @@ export component SettingsScreen inherits Rectangle {
                         clicked => { SettingsBridge.dialog-button(i); }
                     }
                     if root.dialog.key-entry && !root.dialog.busy: Button {
-                        text: root.dialog.plain-entry ? "Pair" : "Save";
+                        text: root.dialog.submit-label;
                         kind: "primary";
                         clicked => { SettingsBridge.submit-key(root.key-text); }
                     }

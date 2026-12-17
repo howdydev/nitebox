@@ -556,6 +556,28 @@ impl App {
         page.torrent_compiled_in = mp_core::torrent::TorrentEngine::is_compiled_in();
         page.devices = self.devices_state.clone();
         page.addons = Self::addon_views();
+        page.keys_set = settings_page::ApiKey::ALL
+            .into_iter()
+            .filter(|&k| {
+                use settings_page::ApiKey as K;
+                let stored = svc
+                    .store
+                    .get(&k.store_key())
+                    .ok()
+                    .flatten()
+                    .is_some_and(|v| !v.trim().is_empty());
+                stored
+                    || match k {
+                        K::TraktId => svc.config.trakt.client_id.is_some(),
+                        K::TraktSecret => svc.config.trakt.client_secret.is_some(),
+                        K::OpenSubtitles => svc.config.opensubtitles_api_key().is_some(),
+                        K::Tmdb => std::env::var("MP_TMDB_KEY").is_ok(),
+                        K::Omdb => std::env::var("MP_OMDB_KEY").is_ok(),
+                        K::MdbList => std::env::var("MP_MDBLIST_KEY").is_ok(),
+                        K::Fanart => std::env::var("MP_FANART_KEY").is_ok(),
+                    }
+            })
+            .collect();
         page.debrid_name = svc
             .debrid_service()
             .map(|d| services::kind_of(d).display_name().to_owned());
@@ -601,6 +623,17 @@ impl App {
                 }
                 Action::Device(r) => {
                     let _ = self.devices.send(r);
+                }
+                Action::SaveKey(k, value) => {
+                    let store = &self.services.store;
+                    let r = if value.is_empty() {
+                        store.delete(&k.store_key())
+                    } else {
+                        store.set(&k.store_key(), &value)
+                    };
+                    if let Some(p) = self.settings.as_mut() {
+                        p.key_saved(k, !value.is_empty(), r.err().map(|e| e.to_string()));
+                    }
                 }
                 Action::Addon(a) => self.addon_action(a),
                 Action::Cloud(c) => {
@@ -856,6 +889,16 @@ impl App {
             busy: d.busy,
             error: d.error,
             plain_entry: d.plain_entry,
+            submit_label: if d.link_entry {
+                "Play"
+            } else if d.addon.is_some() {
+                "Install"
+            } else if d.device.is_some() {
+                "Pair"
+            } else {
+                "Save"
+            }
+            .into(),
             has_qr: !d.qr_text.is_empty(),
             qr: self.qr_image(&d.qr_text),
             buttons: ModelRc::new(VecModel::from(

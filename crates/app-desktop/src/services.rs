@@ -38,10 +38,11 @@ impl Services {
             }
         };
         let (store, accounts_persistent) = default_store();
-        let config = AppConfig::load(&paths.config_dir).unwrap_or_else(|e| {
+        let mut config = AppConfig::load(&paths.config_dir).unwrap_or_else(|e| {
             tracing::warn!("app config: {e}");
             AppConfig::default()
         });
+        apply_stored_app_keys(&mut config, store.as_ref());
         let library = match Library::open(paths.data_dir.join("library.db")) {
             Ok(l) => Some(Arc::new(l)),
             Err(e) => {
@@ -130,4 +131,23 @@ pub fn provider_from_token(kind: ProviderKind, token: &str) -> Arc<dyn DebridPro
         ProviderKind::Premiumize => Arc::new(premiumize::Premiumize::new(token.trim())),
         ProviderKind::TorBox => Arc::new(torbox::TorBox::new(token.trim())),
     }
+}
+
+/// Keys typed in Settings > API keys fill what `app-config.toml` and the
+/// environment leave empty.
+fn apply_stored_app_keys(config: &mut AppConfig, store: &dyn SecretStore) {
+    use mp_settings::secrets::{
+        APP_OPENSUBTITLES_API_KEY, APP_TRAKT_CLIENT_ID, APP_TRAKT_CLIENT_SECRET,
+    };
+    let fill = |slot: &mut Option<String>, key: &str| {
+        if slot.as_deref().is_none_or(|v| v.trim().is_empty())
+            && let Ok(Some(v)) = store.get(key)
+            && !v.trim().is_empty()
+        {
+            *slot = Some(v.trim().to_owned());
+        }
+    };
+    fill(&mut config.trakt.client_id, APP_TRAKT_CLIENT_ID);
+    fill(&mut config.trakt.client_secret, APP_TRAKT_CLIENT_SECRET);
+    fill(&mut config.opensubtitles.api_key, APP_OPENSUBTITLES_API_KEY);
 }

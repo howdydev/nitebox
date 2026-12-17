@@ -47,6 +47,85 @@ pub enum RowId {
     AddAddon,
     /// An installed add-on.
     Addon(usize),
+    /// An optional service key (Settings > API keys).
+    Key(ApiKey),
+}
+
+/// Keys the user can type in Settings > API keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ApiKey {
+    Tmdb,
+    Omdb,
+    MdbList,
+    Fanart,
+    OpenSubtitles,
+    TraktId,
+    TraktSecret,
+}
+
+impl ApiKey {
+    pub const ALL: [Self; 7] = [
+        Self::Tmdb,
+        Self::Omdb,
+        Self::MdbList,
+        Self::Fanart,
+        Self::OpenSubtitles,
+        Self::TraktId,
+        Self::TraktSecret,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tmdb => "TMDB",
+            Self::Omdb => "OMDb",
+            Self::MdbList => "MDBList",
+            Self::Fanart => "Fanart.tv",
+            Self::OpenSubtitles => "OpenSubtitles",
+            Self::TraktId => "Trakt client ID",
+            Self::TraktSecret => "Trakt client secret",
+        }
+    }
+
+    /// What it turns on.
+    pub fn what(self) -> &'static str {
+        match self {
+            Self::Tmdb => "Cast, trailers, more like this, search, better art",
+            Self::Omdb => "IMDb, Rotten Tomatoes and Metacritic ratings",
+            Self::MdbList => "More ratings (Letterboxd, Trakt…)",
+            Self::Fanart => "Title logos and extra artwork",
+            Self::OpenSubtitles => "Find subtitles when add-ons have none",
+            Self::TraktId | Self::TraktSecret => "Needed to sign in to Trakt",
+        }
+    }
+
+    /// Where to get one.
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::Tmdb => "https://www.themoviedb.org/settings/api",
+            Self::Omdb => "https://www.omdbapi.com/apikey.aspx",
+            Self::MdbList => "https://mdblist.com/preferences/",
+            Self::Fanart => "https://fanart.tv/get-an-api-key/",
+            Self::OpenSubtitles => "https://www.opensubtitles.com/consumers",
+            Self::TraktId | Self::TraktSecret => "https://trakt.tv/oauth/applications/new",
+        }
+    }
+
+    /// Its name in the credential store.
+    pub fn store_key(self) -> String {
+        use mp_settings::secrets::{
+            APP_OPENSUBTITLES_API_KEY, APP_TRAKT_CLIENT_ID, APP_TRAKT_CLIENT_SECRET, Account,
+            MetadataService as M,
+        };
+        match self {
+            Self::Tmdb => Account::Metadata(M::Tmdb).key(),
+            Self::Omdb => Account::Metadata(M::Omdb).key(),
+            Self::MdbList => Account::Metadata(M::MdbList).key(),
+            Self::Fanart => Account::Metadata(M::FanartTv).key(),
+            Self::OpenSubtitles => APP_OPENSUBTITLES_API_KEY.into(),
+            Self::TraktId => APP_TRAKT_CLIENT_ID.into(),
+            Self::TraktSecret => APP_TRAKT_CLIENT_SECRET.into(),
+        }
+    }
 }
 
 /// An installed add-on as the list shows it.
@@ -189,6 +268,8 @@ pub struct Dialog {
     pub url: String,
     /// Ask for an API key.
     pub key_entry: bool,
+    /// The service key being typed (Settings > API keys).
+    pub api_key: Option<ApiKey>,
     pub busy: bool,
     pub error: bool,
 }
@@ -204,6 +285,8 @@ pub enum Action {
     Device(crate::devices::Request),
     Addon(AddonAction),
     Cloud(CloudAction),
+    /// Save (or, when empty, remove) a service key.
+    SaveKey(ApiKey, String),
     Close,
 }
 
@@ -231,6 +314,8 @@ pub struct SettingsPage {
     /// The signed-in debrid service, for "My … files".
     pub debrid_name: Option<String>,
     pub files: Option<Files>,
+    /// Service keys that have a value (Settings, file or environment).
+    pub keys_set: std::collections::HashSet<ApiKey>,
 }
 
 impl SettingsPage {
@@ -247,6 +332,7 @@ impl SettingsPage {
             addons: Vec::new(),
             debrid_name: None,
             files: None,
+            keys_set: Default::default(),
         }
     }
 
@@ -272,6 +358,12 @@ impl SettingsPage {
         rows.push((RowId::AddAddon, "Add-ons"));
         rows.extend((0..self.addons.len()).map(|i| (RowId::Addon(i), "")));
         rows.extend(ROWS.iter().copied());
+        rows.extend(
+            ApiKey::ALL
+                .iter()
+                .enumerate()
+                .map(|(i, &k)| (RowId::Key(k), if i == 0 { "API keys" } else { "" })),
+        );
         rows.push((RowId::ShowCode, "Devices"));
         rows.extend((0..self.devices.nearby.len()).map(|i| (RowId::Nearby(i), "")));
         rows.extend((0..self.devices.paired.len()).map(|i| (RowId::Paired(i), "")));
@@ -306,6 +398,21 @@ impl SettingsPage {
 
     fn view(&self, id: RowId, section: &'static str) -> RowView {
         let s = &self.settings;
+        if let RowId::Key(k) = id {
+            let set = self.keys_set.contains(&k);
+            return RowView {
+                section,
+                label: k.name().into(),
+                value: if set { "Change".into() } else { "Add".into() },
+                detail: if set {
+                    format!("Key saved · {}", k.what())
+                } else {
+                    k.what().into()
+                },
+                kind: 2,
+                on: set,
+            };
+        }
         let choice = |label: &str, value: &str, detail: &str| RowView {
             section,
             label: label.into(),
@@ -323,6 +430,7 @@ impl SettingsPage {
             on,
         };
         match id {
+            RowId::Key(_) => unreachable!("handled above"),
             RowId::Debrid(d) => {
                 let t = Target::Debrid(d);
                 let (value, mut detail, on) = self.account(t);
@@ -348,7 +456,7 @@ impl SettingsPage {
                     detail = if self.trakt_available {
                         "Sync watched history and progress".into()
                     } else {
-                        "Needs a Trakt app key in app-config.toml".into()
+                        "Add the Trakt client ID and secret under API keys first".into()
                     };
                 }
                 RowView {
@@ -763,6 +871,10 @@ impl SettingsPage {
                 }
             };
         }
+        if let Some(k) = d.api_key {
+            self.dialog = None;
+            return vec![Action::SaveKey(k, key.trim().to_owned())];
+        }
         if d.addon == Some(AddonDialog::Install) {
             if d.busy || key.trim().is_empty() {
                 return Vec::new();
@@ -801,6 +913,23 @@ impl SettingsPage {
                     return Vec::new();
                 }
                 self.account_action(Target::Trakt)
+            }
+            RowId::Key(k) => {
+                let remove = if self.keys_set.contains(&k) {
+                    " Leave it empty and press Enter to remove the saved key."
+                } else {
+                    ""
+                };
+                self.dialog = Some(Dialog {
+                    api_key: Some(k),
+                    title: format!("{} key", k.name()),
+                    body: format!("Paste your {} key. Get one here:{remove}", k.name()),
+                    url: k.url().into(),
+                    key_entry: true,
+                    plain_entry: true,
+                    ..Default::default()
+                });
+                Vec::new()
             }
             RowId::PlayLink => {
                 self.dialog = Some(Dialog {
@@ -958,7 +1087,8 @@ impl SettingsPage {
             | RowId::MyFiles
             | RowId::CloudItem(_)
             | RowId::CloudFile(_)
-            | RowId::CloudStatus => return Vec::new(),
+            | RowId::CloudStatus
+            | RowId::Key(_) => return Vec::new(),
             RowId::Addon(i) => {
                 return match self.addons.get_mut(i) {
                     Some(a) => {
@@ -1222,6 +1352,33 @@ impl SettingsPage {
 
     // ---- account events -------------------------------------------------
 
+    /// A service key was saved (or removed).
+    pub fn key_saved(&mut self, k: ApiKey, set: bool, error: Option<String>) {
+        if error.is_none() {
+            if set {
+                self.keys_set.insert(k);
+            } else {
+                self.keys_set.remove(&k);
+            }
+        }
+        let (title, body) = match error {
+            Some(e) => ("Couldn't save the key".to_owned(), e),
+            None if set => (
+                format!("{} key saved", k.name()),
+                "Restart Ardeo to start using it.".to_owned(),
+            ),
+            None => (
+                format!("{} key removed", k.name()),
+                "Restart Ardeo to apply.".to_owned(),
+            ),
+        };
+        self.dialog = Some(Dialog {
+            title,
+            body,
+            ..Default::default()
+        });
+    }
+
     pub fn show_code(&mut self, t: Target, url: String, code: String) {
         self.dialog = Some(Dialog {
             target: Some(t),
@@ -1328,6 +1485,31 @@ mod tests {
 
     fn row(p: &mut SettingsPage, id: RowId) {
         p.focus = p.rows().iter().position(|r| r.0 == id).unwrap();
+    }
+
+    #[test]
+    fn api_key_rows_save_and_remove() {
+        let mut p = page();
+        row(&mut p, RowId::Key(ApiKey::Tmdb));
+        assert_eq!(p.rows()[p.focus].1, "API keys");
+        assert!(p.activate().is_empty());
+        let d = p.dialog.as_ref().unwrap();
+        assert!(d.key_entry && d.url.contains("themoviedb"));
+        assert_eq!(
+            p.submit_key("  abc123 "),
+            vec![Action::SaveKey(ApiKey::Tmdb, "abc123".into())]
+        );
+        p.key_saved(ApiKey::Tmdb, true, None);
+        assert!(p.keys_set.contains(&ApiKey::Tmdb));
+        assert_eq!(p.views()[p.focus].value, "Change");
+        p.dialog = None;
+        p.activate();
+        assert_eq!(
+            p.submit_key(""),
+            vec![Action::SaveKey(ApiKey::Tmdb, String::new())]
+        );
+        p.key_saved(ApiKey::Tmdb, false, None);
+        assert!(!p.keys_set.contains(&ApiKey::Tmdb));
     }
 
     fn devices() -> crate::devices::State {

@@ -270,6 +270,12 @@ impl MetadataService {
     }
 }
 
+/// App keys typed in Settings (used when `app-config.toml` and the
+/// environment have none), by their name in the credential store.
+pub const APP_TRAKT_CLIENT_ID: &str = "app.trakt_client_id";
+pub const APP_TRAKT_CLIENT_SECRET: &str = "app.trakt_client_secret";
+pub const APP_OPENSUBTITLES_API_KEY: &str = "app.opensubtitles_api_key";
+
 /// An account the app can sign in to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Account {
