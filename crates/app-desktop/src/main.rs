@@ -2411,6 +2411,7 @@ impl App {
                     }
                 }
             }
+            Event::CardThumb { item, image } => self.home.add_thumb(item, image),
             Event::Backdrop { item, image } => {
                 self.home.add_backdrop(ui, item, image);
                 if self.detail.as_ref().is_some_and(|d| d.item == item) {

@@ -149,6 +149,11 @@ pub enum Event {
         item: u32,
         image: SharedPixelBuffer<Rgba8Pixel>,
     },
+    /// 16:9 art for a Continue watching card.
+    CardThumb {
+        item: u32,
+        image: SharedPixelBuffer<Rgba8Pixel>,
+    },
     Backdrop {
         item: u32,
         image: SharedPixelBuffer<Rgba8Pixel>,
@@ -847,9 +852,55 @@ impl Worker {
             items = catalog.items.len(),
             "home catalog loaded"
         );
+        // Continue watching cards are 16:9: the title's backdrop, or (for
+        // entries saved without one) the backdrop from the add-on meta,
+        // else the poster.
+        let thumb_jobs: Vec<CardThumbJob> = catalog
+            .rows
+            .iter()
+            .filter(|r| r.style == catalog::RowStyle::Landscape)
+            .flat_map(|r| r.entries.iter().map(|e| e.item))
+            .filter_map(|id| catalog.item(id))
+            .map(|i| {
+                (
+                    i.id,
+                    i.backdrop_url.clone(),
+                    i.poster_url.clone(),
+                    i.source.clone(),
+                )
+            })
+            .collect();
         if !send(Event::Home(catalog, sources)) {
             return;
         }
+        let w = self.clone();
+        let send_thumbs = send.clone();
+        rt.spawn(async move {
+            futures_util::stream::iter(thumb_jobs)
+                .map(|(item, backdrop, poster, source)| {
+                    let w = w.clone();
+                    async move {
+                        let mut url = backdrop;
+                        if url.is_none()
+                            && let Some((type_, id)) = source
+                            && let Ok(m) = w.meta(&type_, &id).await
+                        {
+                            url = m.background.filter(|u| u.starts_with("http"));
+                        }
+                        let url = url.or(poster)?;
+                        let image = fetch_image(&w.http, &url, scaled(THUMB_SIZE)).await?;
+                        Some((item, image))
+                    }
+                })
+                .buffered(POSTER_CONCURRENCY)
+                .for_each(|r| {
+                    if let Some((item, image)) = r {
+                        send_thumbs(Event::CardThumb { item, image });
+                    }
+                    async {}
+                })
+                .await;
+        });
         let http = self.http.clone();
         rt.spawn(async move {
             futures_util::stream::iter(jobs)
@@ -868,6 +919,14 @@ impl Worker {
         });
     }
 }
+
+/// A Continue watching card's art job: item, backdrop, poster, add-on id.
+type CardThumbJob = (
+    u32,
+    Option<String>,
+    Option<String>,
+    Option<(String, String)>,
+);
 
 /// How an image is scaled to its target size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

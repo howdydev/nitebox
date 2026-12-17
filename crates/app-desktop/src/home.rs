@@ -782,7 +782,12 @@ impl Home {
             title: item.title.as_str().into(),
             subtitle: subtitle.into(),
             badge: badge.into(),
-            art: art.get(&item.id).cloned().unwrap_or_default(),
+            // A landscape card shows the poster until its 16:9 art arrives.
+            art: art
+                .get(&item.id)
+                .or_else(|| self.art.poster.get(&item.id))
+                .cloned()
+                .unwrap_or_default(),
             progress: e.progress.unwrap_or(-1.0),
         })
     }
@@ -1030,10 +1035,32 @@ impl Home {
     pub fn add_poster(&mut self, id: u32, buf: SharedPixelBuffer<Rgba8Pixel>) {
         let img = Image::from_rgba8(buf);
         self.art.poster.insert(id, img.clone());
+        self.set_cell_art(id, &img, false);
+    }
+
+    /// 16:9 art arrived for a Continue watching card.
+    pub fn add_thumb(&mut self, id: u32, buf: SharedPixelBuffer<Rgba8Pixel>) {
+        let img = Image::from_rgba8(buf);
+        self.art.thumb.insert(id, img.clone());
+        self.set_cell_art(id, &img, true);
+    }
+
+    /// Put `img` on the shown cards of `id`: poster rows, or landscape rows
+    /// (which take a poster only until their 16:9 art arrives).
+    fn set_cell_art(&mut self, id: u32, img: &Image, landscape: bool) {
+        let has_thumb = self.art.thumb.contains_key(&id);
         for &(r, c) in self.cells.get(&id).map(Vec::as_slice).unwrap_or_default() {
             let Some(model) = self.row_cards.get(r) else {
                 continue;
             };
+            let row_landscape = self
+                .catalog
+                .rows
+                .get(r)
+                .is_some_and(|row| row.style == RowStyle::Landscape);
+            if row_landscape != landscape && !(row_landscape && !has_thumb) {
+                continue;
+            }
             if let Some(mut card) = model.row_data(c) {
                 card.art = img.clone();
                 model.set_row_data(c, card);
