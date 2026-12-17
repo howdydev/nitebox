@@ -4,7 +4,11 @@ Nitebox is a fast, open-source media center for Windows, written in Rust,
 with its own libmpv-based player. It has a TV-style interface that works
 just as well with a mouse and keyboard, a remote or a gamepad.
 
-<!-- Screenshots: add images to docs/screenshots/ and link them here. -->
+![Nitebox home screen](docs/screenshots/home.png)
+
+![Nitebox title page with episodes](docs/screenshots/detail.png)
+
+<sub>Screenshots use the built-in demo catalog (`--mock`).</sub>
 
 ## Features
 
