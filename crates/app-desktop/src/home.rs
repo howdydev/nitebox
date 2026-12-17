@@ -612,6 +612,15 @@ impl Home {
         self.sync_hero(ui);
     }
 
+    /// Whether a title is on the Continue watching row (resume points and
+    /// "next episode" entries alike).
+    pub fn in_continue(&self, id: u32) -> bool {
+        self.full_rows
+            .iter()
+            .filter(|r| r.style == RowStyle::Landscape)
+            .any(|r| r.entries.iter().any(|e| e.item == id))
+    }
+
     /// Drop a title from Continue watching. `reset` also forgets its
     /// progress. (In memory until the library store is wired in.)
     pub fn remove_from_continue(&mut self, ui: &AppWindow, id: u32, reset: bool) {

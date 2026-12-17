@@ -2031,6 +2031,7 @@ impl App {
         };
         let state = MenuState {
             resume: progress.is_some(),
+            in_continue: self.home.in_continue(item),
             in_list: self.home.in_list(item),
             watched: self.home.watched(item),
         };
@@ -2099,13 +2100,36 @@ impl App {
                         self.home.toggle_watched(ui, m.item);
                         self.sync_top(ui);
                     }
-                    MenuAction::RemoveFromContinue => {
-                        self.home.remove_from_continue(ui, m.item, false)
-                    }
-                    MenuAction::ResetProgress => self.home.remove_from_continue(ui, m.item, true),
+                    MenuAction::RemoveFromContinue => self.forget_continue(ui, m.item, false),
+                    MenuAction::ResetProgress => self.forget_continue(ui, m.item, true),
                 }
             }
         }
+    }
+
+    /// Remove a title from Continue watching, in the library too so it
+    /// stays gone after a restart and on paired devices (until it is played
+    /// again). `reset` also forgets its resume points.
+    fn forget_continue(&mut self, ui: &AppWindow, item: u32, reset: bool) {
+        self.home.remove_from_continue(ui, item, reset);
+        self.sync_top(ui);
+        let (Some(lib), Some((_, id))) = (
+            self.services.library.as_ref(),
+            self.home.item(item).and_then(|i| i.source.clone()),
+        ) else {
+            return;
+        };
+        if reset {
+            for p in lib.item_progress(&id).unwrap_or_default() {
+                if let Err(e) = lib.clear_progress(&id, &p.video.video_id) {
+                    tracing::warn!("reset progress {id}: {e}");
+                }
+            }
+        }
+        if let Err(e) = lib.dismiss_continue_watching(&id, mp_core::library::now_ms()) {
+            tracing::warn!("remove from continue watching {id}: {e}");
+        }
+        let _ = self.devices.send(devices::Request::SyncSoon);
     }
 
     /// Apply one event from the playback worker.

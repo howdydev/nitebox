@@ -271,3 +271,23 @@ fn merge_remote_progress() {
     lib.merge_progress(&film, &v, 0.3, 350).unwrap();
     assert!(lib.progress("tt1", "tt1").unwrap().is_none());
 }
+
+#[test]
+fn removed_from_continue_watching_stays_removed_until_played_again() {
+    let lib = Library::open_in_memory().unwrap();
+    let meta = series("tt9", "Show");
+    let ep = |e: u32| VideoRef::episode("tt9", 1, e);
+    lib.report_progress(&meta, &ep(1), 600_000, 3_000_000, 100)
+        .unwrap();
+    assert_eq!(lib.continue_watching(10).unwrap().len(), 1);
+
+    // Remove and reset: progress cleared, nothing left on the shelf.
+    lib.clear_progress("tt9", "tt9:1:1").unwrap();
+    lib.dismiss_continue_watching("tt9", 200).unwrap();
+    assert!(lib.continue_watching(10).unwrap().is_empty());
+
+    // Playing it again brings it back.
+    lib.report_progress(&meta, &ep(2), 600_000, 3_000_000, 300)
+        .unwrap();
+    assert_eq!(lib.continue_watching(10).unwrap().len(), 1);
+}

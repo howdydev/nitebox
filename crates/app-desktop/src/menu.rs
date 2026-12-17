@@ -49,6 +49,8 @@ pub enum MenuOutcome {
 
 pub struct MenuState {
     pub resume: bool,
+    /// On the Continue watching row (with or without a resume point).
+    pub in_continue: bool,
     pub in_list: bool,
     pub watched: bool,
 }
@@ -100,12 +102,14 @@ impl Menu {
             },
         ];
         let mut entries = entries;
-        if s.resume {
+        if s.in_continue || s.resume {
             entries.push(MenuEntry {
                 action: MenuAction::RemoveFromContinue,
                 label: "Remove from Continue watching".into(),
                 icon: "close",
             });
+        }
+        if s.resume {
             entries.push(MenuEntry {
                 action: MenuAction::ResetProgress,
                 label: "Reset progress".into(),
@@ -169,6 +173,7 @@ mod tests {
             String::new(),
             MenuState {
                 resume: true,
+                in_continue: true,
                 in_list: false,
                 watched: false,
             },
@@ -188,6 +193,7 @@ mod tests {
             String::new(),
             MenuState {
                 resume: false,
+                in_continue: false,
                 in_list: true,
                 watched: true,
             },
@@ -202,6 +208,23 @@ mod tests {
             "no continue-watching entries without progress"
         );
         assert_eq!(menu().entries[4].action, MenuAction::RemoveFromContinue);
+        // "Next episode" cards have no resume point but can be removed.
+        let m = Menu::new(
+            1,
+            Some((1, 4)),
+            "T".into(),
+            String::new(),
+            MenuState {
+                resume: false,
+                in_continue: true,
+                in_list: false,
+                watched: false,
+            },
+            false,
+        );
+        let actions: Vec<_> = m.entries.iter().map(|e| e.action).collect();
+        assert!(actions.contains(&MenuAction::RemoveFromContinue));
+        assert!(!actions.contains(&MenuAction::ResetProgress));
     }
 
     #[test]
