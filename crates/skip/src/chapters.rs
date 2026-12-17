@@ -63,6 +63,12 @@ pub fn detect(chapters: &[Chapter], duration: f64) -> Vec<Segment> {
             _ => out.push(Segment::new(kind, c.time, end, SkipSource::Chapters)),
         }
     }
+    if !out.iter().any(|s| s.kind == SegmentKind::Intro)
+        && let Some(seg) = guess_intro(&chapters, duration)
+    {
+        out.push(seg);
+        out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    }
     // Only the first intro and the last credits are useful to skip.
     let first_intro = out.iter().position(|s| s.kind == SegmentKind::Intro);
     let last_credits = out.iter().rposition(|s| s.kind == SegmentKind::Credits);
@@ -75,6 +81,31 @@ pub fn detect(chapters: &[Chapter], duration: f64) -> Vec<Segment> {
         })
         .map(|(_, s)| s)
         .collect()
+}
+
+/// A title that says nothing ("Chapter 2", "02", or none).
+fn generic(title: Option<&str>) -> bool {
+    let Some(t) = title else { return true };
+    let t = t.trim().to_lowercase();
+    let t = t.strip_prefix("chapter").unwrap_or(&t).trim();
+    t.is_empty()
+        || t.chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == ' ')
+}
+
+/// Many web releases mark the intro as an unnamed chapter: the first short
+/// one (15 s to 2 min) in the first ten minutes, when every chapter title
+/// is generic. Used only when nothing better names an intro.
+fn guess_intro(chapters: &[&Chapter], duration: f64) -> Option<Segment> {
+    if chapters.len() < 3 || !chapters.iter().all(|c| generic(c.title.as_deref())) {
+        return None;
+    }
+    chapters.iter().enumerate().find_map(|(i, c)| {
+        let end = chapters.get(i + 1).map(|n| n.time).unwrap_or(duration);
+        let len = end - c.time;
+        (c.time < 600.0 && (15.0..=120.0).contains(&len))
+            .then(|| Segment::new(SegmentKind::Intro, c.time, end, SkipSource::Chapters))
+    })
 }
 
 #[cfg(test)]
@@ -105,6 +136,22 @@ mod tests {
             title: Some(title.into()),
             time,
         }
+    }
+
+    #[test]
+    fn guesses_intro_from_unnamed_chapters() {
+        let chapters = [
+            ch("Chapter 1", 0.0),
+            ch("Chapter 2", 150.0),
+            ch("Chapter 3", 210.0),
+            ch("Chapter 4", 1500.0),
+        ];
+        let s = detect(&chapters, 3000.0);
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].kind, s[0].start, s[0].end), (Intro, 150.0, 210.0));
+        // Named chapters are never guessed.
+        let named = [ch("Cold open", 0.0), ch("Rain", 150.0), ch("Fire", 210.0)];
+        assert!(detect(&named, 3000.0).is_empty());
     }
 
     #[test]
