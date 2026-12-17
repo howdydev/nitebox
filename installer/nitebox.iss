@@ -28,7 +28,7 @@
 
 #define AppName "Nitebox"
 #define AppExe "nitebox.exe"
-#define RepoUrl "https://github.com/howdydev/media-player-project"
+#define RepoUrl "https://github.com/howdydev/nitebox"
 
 [Setup]
 ; Never change AppId: upgrades and the uninstaller find the install by it.
