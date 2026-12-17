@@ -112,7 +112,10 @@ pub fn spawn() -> (std_mpsc::Sender<Request>, std_mpsc::Receiver<Status>) {
                             let _ = ev_tx.send(Status::Checking);
                         }
                         let status = match rt.block_on(latest(&http)) {
-                            Ok(Some(rel)) if is_newer(&rel.version, env!("CARGO_PKG_VERSION")) => {
+                            Ok(Some(rel))
+                                if cfg!(target_os = "android")
+                                    || is_newer(&rel.version, env!("CARGO_PKG_VERSION")) =>
+                            {
                                 Status::Available(rel)
                             }
                             Ok(_) => Status::UpToDate,
@@ -149,7 +152,67 @@ pub fn spawn() -> (std_mpsc::Sender<Request>, std_mpsc::Receiver<Status>) {
     (req_tx, ev_rx)
 }
 
+/// Android: the newest build of main, on the "android-latest" pre-release,
+/// if it isn't this build. Builds are told apart by commit: CI compiles
+/// `GITHUB_SHA` in; a local build never offers updates.
+#[cfg(target_os = "android")]
+async fn latest(http: &reqwest::Client) -> Result<Option<Release>, String> {
+    let Some(mine) = option_env!("GITHUB_SHA") else {
+        return Ok(None);
+    };
+    let get = |path: String| {
+        http.get(format!("https://api.github.com/repos/{REPO}/{path}"))
+            .header("Accept", "application/vnd.github+json")
+            .timeout(Duration::from_secs(20))
+            .send()
+    };
+    let r = get("git/ref/tags/android-latest".into())
+        .await
+        .map_err(|e| format!("couldn't reach GitHub ({e})"))?;
+    if !r.status().is_success() {
+        return Err(format!("GitHub answered {}", r.status().as_u16()));
+    }
+    let v: serde_json::Value = r.json().await.map_err(|e| e.to_string())?;
+    let Some(sha) = v["object"]["sha"].as_str() else {
+        return Ok(None);
+    };
+    if sha.eq_ignore_ascii_case(mine) {
+        return Ok(None);
+    }
+    let r = get("releases/tags/android-latest".into())
+        .await
+        .map_err(|e| format!("couldn't reach GitHub ({e})"))?;
+    if !r.status().is_success() {
+        return Err(format!("GitHub answered {}", r.status().as_u16()));
+    }
+    let v: serde_json::Value = r.json().await.map_err(|e| e.to_string())?;
+    let want = if cfg!(feature = "experimental") {
+        "nitebox-android-experimental.apk"
+    } else {
+        "nitebox-android.apk"
+    };
+    let Some(asset) = v["assets"]
+        .as_array()
+        .and_then(|a| a.iter().find(|a| a["name"].as_str() == Some(want)))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Release {
+        version: format!("build {}", &sha[..7.min(sha.len())]),
+        notes: v["body"].as_str().unwrap_or_default().to_owned(),
+        page: v["html_url"].as_str().unwrap_or_default().to_owned(),
+        asset_url: asset["browser_download_url"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        asset_name: want.to_owned(),
+        size: asset["size"].as_u64().unwrap_or(0),
+        digest: asset["digest"].as_str().map(str::to_owned),
+    }))
+}
+
 /// The latest published release, if it has a Windows installer.
+#[cfg(not(target_os = "android"))]
 async fn latest(http: &reqwest::Client) -> Result<Option<Release>, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let resp = http
@@ -232,7 +295,14 @@ async fn download(
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         .collect();
-    let path = std::env::temp_dir().join(if name.is_empty() {
+    let dir = if cfg!(target_os = "android") {
+        std::env::var_os("MP_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+    } else {
+        std::env::temp_dir()
+    };
+    let path = dir.join(if name.is_empty() {
         "Nitebox-Setup.exe".to_owned()
     } else {
         name
@@ -313,7 +383,176 @@ fn launch(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
-#[cfg(not(windows))]
+/// Android: copy the APK into Downloads (MediaStore, so the installer may
+/// read it without a FileProvider) and open the system installer; the user
+/// presses Install. The first time, Android asks to allow installs from
+/// Nitebox instead.
+#[cfg(target_os = "android")]
+fn launch(path: &std::path::Path) -> Result<(), String> {
+    android_install(path).map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+fn android_install(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    use jni::objects::{JObject, JValue};
+    use std::io::Read;
+    const MIME: &str = "application/vnd.android.package-archive";
+    let ctx = ndk_context::android_context();
+    // SAFETY: the VM and activity pointers come from the NativeActivity glue
+    // and stay valid for the life of the process.
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast())? };
+    let mut env = vm.attach_current_thread()?;
+    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let pm = env
+            .call_method(
+                &activity,
+                "getPackageManager",
+                "()Landroid/content/pm/PackageManager;",
+                &[],
+            )?
+            .l()?;
+        let allowed = env
+            .call_method(&pm, "canRequestPackageInstalls", "()Z", &[])?
+            .z()?;
+        let new_task = 0x1000_0000;
+        if !allowed {
+            let pkg = env
+                .call_method(&activity, "getPackageName", "()Ljava/lang/String;", &[])?
+                .l()?;
+            let pkg = jni::objects::JString::from(pkg);
+            let pkg: String = env.get_string(&pkg)?.into();
+            let uri_s = env.new_string(format!("package:{pkg}"))?;
+            let uri = env
+                .call_static_method(
+                    "android/net/Uri",
+                    "parse",
+                    "(Ljava/lang/String;)Landroid/net/Uri;",
+                    &[JValue::Object(&uri_s)],
+                )?
+                .l()?;
+            let action = env.new_string("android.settings.MANAGE_UNKNOWN_APP_SOURCES")?;
+            let intent = env.new_object(
+                "android/content/Intent",
+                "(Ljava/lang/String;Landroid/net/Uri;)V",
+                &[JValue::Object(&action), JValue::Object(&uri)],
+            )?;
+            env.call_method(
+                &intent,
+                "addFlags",
+                "(I)Landroid/content/Intent;",
+                &[JValue::Int(new_task)],
+            )?;
+            env.call_method(
+                &activity,
+                "startActivity",
+                "(Landroid/content/Intent;)V",
+                &[JValue::Object(&intent)],
+            )?;
+            return Err(
+                "allow Nitebox to install apps (the setting just opened), then press Update again"
+                    .into(),
+            );
+        }
+        // Downloads/nitebox-update.apk through MediaStore.
+        let resolver = env
+            .call_method(
+                &activity,
+                "getContentResolver",
+                "()Landroid/content/ContentResolver;",
+                &[],
+            )?
+            .l()?;
+        let values = env.new_object("android/content/ContentValues", "()V", &[])?;
+        for (k, v) in [("_display_name", "nitebox-update.apk"), ("mime_type", MIME)] {
+            let (k, v) = (env.new_string(k)?, env.new_string(v)?);
+            env.call_method(
+                &values,
+                "put",
+                "(Ljava/lang/String;Ljava/lang/String;)V",
+                &[JValue::Object(&k), JValue::Object(&v)],
+            )?;
+        }
+        let downloads = env
+            .get_static_field(
+                "android/provider/MediaStore$Downloads",
+                "EXTERNAL_CONTENT_URI",
+                "Landroid/net/Uri;",
+            )?
+            .l()?;
+        let uri = env
+            .call_method(
+                &resolver,
+                "insert",
+                "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;",
+                &[JValue::Object(&downloads), JValue::Object(&values)],
+            )?
+            .l()?;
+        if uri.is_null() {
+            return Err("couldn't save the update to Downloads".into());
+        }
+        let out = env
+            .call_method(
+                &resolver,
+                "openOutputStream",
+                "(Landroid/net/Uri;)Ljava/io/OutputStream;",
+                &[JValue::Object(&uri)],
+            )?
+            .l()?;
+        let mut file = std::fs::File::open(path)?;
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            let arr = env.byte_array_from_slice(&buf[..n])?;
+            env.call_method(
+                &out,
+                "write",
+                "([BII)V",
+                &[JValue::Object(&arr), JValue::Int(0), JValue::Int(n as i32)],
+            )?;
+            env.delete_local_ref(arr)?;
+        }
+        env.call_method(&out, "close", "()V", &[])?;
+        let _ = std::fs::remove_file(path);
+        let action = env.new_string("android.intent.action.VIEW")?;
+        let intent = env.new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&action)],
+        )?;
+        let mime = env.new_string(MIME)?;
+        env.call_method(
+            &intent,
+            "setDataAndType",
+            "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
+            &[JValue::Object(&uri), JValue::Object(&mime)],
+        )?;
+        // FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK
+        env.call_method(
+            &intent,
+            "addFlags",
+            "(I)Landroid/content/Intent;",
+            &[JValue::Int(1 | new_task)],
+        )?;
+        env.call_method(
+            &activity,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )?;
+        Ok(())
+    })();
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    result
+}
+
+#[cfg(not(any(windows, target_os = "android")))]
 fn launch(path: &std::path::Path) -> Result<(), String> {
     Err(format!(
         "updates install on Windows only; the installer is at {}",

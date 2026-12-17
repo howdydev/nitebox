@@ -804,7 +804,8 @@ impl App {
             self.render_settings(ui);
         }
         self.render_notice(ui);
-        if installing {
+        // Android shows its own installer over the app instead.
+        if installing && !cfg!(target_os = "android") {
             // The installer replaces the files and starts Nitebox again.
             tracing::info!("closing for the update");
             let _ = slint::quit_event_loop();
