@@ -3036,6 +3036,7 @@ impl App {
         let errors: Vec<&str> = log
             .lines()
             .filter(|l| l.contains("][e][") || l.contains("][f]["))
+            .filter(|l| !l.contains("ytdl") && !l.contains("youtube-dl"))
             .map(|l| l.splitn(2, "][e][").last().unwrap_or(l))
             .map(|l| l.splitn(2, "][f][").last().unwrap_or(l))
             .collect();
@@ -3409,6 +3410,7 @@ impl App {
                 Panel::Adjust => 5,
             },
             pip: s.pip,
+            window_buttons: !cfg!(target_os = "android"),
             volume_flash: s.volume_flash > 0.0,
             panel_title: panel_title.into(),
             panel_items: ModelRc::new(VecModel::from(panel_items)),
@@ -3450,7 +3452,10 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
-        .init();
+        // try_init: on Android a relaunch can run main() again in the
+        // same process.
+        .try_init()
+        .ok();
 
     // Carry settings, add-ons and library over from the pre-Nitebox folders.
     mp_settings::Paths::migrate_legacy();
@@ -3475,6 +3480,12 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     // never starts is explained from it.
     if let Err(e) = player.set_string("log-file", &mpv_log_file().to_string_lossy()) {
         tracing::debug!("mpv log-file: {e}");
+    }
+    // FFmpeg on Android has no system CA store: hand mpv the Mozilla roots.
+    #[cfg(target_os = "android")]
+    if let Some(ca) = android::ca_file() {
+        let _ = player.set_string("tls-ca-file", &ca.to_string_lossy());
+        let _ = player.set_string("tls-verify", "yes");
     }
     apply_player_settings(&player, &services.settings());
     let (play_tx, play_rx) = playback::spawn(services.clone());

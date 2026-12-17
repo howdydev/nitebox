@@ -320,13 +320,13 @@ export component PlayerScreen inherits Rectangle {
                     hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 11); }
                     clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 11); }
                 }
-                IconButton {
+                if root.view.window-buttons: IconButton {
                     icon: "pip";
                     focused: root.f(root.lane-controls, 12);
                     hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 12); }
                     clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 12); }
                 }
-                IconButton {
+                if root.view.window-buttons: IconButton {
                     icon: root.view.fullscreen ? "windowed" : "fullscreen";
                     focused: root.f(root.lane-controls, 13);
                     hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 13); }

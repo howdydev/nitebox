@@ -316,6 +316,7 @@ name = "app-android"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "dirs",
  "discord-rich-presence",
  "futures-util",
@@ -339,6 +340,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "webpki-root-certs",
 ]
 
 [[package]]

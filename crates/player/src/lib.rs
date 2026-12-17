@@ -83,6 +83,9 @@ impl Player {
             init.set_option("keep-open", "yes")?;
             init.set_option("terminal", "yes")?;
             init.set_option("msg-level", "all=warn")?;
+            // No yt-dlp on Android: its fallback only hides the real error.
+            #[cfg(target_os = "android")]
+            init.set_option("ytdl", "no")?;
             Ok(())
         })?;
         Ok(Self { mpv: Arc::new(mpv) })

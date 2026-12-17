@@ -45,11 +45,41 @@ fn android_main(app: slint::android::AndroidApp) {
 
     if let Err(e) = slint::android::init(app) {
         eprintln!("slint android init: {e}");
-        return;
+        std::process::exit(1);
     }
     if let Err(e) = crate::main() {
         eprintln!("app exited with error: {e}");
     }
+    // The activity is gone. Android may keep this process and call
+    // android_main again for the next launch, but the UI backend, logging
+    // and worker threads are set up once per process: end it so the next
+    // launch starts clean.
+    std::process::exit(0);
+}
+
+/// The Mozilla root certificates as a PEM file in the data folder, for
+/// FFmpeg's TLS (it can't read Android's store).
+pub fn ca_file() -> Option<std::path::PathBuf> {
+    use base64::Engine as _;
+    let path = crate::sources::data_dir().join("cacert.pem");
+    let mut pem = String::new();
+    for c in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(c.as_ref());
+        pem.push_str("-----BEGIN CERTIFICATE-----\n");
+        for chunk in b64.as_bytes().chunks(64) {
+            pem.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+            pem.push('\n');
+        }
+        pem.push_str("-----END CERTIFICATE-----\n");
+    }
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(pem.as_str()) {
+        let _ = std::fs::create_dir_all(path.parent()?);
+        if let Err(e) = std::fs::write(&path, &pem) {
+            eprintln!("cacert.pem: {e}");
+            return None;
+        }
+    }
+    Some(path)
 }
 
 /// Back on the home screen: leave the app like the Home button does

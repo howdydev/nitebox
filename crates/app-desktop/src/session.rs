@@ -84,6 +84,13 @@ pub mod ctl {
     pub const PIP: usize = 12;
     pub const FULLSCREEN: usize = 13;
     pub const COUNT: usize = 14;
+    /// Android is always fullscreen and has no picture-in-picture window:
+    /// the row stops before PIP.
+    pub const SHOWN: usize = if cfg!(target_os = "android") {
+        PIP
+    } else {
+        COUNT
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -449,7 +456,7 @@ impl Session {
             movie_line,
             episode: episode.filter(|&e| e < episodes.len()),
             episodes,
-            focus: FocusModel::new(vec![1, 0, 1, ctl::COUNT]),
+            focus: FocusModel::new(vec![1, 0, 1, ctl::SHOWN]),
             focus_active: false,
             panel: Panel::None,
             panel_focus: FocusModel::new(vec![]),
@@ -772,6 +779,7 @@ impl Session {
                 self.toggle_pause(&mut fx);
                 return (true, fx);
             }
+            Command::Fullscreen | Command::Pip if cfg!(target_os = "android") => {}
             Command::Fullscreen => {
                 if self.pip {
                     self.toggle_pip(&mut fx);
