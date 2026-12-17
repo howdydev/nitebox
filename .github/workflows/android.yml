@@ -4,8 +4,9 @@
 #
 # Every push to main publishes them on the "android-latest" pre-release, at
 # URLs that never change (type one into Downloader on a TV):
-#   https://github.com/howdydev/nitebox/releases/download/android-latest/nitebox-android-armeabi-v7a.apk
-#   https://github.com/howdydev/nitebox/releases/download/android-latest/nitebox-android-arm64-v8a.apk
+#   https://github.com/howdydev/nitebox/releases/download/android-latest/Nitebox-AndroidTV-32bit.apk
+#   https://github.com/howdydev/nitebox/releases/download/android-latest/Nitebox-AndroidTV-64bit.apk
+# 32bit = armeabi-v7a (runs on every Android TV), 64bit = arm64-v8a.
 # The app then updates itself from there (src/update.rs).
 # A v* tag also attaches it to that version's release. Branches only build
 # when the Android crate changes (artifact "nitebox-android").
@@ -101,19 +102,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for abi in arm64-v8a armeabi-v7a; do
-            cp "crates/app-android/target/apk/nitebox-release-$abi.apk" "nitebox-android-$abi.apk"
-          done
+          cp crates/app-android/target/apk/nitebox-release-armeabi-v7a.apk Nitebox-AndroidTV-32bit.apk
+          cp crates/app-android/target/apk/nitebox-release-arm64-v8a.apk Nitebox-AndroidTV-64bit.apk
+          notes="Newest Nitebox for Android TV, rebuilt from main. Not sure? Use 32-bit, it works on all Android TVs: https://github.com/howdydev/nitebox/releases/download/android-latest/Nitebox-AndroidTV-32bit.apk . 64-bit is a little faster on 64-bit devices (Shield, phones). The app updates itself after that."
           if gh release view android-latest >/dev/null 2>&1; then
             git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/tags/android-latest"
+            gh release edit android-latest --notes "$notes"
           else
             gh release create android-latest --prerelease --target "$GITHUB_SHA" \
-              --title "Android TV (latest build)" \
-              --notes "Newest Nitebox for Android TV, rebuilt from main. Most TVs (Google TV Streamer, Chromecast, Fire TV): https://github.com/howdydev/nitebox/releases/download/android-latest/nitebox-android-armeabi-v7a.apk . 64-bit devices (Shield, phones): nitebox-android-arm64-v8a.apk. The app updates itself after that."
+              --title "Android TV (latest build)" --notes "$notes"
           fi
-          gh release upload android-latest nitebox-android-arm64-v8a.apk nitebox-android-armeabi-v7a.apk --clobber
-          # Older asset names (debug builds).
-          for old in nitebox-android.apk nitebox-android-experimental.apk nitebox-android-debug.apk nitebox-android-debug-experimental.apk; do
+          gh release upload android-latest Nitebox-AndroidTV-32bit.apk Nitebox-AndroidTV-64bit.apk --clobber
+          # Older asset names.
+          for old in nitebox-android-arm64-v8a.apk nitebox-android-armeabi-v7a.apk nitebox-android.apk nitebox-android-experimental.apk nitebox-android-debug.apk nitebox-android-debug-experimental.apk; do
             gh release delete-asset android-latest "$old" -y 2>/dev/null || true
           done
 
@@ -125,11 +126,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${GITHUB_REF#refs/tags/}"
-          for abi in arm64-v8a armeabi-v7a; do
-            cp "crates/app-android/target/apk/nitebox-release-$abi.apk" "nitebox-android-$tag-$abi.apk"
-          done
+          cp crates/app-android/target/apk/nitebox-release-armeabi-v7a.apk "Nitebox-AndroidTV-$tag-32bit.apk"
+          cp crates/app-android/target/apk/nitebox-release-arm64-v8a.apk "Nitebox-AndroidTV-$tag-64bit.apk"
           for i in $(seq 1 60); do
             gh release view "$tag" >/dev/null 2>&1 && break
             sleep 30
           done
-          gh release upload "$tag" nitebox-android-"$tag"-*.apk --clobber
+          gh release upload "$tag" Nitebox-AndroidTV-"$tag"-*.apk --clobber

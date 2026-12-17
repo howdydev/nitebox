@@ -187,17 +187,26 @@ async fn latest(http: &reqwest::Client) -> Result<Option<Release>, String> {
     }
     let v: serde_json::Value = r.json().await.map_err(|e| e.to_string())?;
     // The APK for the ABI this build runs as (what the device installed).
-    let want = if cfg!(target_arch = "aarch64") {
-        "nitebox-android-arm64-v8a.apk"
+    // Older builds published nitebox-android-<abi>.apk; accept both.
+    let names: [&str; 2] = if cfg!(target_arch = "aarch64") {
+        [
+            "Nitebox-AndroidTV-64bit.apk",
+            "nitebox-android-arm64-v8a.apk",
+        ]
     } else {
-        "nitebox-android-armeabi-v7a.apk"
+        [
+            "Nitebox-AndroidTV-32bit.apk",
+            "nitebox-android-armeabi-v7a.apk",
+        ]
     };
-    let Some(asset) = v["assets"]
-        .as_array()
-        .and_then(|a| a.iter().find(|a| a["name"].as_str() == Some(want)))
+    let assets = v["assets"].as_array();
+    let Some(asset) = names
+        .iter()
+        .find_map(|n| assets.and_then(|a| a.iter().find(|a| a["name"].as_str() == Some(*n))))
     else {
         return Ok(None);
     };
+    let want = asset["name"].as_str().unwrap_or(names[0]);
     Ok(Some(Release {
         version: format!("build {}", &sha[..7.min(sha.len())]),
         notes: v["body"].as_str().unwrap_or_default().to_owned(),

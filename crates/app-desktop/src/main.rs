@@ -11,7 +11,6 @@ mod catalog;
 mod cloud;
 mod crash;
 mod detail;
-mod devices;
 mod discord;
 mod discover;
 mod experimental;
@@ -123,8 +122,6 @@ struct App {
     accounts: std::sync::mpsc::Sender<accounts::Request>,
     /// The Nitebox cloud account (idle in Guest mode).
     cloud: std::sync::mpsc::Sender<cloud::Request>,
-    devices: std::sync::mpsc::Sender<devices::Request>,
-    devices_state: devices::State,
     /// The QR code shown in the pairing dialog (its text and image).
     qr: Option<(String, slint::Image)>,
     /// Discord Rich Presence, and the application id it uses.
@@ -607,7 +604,6 @@ impl App {
         page.persistent = svc.accounts_persistent;
         page.account = svc.account();
         page.torrent_compiled_in = mp_core::torrent::TorrentEngine::is_compiled_in();
-        page.devices = self.devices_state.clone();
         page.addons = Self::addon_views();
         page.keys_set = settings_page::ApiKey::ALL
             .into_iter()
@@ -635,7 +631,6 @@ impl App {
         page.debrid_name = svc
             .debrid_service()
             .map(|d| services::kind_of(d).display_name().to_owned());
-        let _ = self.devices.send(devices::Request::Refresh);
         self.settings = Some(page);
         ui.set_settings_open(true);
         self.render_settings(ui);
@@ -676,9 +671,6 @@ impl App {
                         A::Cancel => accounts::Request::Cancel,
                     };
                     let _ = self.accounts.send(r);
-                }
-                Action::Device(r) => {
-                    let _ = self.devices.send(r);
                 }
                 Action::CloudAccount(r) => {
                     let _ = self.cloud.send(r);
@@ -1033,53 +1025,6 @@ impl App {
         self.render_settings(ui);
     }
 
-    fn device_event(&mut self, ui: &AppWindow, ev: devices::Event) {
-        use devices::Event as E;
-        let reload = matches!(ev, E::Paired { .. } | E::Synced { .. });
-        if reload {
-            // Settings and add-ons may have changed on disk.
-            self.services.reload_settings();
-            let now = self.services.settings();
-            apply_player_settings(&self.player, &now);
-            self.prefs = Prefs::of(&now);
-            let _ = self.play.send(playback::Request::Reconfigure);
-            if self.session.is_none()
-                && let Some(tx) = &self.requests
-            {
-                let _ = tx.send(Request::LoadHome);
-            }
-        }
-        if let E::State(st) = &ev {
-            self.devices_state = st.clone();
-        }
-        let Some(p) = self.settings.as_mut() else {
-            return;
-        };
-        if reload {
-            p.settings = self.services.settings();
-        }
-        match ev {
-            E::State(st) => p.set_devices(st),
-            E::Invite { code, link } => p.show_invite(code, link),
-            E::InviteClosed(reason) => {
-                p.device_done("Pairing code closed".into(), capitalise_first(&reason))
-            }
-            E::Paired { name, summary } => p.device_done(format!("Paired with {name}"), summary),
-            E::Synced {
-                name,
-                summary,
-                incoming,
-            } => {
-                let waiting = p.dialog.as_ref().is_some_and(|d| d.busy);
-                if !incoming || waiting {
-                    p.device_done(format!("Synced with {name}"), summary);
-                }
-            }
-            E::Failed(message) => p.device_failed(message),
-        }
-        self.render_settings(ui);
-    }
-
     fn account_event(&mut self, ui: &AppWindow, ev: accounts::Event) {
         use accounts::Event as E;
         let changed = matches!(ev, E::SignedIn { .. } | E::SignedOut { .. });
@@ -1214,8 +1159,6 @@ impl App {
                 "Play"
             } else if d.addon.is_some() {
                 "Install"
-            } else if d.device.is_some() {
-                "Pair"
             } else if let Some(step) = d.cloud {
                 use settings_page::CloudStep as S;
                 match step {
@@ -1428,8 +1371,6 @@ impl App {
             }
             let _ = self.play.send(playback::Request::Stop);
             self.play_gen += 1;
-            // Share the new resume point with paired devices.
-            let _ = self.devices.send(devices::Request::SyncSoon);
             let _ = self.cloud.send(cloud::Request::SyncSoon);
         }
         self.session = None;
@@ -2620,7 +2561,6 @@ impl App {
                     tracing::warn!("mark watched {video_id}: {err}");
                 }
             }
-            let _ = self.devices.send(devices::Request::SyncSoon);
             let _ = self.cloud.send(cloud::Request::SyncSoon);
         }
         self.load_episode_state();
@@ -2675,7 +2615,6 @@ impl App {
         if let Err(e) = r {
             tracing::warn!("my list: {e}");
         }
-        let _ = self.devices.send(devices::Request::SyncSoon);
         let _ = self.cloud.send(cloud::Request::SyncSoon);
     }
 
@@ -2701,7 +2640,6 @@ impl App {
         if let Err(e) = lib.dismiss_continue_watching(&id, mp_core::library::now_ms()) {
             tracing::warn!("remove from continue watching {id}: {e}");
         }
-        let _ = self.devices.send(devices::Request::SyncSoon);
         let _ = self.cloud.send(cloud::Request::SyncSoon);
     }
 
@@ -3474,7 +3412,6 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (play_tx, play_rx) = playback::spawn(services.clone());
     let (accounts_tx, accounts_rx) = accounts::spawn(services.clone());
     let (cloud_tx, cloud_rx) = cloud::spawn(services.clone());
-    let (devices_tx, devices_rx) = devices::spawn(services.clone());
     let (updates_tx, updates_rx) = update::spawn();
     let renderer: Rc<RefCell<Option<GlRenderer>>> = Rc::default();
     let pending_url: Rc<RefCell<Option<String>>> = Rc::default();
@@ -3557,8 +3494,6 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         entry_dialog: None,
         accounts: accounts_tx,
         cloud: cloud_tx,
-        devices: devices_tx,
-        devices_state: devices::State::default(),
         qr: None,
         discord: discord::Discord::new(),
         discord_id: services.discord_client_id(),
@@ -4032,9 +3967,6 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                 for ev in cloud_rx.try_iter() {
                     a.cloud_event(&ui, ev);
                 }
-                for ev in devices_rx.try_iter() {
-                    a.device_event(&ui, ev);
-                }
                 for ev in updates_rx.try_iter() {
                     a.update_event(&ui, ev);
                 }
@@ -4217,12 +4149,6 @@ fn mock_search(catalog: &catalog::Catalog, raw: &str) -> mp_search::SearchResult
         errors: Vec::new(),
         cached: false,
     }
-}
-fn capitalise_first(s: &str) -> String {
-    let mut c = s.chars();
-    c.next()
-        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-        .unwrap_or_default()
 }
 
 /// A track for the audio / subtitle panels: language as the label, the

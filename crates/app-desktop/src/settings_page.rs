@@ -44,13 +44,6 @@ pub enum RowId {
     SubColor,
     /// Subtitle height above the bottom edge.
     SubPosition,
-    /// Show a pairing code for another device.
-    ShowCode,
-    /// A device on the network that shows a pairing code.
-    Nearby(usize),
-    /// A paired device.
-    Paired(usize),
-    ShareSignins,
     /// Play a pasted magnet, hash or URL.
     PlayLink,
     /// Browse the debrid account's files.
@@ -87,20 +80,18 @@ pub enum Section {
     AudioSubtitles,
     Play,
     Keys,
-    Devices,
     Integrations,
     About,
 }
 
 impl Section {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::Accounts,
         Self::Addons,
         Self::Playback,
         Self::AudioSubtitles,
         Self::Play,
         Self::Keys,
-        Self::Devices,
         Self::Integrations,
         Self::About,
     ];
@@ -113,7 +104,6 @@ impl Section {
             Self::AudioSubtitles => "Audio & subtitles",
             Self::Play => "Links & files",
             Self::Keys => "API keys",
-            Self::Devices => "Devices",
             Self::Integrations => "Integrations",
             Self::About => "About",
         }
@@ -128,7 +118,6 @@ impl Section {
             Self::AudioSubtitles => "subtitles",
             Self::Play => "link",
             Self::Keys => "key",
-            Self::Devices => "devices",
             Self::Integrations => "share",
             Self::About => "info",
         }
@@ -136,7 +125,7 @@ impl Section {
 
     /// Whether the section is ready for release (see `experimental`).
     fn released(self) -> bool {
-        !matches!(self, Self::Devices | Self::Integrations)
+        !matches!(self, Self::Integrations)
     }
 
     /// The sections in the sidebar: unfinished ones only with experimental
@@ -398,19 +387,6 @@ pub struct RowView {
     pub on: bool,
 }
 
-/// What a device dialog is about.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DeviceDialog {
-    /// Showing this device's pairing code.
-    Invite,
-    /// Typing the code another device shows (its id).
-    Pair(String),
-    /// A paired device: sync now or forget (its id).
-    Peer(String),
-    /// A result.
-    Info,
-}
-
 /// A step of signing in to the Nitebox cloud account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloudStep {
@@ -441,7 +417,6 @@ pub struct Dialog {
     /// The "Play a link" field.
     pub link_entry: bool,
     pub addon: Option<AddonDialog>,
-    pub device: Option<DeviceDialog>,
     /// An update or crash report prompt (About).
     pub about: Option<AboutDialog>,
     /// The cloud account sign-in.
@@ -474,7 +449,6 @@ pub enum Action {
         engine: bool,
     },
     Account(AccountAction),
-    Device(crate::devices::Request),
     Addon(AddonAction),
     Cloud(CloudAction),
     /// The Nitebox cloud account.
@@ -528,7 +502,6 @@ pub struct SettingsPage {
     /// Sign-ins are kept in the OS credential store.
     pub persistent: bool,
     pub torrent_compiled_in: bool,
-    pub devices: crate::devices::State,
     pub addons: Vec<AddonView>,
     /// The signed-in debrid service, for "My … files".
     pub debrid_name: Option<String>,
@@ -568,7 +541,6 @@ impl SettingsPage {
             trakt_available: true,
             persistent: true,
             torrent_compiled_in: true,
-            devices: Default::default(),
             addons: Vec::new(),
             debrid_name: None,
             files: None,
@@ -673,13 +645,6 @@ impl SettingsPage {
                     (RowId::Key(k), heading)
                 })
                 .collect(),
-            Section::Devices => {
-                let mut rows = vec![(RowId::ShowCode, "")];
-                rows.extend((0..self.devices.nearby.len()).map(|i| (RowId::Nearby(i), "")));
-                rows.extend((0..self.devices.paired.len()).map(|i| (RowId::Paired(i), "")));
-                rows.push((RowId::ShareSignins, ""));
-                rows
-            }
             Section::Integrations => vec![(RowId::Discord, "")],
             Section::About => vec![
                 (RowId::Version, ""),
@@ -931,7 +896,7 @@ impl SettingsPage {
                     let left = crate::experimental::TAPS - self.version_taps;
                     format!("{left} more to switch experimental features")
                 } else if crate::experimental::enabled() {
-                    "Experimental features on. Restart Nitebox to start device sync".into()
+                    "Experimental features on".into()
                 } else {
                     "Free software under the GPL 3.0 or later".into()
                 },
@@ -1040,44 +1005,6 @@ impl SettingsPage {
                     .find(|x| x.0 == c)
                     .map_or("Custom", |x| x.1);
                 choice("Colour", name, "")
-            }
-            RowId::ShowCode => {
-                let d = &self.devices;
-                let detail = if d.available {
-                    format!("Pair another device with {}", d.this_name)
-                } else {
-                    "Not available: the local network can't be used".into()
-                };
-                RowView {
-                    section,
-                    label: "Show a pairing code".into(),
-                    value: "Show code".into(),
-                    detail,
-                    kind: 2,
-                    on: false,
-                }
-            }
-            RowId::Nearby(i) => {
-                let d = self.devices.nearby.get(i).cloned().unwrap_or_default();
-                RowView {
-                    section,
-                    label: format!("Pair with {}", d.name),
-                    value: "Pair".into(),
-                    detail: d.detail,
-                    kind: 2,
-                    on: false,
-                }
-            }
-            RowId::Paired(i) => {
-                let d = self.devices.paired.get(i).cloned().unwrap_or_default();
-                RowView {
-                    section,
-                    label: d.name,
-                    value: "Sync".into(),
-                    detail: d.detail,
-                    kind: 2,
-                    on: true,
-                }
             }
             RowId::PlayLink => RowView {
                 section,
@@ -1203,11 +1130,6 @@ impl SettingsPage {
                     on: a.enabled,
                 }
             }
-            RowId::ShareSignins => switch(
-                "Share debrid sign-ins with paired devices",
-                self.devices.share_signins,
-                "Trakt is never shared; each device signs in itself",
-            ),
         }
     }
 
@@ -1348,9 +1270,6 @@ impl SettingsPage {
         if d.about == Some(AboutDialog::Crash) {
             return vec![Action::Crash(CrashAction::Dismiss)];
         }
-        if d.device == Some(DeviceDialog::Invite) {
-            return vec![Action::Device(crate::devices::Request::CloseInvite)];
-        }
         if d.target.is_some() && (d.busy || !d.code.is_empty()) {
             vec![Action::Account(AccountAction::Cancel)]
         } else {
@@ -1360,7 +1279,6 @@ impl SettingsPage {
 
     /// A dialog button (device dialogs) was pressed.
     pub fn press(&mut self, button: usize) -> Vec<Action> {
-        use crate::devices::Request as R;
         let Some(d) = self.dialog.as_ref() else {
             return Vec::new();
         };
@@ -1409,7 +1327,11 @@ impl SettingsPage {
                 _ => Vec::new(),
             };
         }
-        if let Some(AddonDialog::Manage(id)) = d.addon.clone() {
+        let Some(AddonDialog::Manage(id)) = d.addon.clone() else {
+            self.dialog = None;
+            return Vec::new();
+        };
+        {
             self.dialog = None;
             let enabled = self
                 .addons
@@ -1424,36 +1346,6 @@ impl SettingsPage {
                 _ => return Vec::new(),
             };
             return vec![Action::Addon(a)];
-        }
-        let Some(DeviceDialog::Peer(id)) = d.device.clone() else {
-            self.dialog = None;
-            return Vec::new();
-        };
-        let name = self
-            .devices
-            .paired
-            .iter()
-            .find(|p| p.id == id)
-            .map_or_else(String::new, |p| p.name.clone());
-        match button {
-            0 => {
-                self.dialog = Some(Dialog {
-                    device: Some(DeviceDialog::Info),
-                    title: format!("Syncing with {name}"),
-                    body: "Make sure the app is open on the other device.".into(),
-                    busy: true,
-                    ..Default::default()
-                });
-                vec![Action::Device(R::Sync(id))]
-            }
-            1 => {
-                self.dialog = None;
-                vec![Action::Device(R::Forget(id))]
-            }
-            _ => {
-                self.dialog = None;
-                Vec::new()
-            }
         }
     }
 
@@ -1554,18 +1446,6 @@ impl SettingsPage {
             d.error = false;
             d.body = "Installing…".into();
             return vec![Action::Addon(AddonAction::Install(key.trim().to_owned()))];
-        }
-        if let Some(DeviceDialog::Pair(id)) = d.device.clone() {
-            if d.busy || key.trim().is_empty() {
-                return Vec::new();
-            }
-            d.busy = true;
-            d.error = false;
-            d.body = "Pairing…".into();
-            return vec![Action::Device(crate::devices::Request::Pair {
-                id,
-                code: key.to_owned(),
-            })];
         }
         let Some(t) = d.target.filter(|_| d.key_entry && !d.busy) else {
             return Vec::new();
@@ -1793,49 +1673,7 @@ impl SettingsPage {
                 });
                 Vec::new()
             }
-            RowId::ShowCode => {
-                if !self.devices.available {
-                    return Vec::new();
-                }
-                self.dialog = Some(Dialog {
-                    device: Some(DeviceDialog::Invite),
-                    title: "Pair a device".into(),
-                    body: "Getting a code…".into(),
-                    busy: true,
-                    ..Default::default()
-                });
-                vec![Action::Device(crate::devices::Request::OpenInvite)]
-            }
-            RowId::Nearby(i) => {
-                let Some(d) = self.devices.nearby.get(i).cloned() else {
-                    return Vec::new();
-                };
-                self.dialog = Some(Dialog {
-                    device: Some(DeviceDialog::Pair(d.id)),
-                    title: format!("Pair with {}", d.name),
-                    body: format!("Type the code that {} shows.", d.name),
-                    key_entry: true,
-                    plain_entry: true,
-                    ..Default::default()
-                });
-                Vec::new()
-            }
-            RowId::Paired(i) => {
-                let Some(d) = self.devices.paired.get(i).cloned() else {
-                    return Vec::new();
-                };
-                self.dialog = Some(Dialog {
-                    device: Some(DeviceDialog::Peer(d.id)),
-                    title: d.name,
-                    body: format!(
-                        "{}. Syncing copies settings and add-ons both ways.",
-                        d.detail
-                    ),
-                    buttons: vec!["Sync now".into(), "Forget".into(), "Close".into()],
-                    ..Default::default()
-                });
-                Vec::new()
-            }
+
             _ => self.change(1),
         }
     }
@@ -1891,16 +1729,7 @@ impl SettingsPage {
                     None => Vec::new(),
                 };
             }
-            RowId::Debrid(_)
-            | RowId::Trakt
-            | RowId::ShowCode
-            | RowId::Nearby(_)
-            | RowId::Paired(_) => return Vec::new(),
-            RowId::ShareSignins => {
-                let on = !self.devices.share_signins;
-                self.devices.share_signins = on;
-                return vec![Action::Device(crate::devices::Request::ShareSignins(on))];
-            }
+            RowId::Debrid(_) | RowId::Trakt => return Vec::new(),
             RowId::Torrent => {
                 if !self.torrent_compiled_in {
                     return Vec::new();
@@ -2113,34 +1942,6 @@ impl SettingsPage {
         }
     }
 
-    // ---- device events --------------------------------------------------
-
-    pub fn set_devices(&mut self, state: crate::devices::State) {
-        self.devices = state;
-        self.focus = self.focus.min(self.rows().len() - 1);
-    }
-
-    pub fn show_invite(&mut self, code: String, link: String) {
-        if !matches!(
-            self.dialog.as_ref().and_then(|d| d.device.as_ref()),
-            Some(DeviceDialog::Invite)
-        ) {
-            return;
-        }
-        self.dialog = Some(Dialog {
-            device: Some(DeviceDialog::Invite),
-            title: "Pair a device".into(),
-            body: format!(
-                "On the other device open Settings, choose this device ({}) under Devices and type this code, or scan the QR code with the TV app.",
-                self.devices.this_name
-            ),
-            code,
-            qr_text: link,
-            busy: true,
-            ..Default::default()
-        });
-    }
-
     fn cloud_email_dialog(&mut self, error: String) {
         self.dialog = Some(Dialog {
             cloud: Some(CloudStep::Email),
@@ -2314,40 +2115,6 @@ impl SettingsPage {
             }
             None => tracing::warn!("cloud: {message}"),
         }
-    }
-
-    /// A device dialog finished (paired, synced, invite closed).
-    pub fn device_done(&mut self, title: String, body: String) {
-        self.dialog = Some(Dialog {
-            device: Some(DeviceDialog::Info),
-            title,
-            body,
-            ..Default::default()
-        });
-    }
-
-    pub fn device_failed(&mut self, message: String) {
-        let pairing = match self.dialog.as_ref().and_then(|d| d.device.clone()) {
-            Some(DeviceDialog::Pair(id)) => Some(id),
-            _ => None,
-        };
-        let title = self
-            .dialog
-            .as_ref()
-            .map_or_else(String::new, |d| d.title.clone());
-        self.dialog = Some(Dialog {
-            key_entry: pairing.is_some(),
-            plain_entry: pairing.is_some(),
-            device: Some(pairing.map_or(DeviceDialog::Info, DeviceDialog::Pair)),
-            title: if title.is_empty() {
-                "Devices".into()
-            } else {
-                title
-            },
-            body: message,
-            error: true,
-            ..Default::default()
-        });
     }
 
     // ---- account events -------------------------------------------------
@@ -2667,25 +2434,6 @@ mod tests {
         assert!(!p.keys_set.contains(&ApiKey::Tmdb));
     }
 
-    fn devices() -> crate::devices::State {
-        use crate::devices::Device;
-        crate::devices::State {
-            available: true,
-            this_name: "PC".into(),
-            nearby: vec![Device {
-                id: "tv".into(),
-                name: "Living room TV".into(),
-                detail: String::new(),
-            }],
-            paired: vec![Device {
-                id: "pc2".into(),
-                name: "Laptop".into(),
-                detail: "PC · synced just now".into(),
-            }],
-            share_signins: false,
-        }
-    }
-
     #[test]
     fn browse_debrid_files() {
         let mut p = page();
@@ -2776,44 +2524,6 @@ mod tests {
         );
         p.addon_failed("nope".into());
         assert!(p.dialog.as_ref().unwrap().error);
-    }
-
-    #[test]
-    fn pair_with_a_nearby_device() {
-        use crate::devices::Request as R;
-        let mut p = page();
-        p.set_devices(devices());
-        row(&mut p, RowId::Nearby(0));
-        p.command(Command::Activate);
-        let d = p.dialog.clone().unwrap();
-        assert!(d.key_entry && d.plain_entry);
-        let a = p.submit_key("ABCD-1234");
-        assert!(
-            matches!(&a[..], [Action::Device(R::Pair { id, code })] if id == "tv" && code == "ABCD-1234")
-        );
-        p.device_failed("The code is not right.".into());
-        assert!(p.dialog.as_ref().unwrap().key_entry);
-    }
-
-    #[test]
-    fn paired_device_dialog_buttons() {
-        use crate::devices::Request as R;
-        let mut p = page();
-        p.set_devices(devices());
-        row(&mut p, RowId::Paired(0));
-        p.command(Command::Activate);
-        assert_eq!(p.dialog.as_ref().unwrap().buttons.len(), 3);
-        p.command(Command::Right);
-        let (_, a) = p.command(Command::Activate);
-        assert!(matches!(&a[..], [Action::Device(R::Forget(id))] if id == "pc2"));
-        assert!(p.dialog.is_none());
-        row(&mut p, RowId::ShowCode);
-        let (_, a) = p.command(Command::Activate);
-        assert!(matches!(&a[..], [Action::Device(R::OpenInvite)]));
-        p.show_invite("ABCD-1234".into(), "mpsync://x".into());
-        assert_eq!(p.dialog.as_ref().unwrap().qr_text, "mpsync://x");
-        let a = p.cancel_dialog();
-        assert!(matches!(&a[..], [Action::Device(R::CloseInvite)]));
     }
 
     #[test]
