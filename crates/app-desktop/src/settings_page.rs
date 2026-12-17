@@ -130,8 +130,23 @@ impl Section {
         }
     }
 
+    /// Whether the section is ready for release (see `experimental`).
+    fn released(self) -> bool {
+        !matches!(self, Self::Devices | Self::Integrations)
+    }
+
+    /// The sections in the sidebar: unfinished ones only with experimental
+    /// features on.
+    pub fn shown() -> Vec<Self> {
+        let all = crate::experimental::enabled();
+        Self::ALL
+            .into_iter()
+            .filter(|s| all || s.released())
+            .collect()
+    }
+
     fn index(self) -> usize {
-        Self::ALL.iter().position(|&s| s == self).unwrap_or(0)
+        Self::shown().iter().position(|&s| s == self).unwrap_or(0)
     }
 }
 
@@ -603,6 +618,8 @@ impl SettingsPage {
             }
             Section::Keys => ApiKey::ALL
                 .iter()
+                // Discord presence is experimental.
+                .filter(|&&k| k != ApiKey::DiscordApp || crate::experimental::enabled())
                 .map(|&k| {
                     let heading = match k {
                         ApiKey::Tmdb => "Metadata",
@@ -634,12 +651,13 @@ impl SettingsPage {
 
     /// Show a section (from the sidebar). Leaves the file browser.
     pub fn select_section(&mut self, i: usize) {
-        let i = i.min(Section::ALL.len() - 1);
-        if Section::ALL[i] != self.section {
+        let shown = Section::shown();
+        let i = i.min(shown.len() - 1);
+        if shown[i] != self.section {
             self.files = None;
             self.focus = 0;
         }
-        self.section = Section::ALL[i];
+        self.section = shown[i];
         self.sidebar_focus = i;
     }
 
@@ -1111,7 +1129,7 @@ impl SettingsPage {
         }
         let mut out = Vec::new();
         if self.sidebar && self.files.is_none() {
-            let n = Section::ALL.len();
+            let n = Section::shown().len();
             match cmd {
                 Command::Up | Command::Prev => {
                     self.select_section(self.sidebar_focus.saturating_sub(1))
@@ -1161,7 +1179,7 @@ impl SettingsPage {
             return;
         }
         if col == 1 {
-            if lane < Section::ALL.len() {
+            if lane < Section::shown().len() {
                 self.sidebar = true;
                 self.sidebar_focus = lane;
             }

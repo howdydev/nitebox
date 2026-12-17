@@ -19,6 +19,11 @@ path = "../app-desktop/src/main.rs"
 
 # Keep these in step with crates/app-desktop/Cargo.toml and the root
 # [workspace.dependencies].
+[features]
+# Shows features not ready for release (see src/experimental.rs). Also
+# switchable at run time with NITEBOX_EXPERIMENTAL=1.
+experimental = []
+
 [dependencies]
 mp-core = { path = "../core" }
 slint = { version = "1.19", features = ["backend-android-activity-06", "renderer-skia-opengl"] }

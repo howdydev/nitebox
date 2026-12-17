@@ -11,6 +11,11 @@ publish.workspace = true
 name = "nitebox"
 path = "src/main.rs"
 
+[features]
+# Shows features not ready for release (see src/experimental.rs). Also
+# switchable at run time with NITEBOX_EXPERIMENTAL=1.
+experimental = []
+
 [dependencies]
 mp-core.workspace = true
 mp-meta.workspace = true

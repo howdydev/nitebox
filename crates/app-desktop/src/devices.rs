@@ -79,6 +79,11 @@ pub enum Event {
 pub fn spawn(services: Services) -> (std_mpsc::Sender<Request>, std_mpsc::Receiver<Event>) {
     let (req_tx, req_rx) = std_mpsc::channel::<Request>();
     let (ev_tx, ev_rx) = std_mpsc::channel::<Event>();
+    if !crate::experimental::enabled() {
+        // Pairing and LAN sync are experimental: no service, no network
+        // listener. Requests are dropped and no events come.
+        return (req_tx, ev_rx);
+    }
     std::thread::Builder::new()
         .name("devices".into())
         .spawn(move || {

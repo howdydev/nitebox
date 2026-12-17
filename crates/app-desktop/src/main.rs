@@ -13,6 +13,7 @@ mod detail;
 mod devices;
 mod discord;
 mod discover;
+mod experimental;
 mod extras;
 mod focus;
 mod gamepad;
@@ -877,7 +878,7 @@ impl App {
             self.open_settings(ui);
         }
         if let Some(p) = self.settings.as_mut() {
-            let about = settings_page::Section::ALL
+            let about = settings_page::Section::shown()
                 .iter()
                 .position(|&s| s == settings_page::Section::About)
                 .unwrap_or(0);
@@ -1104,7 +1105,7 @@ impl App {
             .collect();
         ui.set_setting_rows(ModelRc::new(VecModel::from(rows)));
         ui.set_settings_focus(p.focus as i32);
-        let sections: Vec<SettingSection> = settings_page::Section::ALL
+        let sections: Vec<SettingSection> = settings_page::Section::shown()
             .iter()
             .map(|s| SettingSection {
                 label: s.name().into(),
@@ -1113,7 +1114,7 @@ impl App {
             .collect();
         ui.set_settings_sections(ModelRc::new(VecModel::from(sections)));
         ui.set_settings_section(
-            settings_page::Section::ALL
+            settings_page::Section::shown()
                 .iter()
                 .position(|&s| s == p.section)
                 .unwrap_or(0) as i32,
@@ -2971,8 +2972,11 @@ impl App {
                 duration: s.duration,
             }
         });
-        self.discord
-            .update(self.prefs.discord, self.discord_id.as_deref(), presence);
+        self.discord.update(
+            self.prefs.discord && experimental::enabled(),
+            self.discord_id.as_deref(),
+            presence,
+        );
     }
 
     /// Install the add-on whose manifest URL is in the empty-state field.
@@ -3098,14 +3102,16 @@ impl App {
         let p = &self.player;
         let real = s.real;
         let get = |name: &str| if real { p.property_string(name) } else { None };
+        // Sample values for the mock catalog only; real playback shows a dash.
+        let or_mock = |m: &str| if real { "—".to_owned() } else { m.to_owned() };
         let res = match (get("width"), get("height")) {
             (Some(w), Some(h)) => format!("{w}×{h}"),
-            _ => "3840×2160 (mock)".into(),
+            _ => or_mock("3840×2160 (mock)"),
         };
         let fps = get("estimated-vf-fps")
             .and_then(|f| f.parse::<f64>().ok())
-            .map_or_else(|| "23.976 (mock)".into(), |f| format!("{f:.3}"));
-        let codec = get("video-codec").unwrap_or_else(|| "HEVC Main 10 (mock)".into());
+            .map_or_else(|| or_mock("23.976 (mock)"), |f| format!("{f:.3}"));
+        let codec = get("video-codec").unwrap_or_else(|| or_mock("HEVC Main 10 (mock)"));
         let hwdec = get("hwdec-current").unwrap_or_else(|| {
             if real {
                 "no".into()
@@ -3113,11 +3119,11 @@ impl App {
                 "d3d11va (mock)".into()
             }
         });
-        let dropped = get("frame-drop-count").unwrap_or_else(|| "0 (mock)".into());
+        let dropped = get("frame-drop-count").unwrap_or_else(|| or_mock("0 (mock)"));
         let bitrate = get("video-bitrate")
             .and_then(|b| b.parse::<f64>().ok())
             .map_or_else(
-                || "18.4 Mb/s (mock)".into(),
+                || or_mock("18.4 Mb/s (mock)"),
                 |b| format!("{:.1} Mb/s", b / 1e6),
             );
         let audio = s
@@ -3136,7 +3142,7 @@ impl App {
                 format!("{f}{hdr}")
             }
             (Some(f), None) => f,
-            _ => "yuv420p10 · HDR10 (mock)".into(),
+            _ => or_mock("yuv420p10 · HDR10 (mock)"),
         };
         let audio_codec = get("audio-codec-name").unwrap_or_default();
         let buffer = get("demuxer-cache-duration")
