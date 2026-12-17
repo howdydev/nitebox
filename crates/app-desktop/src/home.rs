@@ -168,6 +168,8 @@ pub enum HomeAction {
     Discover {
         source: Option<usize>,
         title: Option<String>,
+        /// Genre filter preset (genre rows).
+        genre: Option<String>,
     },
     Settings,
 }
@@ -201,9 +203,29 @@ pub struct Home {
     extra_items: Vec<Item>,
     /// Every browsable add-on catalog (Discover, See all).
     pub sources: Vec<CatalogSource>,
+    /// Genre preset for each shown row's "See all" (genre rows on Movies
+    /// and Series).
+    row_genres: Vec<Option<String>>,
 }
 
 pub const EXTRA_ID_BASE: u32 = 1_000_000;
+
+/// Titles shown per row on Home, Movies and Series. Every card in a row is
+/// a live UI element (rows are not virtualised), so long rows made switching
+/// tabs slow. "See all" pages through the rest of the catalog on demand.
+pub const ROW_PREVIEW: usize = 8;
+
+fn preview(mut rows: Vec<Row>) -> Vec<Row> {
+    // Continue watching (landscape, no catalog) keeps every entry: it is
+    // short already and has no "See all".
+    for r in rows
+        .iter_mut()
+        .filter(|r| r.source.is_some() || r.style == RowStyle::Poster)
+    {
+        r.entries.truncate(ROW_PREVIEW);
+    }
+    rows
+}
 
 impl Home {
     pub fn new(catalog: Catalog, art: ArtSet) -> Self {
@@ -230,8 +252,13 @@ impl Home {
             requested_backdrops: HashSet::new(),
             extra_items: Vec::new(),
             sources: Vec::new(),
+            row_genres: Vec::new(),
         };
         h.full_rows = catalog.rows.clone();
+        let catalog = Catalog {
+            rows: preview(catalog.rows),
+            ..catalog
+        };
         h.reset(catalog, Mode::Ready);
         if !h.catalog.items.is_empty() {
             // Mock catalog: a few titles start on the list.
@@ -311,7 +338,9 @@ impl Home {
     /// Rows for a nav tab: Home shows the add-on rows; Movies and Series
     /// show that type's catalogs plus genre rows built from them; Library
     /// shows continue watching, My List and watched titles.
-    fn tab_rows(&self, tab: usize) -> Vec<Row> {
+    /// Rows are cut to [`ROW_PREVIEW`] except on Library; the second value
+    /// is each row's genre preset for "See all".
+    fn tab_rows(&self, tab: usize) -> (Vec<Row>, Vec<Option<String>>) {
         let is_series = |id: u32| {
             matches!(
                 self.catalog.item(id).map(|i| i.kind),
@@ -361,10 +390,18 @@ impl Home {
                 }
                 by_genre.retain(|(_, ids)| ids.len() >= 3);
                 by_genre.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
-                rows.extend(by_genre.into_iter().take(8).map(|(genre, ids)| {
-                    Row {
-                        title: genre,
-                        source: None,
+                let mut genres = vec![None; rows.len()];
+                let type_ = if want_series { "series" } else { "movie" };
+                for (genre, ids) in by_genre.into_iter().take(8) {
+                    // "See all" browses a catalog of this type filtered to
+                    // the genre, when one offers it.
+                    let source = self
+                        .sources
+                        .iter()
+                        .position(|s| s.type_ == type_ && s.genres.contains(&genre));
+                    rows.push(Row {
+                        title: genre.clone(),
+                        source,
                         style: RowStyle::Poster,
                         entries: ids
                             .into_iter()
@@ -374,9 +411,10 @@ impl Home {
                                 episode: None,
                             })
                             .collect(),
-                    }
-                }));
-                rows
+                    });
+                    genres.push(source.map(|_| genre));
+                }
+                (preview(rows), genres)
             }
             TAB_LIBRARY => {
                 let mut rows = Vec::new();
@@ -428,9 +466,10 @@ impl Home {
                         entries: watched,
                     });
                 }
-                rows
+                let n = rows.len();
+                (rows, vec![None; n])
             }
-            _ => self.full_rows.clone(),
+            _ => (preview(self.full_rows.clone()), Vec::new()),
         }
     }
 
@@ -443,7 +482,8 @@ impl Home {
         let before = self.focus.focus();
         self.active_tab = tab;
         ui.set_active_tab(tab as i32);
-        let rows = self.tab_rows(tab);
+        let (rows, genres) = self.tab_rows(tab);
+        self.row_genres = genres;
         let catalog = Catalog {
             items: std::mem::take(&mut self.catalog.items),
             rows,
@@ -479,6 +519,11 @@ impl Home {
         self.art = ArtSet::empty();
         self.sources = sources;
         self.full_rows = catalog.rows.clone();
+        self.row_genres.clear();
+        let catalog = Catalog {
+            rows: preview(catalog.rows),
+            ..catalog
+        };
         self.reset(catalog, Mode::Ready);
         self.install(ui);
         if self.active_tab != 0 {
@@ -689,6 +734,11 @@ impl Home {
             Some(r) if r.source.is_some() && self.mode == Mode::Ready => HomeAction::Discover {
                 source: r.source,
                 title: Some(r.title.clone()),
+                genre: self
+                    .row_genres
+                    .get(lane - FIRST_ROW_LANE)
+                    .cloned()
+                    .flatten(),
             },
             _ => HomeAction::None,
         }
@@ -833,6 +883,7 @@ impl Home {
             NAV_LANE if f.col == TAB_DISCOVER => HomeAction::Discover {
                 source: None,
                 title: None,
+                genre: None,
             },
             NAV_LANE if f.col < TABS.len() => {
                 self.show_tab(ui, f.col, true);
