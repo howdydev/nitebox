@@ -16,8 +16,8 @@ use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
 /// `owner/name` of the repository whose releases are checked. A build can
-/// point elsewhere with `ARDEO_UPDATE_REPO`.
-pub const REPO: &str = match option_env!("ARDEO_UPDATE_REPO") {
+/// point elsewhere with `NITEBOX_UPDATE_REPO`.
+pub const REPO: &str = match option_env!("NITEBOX_UPDATE_REPO") {
     Some(r) => r,
     None => "howdydev/nitebox",
 };
