@@ -8,11 +8,12 @@
 use mp_library::{Library, LibraryState, MergeStats};
 
 use crate::client::{Blob, Client, Put};
-use crate::crypto::{AccountKey, RecoveryKey};
+use crate::crypto::{AccountKey, PasswordKeys, RecoveryKey};
 use crate::{Error, Result};
 
 const LIBRARY: &str = "library";
 const KEYS: &str = "keys";
+const KEYS_PW: &str = "keys_pw";
 const TRIES: usize = 4;
 
 /// Sync the library. `me` tags plays recorded on this device.
@@ -54,29 +55,52 @@ pub async fn sync_library(
     Err(Error::Busy)
 }
 
-/// What the first sign-in on a device found.
+/// What signing in on a device found.
 pub enum KeySetup {
+    /// The password unlocked the account key.
+    Unlocked(AccountKey),
     /// New account: keep this key, and show the recovery key once.
     Created(AccountKey, RecoveryKey),
-    /// Existing account: ask for the recovery key, then [`unlock`].
+    /// The password can't unlock it (reset since): ask for the recovery
+    /// key, [`unlock`], then [`save_password_key`].
     NeedsRecovery(Vec<u8>),
 }
 
-/// Set up encryption after signing in.
-pub async fn setup_keys(client: &Client) -> Result<KeySetup> {
+/// Find or set up the account key after signing in.
+pub async fn setup_keys(client: &Client, pw: &PasswordKeys) -> Result<KeySetup> {
+    if let Blob::Data { bytes, .. } = client.get_blob(KEYS_PW, None).await? {
+        return Ok(KeySetup::Unlocked(AccountKey::unwrap_pw(&bytes, pw)?));
+    }
     if let Blob::Data { bytes, .. } = client.get_blob(KEYS, None).await? {
         return Ok(KeySetup::NeedsRecovery(bytes));
     }
     let key = AccountKey::generate();
     let recovery = RecoveryKey::generate();
     match client.put_blob(KEYS, 0, key.wrap(&recovery)).await? {
-        Put::Saved(_) => Ok(KeySetup::Created(key, recovery)),
+        Put::Saved(_) => {
+            save_password_key(client, &key, pw).await?;
+            Ok(KeySetup::Created(key, recovery))
+        }
         // Another device set it up at the same moment.
         Put::Conflict => match client.get_blob(KEYS, None).await? {
             Blob::Data { bytes, .. } => Ok(KeySetup::NeedsRecovery(bytes)),
             _ => Err(Error::Busy),
         },
     }
+}
+
+/// Store the account key wrapped by the (new) password.
+pub async fn save_password_key(client: &Client, key: &AccountKey, pw: &PasswordKeys) -> Result<()> {
+    for _ in 0..TRIES {
+        let version = match client.get_blob(KEYS_PW, None).await? {
+            Blob::Data { version, .. } => version,
+            _ => 0,
+        };
+        if let Put::Saved(_) = client.put_blob(KEYS_PW, version, key.wrap_pw(pw)).await? {
+            return Ok(());
+        }
+    }
+    Err(Error::Busy)
 }
 
 /// The account key from the `keys` blob and a typed recovery key.

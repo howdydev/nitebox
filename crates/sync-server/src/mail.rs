@@ -1,4 +1,4 @@
-//! Sending sign-in codes.
+//! Sending password reset codes.
 
 pub struct Mailer {
     resend: Option<(String, String)>,
@@ -15,7 +15,9 @@ impl Mailer {
             .filter(|f| !f.is_empty())
             .unwrap_or_else(|| "Nitebox <onboarding@resend.dev>".into());
         if key.is_none() {
-            tracing::warn!("RESEND_API_KEY not set: sign-in codes go to the log (testing only)");
+            tracing::warn!(
+                "RESEND_API_KEY not set: password reset codes go to the log (testing only)"
+            );
         }
         Self {
             resend: key.map(|k| (k, from)),
@@ -28,16 +30,16 @@ impl Mailer {
             tracing::info!(
                 email = to,
                 code,
-                "sign-in code (no mail provider configured)"
+                "password reset code (no mail provider configured)"
             );
             return Ok(());
         };
         let body = serde_json::json!({
             "from": from,
             "to": [to],
-            "subject": format!("Your Nitebox code: {code}"),
+            "subject": format!("Your Nitebox password reset code: {code}"),
             "text": format!(
-                "Your Nitebox sign-in code is {code}\n\nIt expires in 10 minutes. If you didn't ask for it, you can ignore this email."
+                "Your Nitebox password reset code is {code}\n\nIt expires in 10 minutes. If you didn't ask for it, you can ignore this email; your password stays the same."
             ),
         });
         let res = self

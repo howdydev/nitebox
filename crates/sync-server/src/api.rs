@@ -1,9 +1,15 @@
 //! HTTP API, version 1.
 //!
-//! Auth:
-//! - `POST /v1/auth/email/start {email}`: email a 6-digit code.
-//! - `POST /v1/auth/email/verify {email, code, device_name, public_key?}`:
-//!   create the account if new, sign this device in, return its token.
+//! Auth (email + password; the email isn't verified, it's only for resets):
+//! - `POST /v1/auth/register {email, auth_key, device_name, public_key?}`:
+//!   409 `email_taken` if it exists.
+//! - `POST /v1/auth/login {email, auth_key, device_name, public_key?}`:
+//!   404 `no_account`, 401 `wrong_password`, 429 `locked` (10 misses).
+//!   `auth_key` is derived from the password on the device (Argon2id); the
+//!   password itself is never sent.
+//! - `POST /v1/auth/reset/start {email}`: email a 6-digit reset code.
+//! - `POST /v1/auth/reset/finish {email, code, auth_key, device_name}`: new
+//!   password; signs out all devices and drops `keys_pw`.
 //! - `POST /v1/auth/device/start {device_name, public_key?}`: a TV asks to
 //!   sign in; returns a secret `device_code` and a short `user_code`.
 //! - `POST /v1/auth/device/poll {device_code}`: 202 until approved, then the
@@ -37,7 +43,11 @@ use sha2::{Digest, Sha256};
 use crate::AppState;
 
 /// Blob kinds a device may store.
-const KINDS: &[&str] = &["library", "settings", "addons", "secrets", "keys"];
+/// `keys`: account key wrapped by the recovery key; `keys_pw`: wrapped by
+/// a key derived from the password on the device.
+const KINDS: &[&str] = &[
+    "library", "settings", "addons", "secrets", "keys", "keys_pw",
+];
 /// Largest blob (already compressed and encrypted).
 const MAX_BLOB: usize = 2 * 1024 * 1024;
 const CODE_TTL: i64 = 10 * 60;
@@ -51,8 +61,10 @@ const USER_CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/v1/auth/email/start", post(email_start))
-        .route("/v1/auth/email/verify", post(email_verify))
+        .route("/v1/auth/register", post(register))
+        .route("/v1/auth/login", post(login))
+        .route("/v1/auth/reset/start", post(reset_start))
+        .route("/v1/auth/reset/finish", post(reset_finish))
         .route("/v1/auth/device/start", post(device_start))
         .route("/v1/auth/device/poll", post(device_poll))
         .route("/v1/auth/device/pending/{user_code}", get(device_pending))
@@ -234,18 +246,148 @@ struct SignedIn {
     sealed_key: Option<String>,
 }
 
-// ---------- email code ----------
+// ---------- email + password ----------
+
+/// Wrong passwords before a lockout, and its length.
+const MAX_FAILED: i32 = 10;
+const LOCKOUT: i64 = 15 * 60;
+
+fn auth_hash(salt: &[u8], auth_key: &str) -> Vec<u8> {
+    sha(&[b"nitebox-auth-v1", salt, auth_key.as_bytes()])
+}
+
+/// The app's derived auth key: 64 hex characters.
+fn check_auth_key(k: &str) -> ApiResult<()> {
+    if k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(bad("invalid_auth_key"))
+    }
+}
+
+/// Byte-wise comparison that doesn't stop early.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[derive(Deserialize)]
+struct Credentials {
+    email: String,
+    auth_key: String,
+    device_name: String,
+    public_key: Option<String>,
+}
+
+/// Create an account. The email is not verified; it's only used to reset
+/// the password.
+async fn register(
+    State(st): State<AppState>,
+    Json(req): Json<Credentials>,
+) -> ApiResult<Json<SignedIn>> {
+    let email = normalize_email(&req.email)?;
+    check_auth_key(&req.auth_key)?;
+    let public_key = clean_key(req.public_key)?;
+    let mut salt = vec![0u8; 16];
+    rand::rng().fill_bytes(&mut salt);
+    let row: Option<(i64,)> = sqlx::query_as(
+        "INSERT INTO users (email, created_at, auth_salt, auth_hash) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (email) DO NOTHING RETURNING id",
+    )
+    .bind(&email)
+    .bind(now())
+    .bind(&salt)
+    .bind(auth_hash(&salt, &req.auth_key))
+    .fetch_optional(&st.db)
+    .await?;
+    let (user,) = row.ok_or(ApiError(StatusCode::CONFLICT, "email_taken"))?;
+    let (device_id, token) = new_device(
+        &st.db,
+        user,
+        &clean_name(&req.device_name),
+        public_key.as_deref(),
+    )
+    .await?;
+    Ok(Json(SignedIn {
+        token,
+        user_id: user,
+        device_id,
+        new_account: true,
+        sealed_key: None,
+    }))
+}
+
+async fn login(
+    State(st): State<AppState>,
+    Json(req): Json<Credentials>,
+) -> ApiResult<Json<SignedIn>> {
+    let email = normalize_email(&req.email)?;
+    check_auth_key(&req.auth_key)?;
+    let public_key = clean_key(req.public_key)?;
+    let t = now();
+    let row: Option<(i64, Option<Vec<u8>>, Option<Vec<u8>>, i64)> =
+        sqlx::query_as("SELECT id, auth_salt, auth_hash, locked_until FROM users WHERE email = $1")
+            .bind(&email)
+            .fetch_optional(&st.db)
+            .await?;
+    let Some((user, salt, hash, locked_until)) = row else {
+        return Err(ApiError(StatusCode::NOT_FOUND, "no_account"));
+    };
+    if locked_until > t {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "locked"));
+    }
+    let ok = matches!((&salt, &hash), (Some(s), Some(h)) if same(h, &auth_hash(s, &req.auth_key)));
+    if !ok {
+        sqlx::query(
+            "UPDATE users SET locked_until = CASE WHEN failed_logins + 1 >= $2 THEN $3 ELSE locked_until END,
+                 failed_logins = CASE WHEN failed_logins + 1 >= $2 THEN 0 ELSE failed_logins + 1 END
+             WHERE id = $1",
+        )
+        .bind(user)
+        .bind(MAX_FAILED)
+        .bind(t + LOCKOUT)
+        .execute(&st.db)
+        .await?;
+        return Err(ApiError(StatusCode::UNAUTHORIZED, "wrong_password"));
+    }
+    sqlx::query("UPDATE users SET failed_logins = 0 WHERE id = $1")
+        .bind(user)
+        .execute(&st.db)
+        .await?;
+    let (device_id, token) = new_device(
+        &st.db,
+        user,
+        &clean_name(&req.device_name),
+        public_key.as_deref(),
+    )
+    .await?;
+    Ok(Json(SignedIn {
+        token,
+        user_id: user,
+        device_id,
+        new_account: false,
+        sealed_key: None,
+    }))
+}
 
 #[derive(Deserialize)]
 struct EmailStart {
     email: String,
 }
 
-async fn email_start(
+/// Forgot password: email a 6-digit reset code. Answers the same whether or
+/// not the account exists.
+async fn reset_start(
     State(st): State<AppState>,
     Json(req): Json<EmailStart>,
 ) -> ApiResult<StatusCode> {
     let email = normalize_email(&req.email)?;
+    let (exists,): (bool,) = sqlx::query_as("SELECT EXISTS (SELECT 1 FROM users WHERE email = $1)")
+        .bind(&email)
+        .fetch_one(&st.db)
+        .await?;
+    if !exists {
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let t = now();
     let prev: Option<(i64, i64, i32)> = sqlx::query_as(
         "SELECT last_sent, window_start, sent_in_window FROM login_codes WHERE email = $1",
@@ -291,18 +433,23 @@ async fn email_start(
 }
 
 #[derive(Deserialize)]
-struct EmailVerify {
+struct ResetFinish {
     email: String,
     code: String,
+    auth_key: String,
     device_name: String,
     public_key: Option<String>,
 }
 
-async fn email_verify(
+/// Set a new password with the emailed code. Signs out every device and
+/// drops the password-wrapped key (it can't be opened any more); synced
+/// data stays and the recovery key still unlocks it.
+async fn reset_finish(
     State(st): State<AppState>,
-    Json(req): Json<EmailVerify>,
+    Json(req): Json<ResetFinish>,
 ) -> ApiResult<Json<SignedIn>> {
     let email = normalize_email(&req.email)?;
+    check_auth_key(&req.auth_key)?;
     let public_key = clean_key(req.public_key)?;
     let t = now();
     let wrong = ApiError(StatusCode::UNAUTHORIZED, "wrong_or_expired_code");
@@ -316,39 +463,48 @@ async fn email_verify(
     let Some((hash, expires, attempts)) = row else {
         return Err(wrong);
     };
-    let code = req.code.trim();
-    if expires < t || attempts > CODE_TRIES || hash != sha(&[email.as_bytes(), code.as_bytes()]) {
+    if expires < t
+        || attempts > CODE_TRIES
+        || !same(&hash, &sha(&[email.as_bytes(), req.code.trim().as_bytes()]))
+    {
         return Err(wrong);
     }
-    // One use only; keep the row's send counters for rate limiting.
     sqlx::query("UPDATE login_codes SET expires_at = 0 WHERE email = $1")
         .bind(&email)
         .execute(&st.db)
         .await?;
+    let mut salt = vec![0u8; 16];
+    rand::rng().fill_bytes(&mut salt);
     let (user,): (i64,) = sqlx::query_as(
-        "INSERT INTO users (email, created_at) VALUES ($1, $2)
-         ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id",
+        "UPDATE users SET auth_salt = $2, auth_hash = $3, failed_logins = 0, locked_until = 0
+         WHERE email = $1 RETURNING id",
     )
     .bind(&email)
-    .bind(t)
-    .fetch_one(&st.db)
-    .await?;
-    let (others,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM devices WHERE user_id = $1")
+    .bind(&salt)
+    .bind(auth_hash(&salt, &req.auth_key))
+    .fetch_optional(&st.db)
+    .await?
+    .ok_or(wrong)?;
+    sqlx::query("DELETE FROM devices WHERE user_id = $1")
         .bind(user)
-        .fetch_one(&st.db)
+        .execute(&st.db)
         .await?;
-    let (has_keys,): (bool,) =
-        sqlx::query_as("SELECT EXISTS (SELECT 1 FROM blobs WHERE user_id = $1 AND kind = 'keys')")
-            .bind(user)
-            .fetch_one(&st.db)
-            .await?;
-    let name = clean_name(&req.device_name);
-    let (device_id, token) = new_device(&st.db, user, &name, public_key.as_deref()).await?;
+    sqlx::query("DELETE FROM blobs WHERE user_id = $1 AND kind = 'keys_pw'")
+        .bind(user)
+        .execute(&st.db)
+        .await?;
+    let (device_id, token) = new_device(
+        &st.db,
+        user,
+        &clean_name(&req.device_name),
+        public_key.as_deref(),
+    )
+    .await?;
     Ok(Json(SignedIn {
         token,
         user_id: user,
         device_id,
-        new_account: others == 0 && !has_keys,
+        new_account: false,
         sealed_key: None,
     }))
 }

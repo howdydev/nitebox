@@ -413,7 +413,9 @@ pub enum DeviceDialog {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloudStep {
     Email,
-    Code,
+    Password,
+    /// New account: the password again.
+    ConfirmPassword,
     Recovery,
     /// Showing a new recovery key.
     ShowRecovery,
@@ -510,6 +512,9 @@ pub struct SettingsPage {
     pub settings: Settings,
     /// Guest mode (default) or the cloud sync account.
     pub account: mp_core::settings::account::Account,
+    /// Typed during cloud sign-in, until it finishes.
+    cloud_email: String,
+    cloud_password: String,
     /// Signed-in accounts and their user names, if known.
     pub signed_in: HashMap<Target, Option<String>>,
     pub focus: usize,
@@ -551,6 +556,8 @@ impl SettingsPage {
         Self {
             settings,
             account: Default::default(),
+            cloud_email: String::new(),
+            cloud_password: String::new(),
             signed_in,
             focus: 0,
             dialog: None,
@@ -1308,9 +1315,17 @@ impl SettingsPage {
             return Vec::new();
         };
         self.trakt_setup = false;
+        if d.cloud.is_some() {
+            self.cloud_password.clear();
+        }
         if matches!(
             d.cloud,
-            Some(CloudStep::Email | CloudStep::Code | CloudStep::Recovery)
+            Some(
+                CloudStep::Email
+                    | CloudStep::Password
+                    | CloudStep::ConfirmPassword
+                    | CloudStep::Recovery
+            )
         ) {
             return vec![Action::CloudAccount(crate::cloud::Request::Cancel)];
         }
@@ -1429,9 +1444,44 @@ impl SettingsPage {
             if d.busy || text.is_empty() {
                 return Vec::new();
             }
+            let password = key.to_owned();
+            let short = password.chars().count() < mp_cloud::PasswordKeys::MIN_LEN;
             let req = match step {
-                CloudStep::Email => C::SignIn(text),
-                CloudStep::Code => C::Code(text),
+                CloudStep::Email => {
+                    if !text.contains('@') {
+                        d.error = true;
+                        d.body = "That email address doesn't look right".into();
+                        return Vec::new();
+                    }
+                    self.cloud_email = text;
+                    self.cloud_password_dialog(String::new());
+                    return Vec::new();
+                }
+                CloudStep::Password => {
+                    self.cloud_password = password.clone();
+                    C::SignIn {
+                        email: self.cloud_email.clone(),
+                        password: crate::cloud::Secret(password),
+                    }
+                }
+                CloudStep::ConfirmPassword => {
+                    if password != self.cloud_password {
+                        d.error = true;
+                        d.body = "The passwords don't match. Type it again".into();
+                        return Vec::new();
+                    }
+                    if short {
+                        self.cloud_password.clear();
+                        self.cloud_password_dialog(
+                            "Use at least 8 characters. Type a new password".into(),
+                        );
+                        return Vec::new();
+                    }
+                    C::Register {
+                        email: self.cloud_email.clone(),
+                        password: crate::cloud::Secret(password),
+                    }
+                }
                 CloudStep::Recovery => C::Recovery(text),
                 CloudStep::ShowRecovery | CloudStep::Manage => return Vec::new(),
             };
@@ -2048,7 +2098,7 @@ impl SettingsPage {
             cloud: Some(CloudStep::Email),
             title: "Sign in to cloud sync".into(),
             body: if error.is_empty() {
-                "Free and optional. Enter your email and we'll send you a 6-digit code. No password. Your library and progress are end-to-end encrypted.".into()
+                "Free and optional. Enter your email to sign in or create an account. It isn't checked, only used if you forget your password. Your library and progress are end-to-end encrypted.".into()
             } else {
                 error.clone()
             },
@@ -2068,14 +2118,41 @@ impl SettingsPage {
         }
     }
 
-    /// Ask for the emailed code.
-    pub fn cloud_code_sent(&mut self, email: String) {
+    fn cloud_password_dialog(&mut self, error: String) {
         self.dialog = Some(Dialog {
-            cloud: Some(CloudStep::Code),
-            title: "Check your email".into(),
-            body: format!("Enter the 6-digit code sent to {email}."),
+            cloud: Some(CloudStep::Password),
+            title: "Password".into(),
+            body: if error.is_empty() {
+                format!(
+                    "Enter the password for {}, or choose one if this is a new account.",
+                    self.cloud_email
+                )
+            } else {
+                error.clone()
+            },
+            error: !error.is_empty(),
             key_entry: true,
-            plain_entry: true,
+            ..Default::default()
+        });
+    }
+
+    /// No account with that email yet: type the password again to create it.
+    pub fn cloud_need_register(&mut self) {
+        if self.cloud_password.chars().count() < mp_cloud::PasswordKeys::MIN_LEN {
+            self.cloud_password.clear();
+            return self.cloud_password_dialog(format!(
+                "No account for {} yet. To create one, choose a password of at least 8 characters.",
+                self.cloud_email
+            ));
+        }
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::ConfirmPassword),
+            title: "Create your account".into(),
+            body: format!(
+                "No account for {} yet. Type the password again to create one.",
+                self.cloud_email
+            ),
+            key_entry: true,
             ..Default::default()
         });
     }
@@ -2084,7 +2161,7 @@ impl SettingsPage {
         self.dialog = Some(Dialog {
             cloud: Some(CloudStep::Recovery),
             title: "Enter your recovery key".into(),
-            body: "This account already exists. Type the recovery key you saved when you first signed in (on your other device, or wherever you kept it).".into(),
+            body: "Your password was reset, so it can't unlock your synced data. Type the recovery key you saved when you created the account.".into(),
             key_entry: true,
             plain_entry: true,
             ..Default::default()
@@ -2100,7 +2177,7 @@ impl SettingsPage {
         self.dialog = Some(Dialog {
             cloud: Some(CloudStep::ShowRecovery),
             title: "Save your recovery key".into(),
-            body: "You're signed in. Write this key down or save it in a password manager. You need it to sign in on another device. Nobody, including us, can recover your synced data without it.".into(),
+            body: "Account created. Write this key down or save it in a password manager. If you ever reset your password, you need it to get your synced data back. Nobody, including us, can recover it without the key.".into(),
             code: key,
             ..Default::default()
         });
@@ -2108,6 +2185,7 @@ impl SettingsPage {
 
     pub fn cloud_signed_in(&mut self, account: mp_core::settings::account::Account) {
         self.account = account;
+        self.cloud_password.clear();
         self.dialog = Some(Dialog {
             title: "Cloud sync is on".into(),
             body: "Your library and progress now sync with your other devices.".into(),
@@ -2144,7 +2222,7 @@ impl SettingsPage {
     pub fn cloud_failed(&mut self, message: String) {
         match self.dialog.as_ref().and_then(|d| d.cloud) {
             Some(CloudStep::Email) => self.cloud_email_dialog(message),
-            Some(CloudStep::Code | CloudStep::Recovery) => {
+            Some(CloudStep::Password | CloudStep::ConfirmPassword | CloudStep::Recovery) => {
                 let d = self.dialog.as_mut().expect("dialog");
                 d.busy = false;
                 d.error = true;

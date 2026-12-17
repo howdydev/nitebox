@@ -999,9 +999,9 @@ impl App {
             return;
         };
         match ev {
-            E::CodeSent(email) => {
+            E::NeedRegister => {
                 ui.set_settings_key(SharedString::new());
-                p.cloud_code_sent(email);
+                p.cloud_need_register();
             }
             E::NeedRecovery => {
                 ui.set_settings_key(SharedString::new());

@@ -5,13 +5,14 @@
 //! and merge on their side, so the server never sees what is inside, and
 //! it never stores or proxies any media, links or sources.
 //!
-//! Sign-in is passwordless: a 6-digit code sent by email, or a device code
-//! (for TVs) approved from a device that is already signed in.
+//! Accounts are email + password (no email verification; the email is only
+//! for password resets), or a device code (for TVs) approved from a device
+//! that is already signed in.
 //!
 //! Configuration (environment):
 //! - `DATABASE_URL` (required): Postgres.
 //! - `PORT` (default 8080).
-//! - `RESEND_API_KEY` and `MAIL_FROM` (optional): send sign-in codes by
+//! - `RESEND_API_KEY` and `MAIL_FROM` (optional): send password reset codes by
 //!   email through Resend. Without them, codes are written to the log
 //!   (for testing only).
 //!

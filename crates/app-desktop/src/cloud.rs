@@ -1,16 +1,18 @@
 //! The Nitebox cloud sync account, on its own thread.
 //!
 //! Only used once the user signs in (Settings > Accounts); Guest mode never
-//! starts a request. Sign-in: email → 6-digit code → either a new recovery
-//! key to save (first device) or the saved recovery key (other devices).
+//! starts a request. Sign-in: email and password (a new email creates an
+//! account after the password is typed again, and shows a recovery key to
+//! save). The password unlocks the encryption key on other devices; the
+//! recovery key is only needed after a password reset.
 //! Then the library syncs at start, after playback, every few minutes and
 //! on request.
 
 use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
-use mp_cloud::sync::{KeySetup, setup_keys, sync_library, unlock};
-use mp_cloud::{AccountKey, Client};
+use mp_cloud::sync::{KeySetup, save_password_key, setup_keys, sync_library, unlock};
+use mp_cloud::{AccountKey, Client, PasswordKeys};
 use mp_core::settings::account::AccountMode;
 use tokio::sync::mpsc;
 
@@ -22,12 +24,27 @@ const EVERY: Duration = Duration::from_secs(10 * 60);
 /// Wait after playback stops before syncing, so quick stops coalesce.
 const SOON: Duration = Duration::from_secs(5);
 
+/// A password, kept out of logs.
+#[derive(Clone, PartialEq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
-    /// Email a sign-in code.
-    SignIn(String),
-    /// The code from the email.
-    Code(String),
+    SignIn {
+        email: String,
+        password: Secret,
+    },
+    /// Create the account (after the password was typed twice).
+    Register {
+        email: String,
+        password: Secret,
+    },
     /// The recovery key (signing in on another device).
     Recovery(String),
     /// Sync now; `manual` reports the result.
@@ -43,7 +60,8 @@ pub enum Request {
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    CodeSent(String),
+    /// No account with that email: confirm the password to create one.
+    NeedRegister,
     /// Ask for the recovery key.
     NeedRecovery,
     /// New account: show this recovery key once.
@@ -75,6 +93,7 @@ struct Pending {
     /// Signed in, waiting for the recovery key.
     token: Option<(String, i64)>,
     keys_blob: Option<Vec<u8>>,
+    password: Option<PasswordKeys>,
 }
 
 struct Worker {
@@ -166,47 +185,8 @@ impl Worker {
 
     async fn handle(&mut self, r: Request) {
         match r {
-            Request::SignIn(email) => {
-                let email = email.trim().to_lowercase();
-                self.pending = Pending::default();
-                self.client = Client::new(&server_url(&self.services), None);
-                match self.client.email_start(&email).await {
-                    Ok(()) => {
-                        self.pending.email = Some(email.clone());
-                        self.send(Event::CodeSent(email));
-                    }
-                    Err(e) => self.send(Event::Failed(e.to_string())),
-                }
-            }
-            Request::Code(code) => {
-                let Some(email) = self.pending.email.clone() else {
-                    return self.send(Event::Failed("Start again from Sign in".into()));
-                };
-                let signed = match self
-                    .client
-                    .email_verify(&email, code.trim(), &device_name())
-                    .await
-                {
-                    Ok(s) => s,
-                    Err(e) => return self.send(Event::Failed(e.to_string())),
-                };
-                self.client.set_token(Some(signed.token.clone()));
-                match setup_keys(&self.client).await {
-                    Ok(KeySetup::Created(key, recovery)) => {
-                        if let Err(e) = self.finish(signed.token, signed.device_id, key) {
-                            return self.send(Event::Failed(e));
-                        }
-                        self.send(Event::ShowRecovery(recovery.display()));
-                        self.sync(false).await;
-                    }
-                    Ok(KeySetup::NeedsRecovery(blob)) => {
-                        self.pending.token = Some((signed.token, signed.device_id));
-                        self.pending.keys_blob = Some(blob);
-                        self.send(Event::NeedRecovery);
-                    }
-                    Err(e) => self.send(Event::Failed(e.to_string())),
-                }
-            }
+            Request::SignIn { email, password } => self.sign_in(email, password, false).await,
+            Request::Register { email, password } => self.sign_in(email, password, true).await,
             Request::Recovery(typed) => {
                 let (Some(blob), Some((token, device))) =
                     (self.pending.keys_blob.clone(), self.pending.token.clone())
@@ -215,6 +195,13 @@ impl Worker {
                 };
                 match unlock(&blob, &typed) {
                     Ok(key) => {
+                        if let Some(pw) = self.pending.password.take() {
+                            // So the password unlocks it again next time.
+                            self.client.set_token(Some(token.clone()));
+                            if let Err(e) = save_password_key(&self.client, &key, &pw).await {
+                                return self.send(Event::Failed(e.to_string()));
+                            }
+                        }
                         if let Err(e) = self.finish(token, device, key) {
                             return self.send(Event::Failed(e));
                         }
@@ -241,6 +228,55 @@ impl Worker {
                     self.client.set_token(None);
                 }
                 self.pending = Pending::default();
+            }
+        }
+    }
+
+    async fn sign_in(&mut self, email: String, password: Secret, register: bool) {
+        let email = email.trim().to_lowercase();
+        self.pending = Pending::default();
+        self.client = Client::new(&server_url(&self.services), None);
+        // Argon2id takes a moment; this thread does nothing else meanwhile.
+        let pw = PasswordKeys::derive(&email, &password.0);
+        let signed = if register {
+            self.client.register(&email, &pw, &device_name()).await
+        } else {
+            self.client.login(&email, &pw, &device_name()).await
+        };
+        let signed = match signed {
+            Ok(s) => s,
+            Err(e) if e.is_no_account() => return self.send(Event::NeedRegister),
+            Err(e) => return self.send(Event::Failed(e.to_string())),
+        };
+        self.pending.email = Some(email);
+        self.client.set_token(Some(signed.token.clone()));
+        match setup_keys(&self.client, &pw).await {
+            Ok(KeySetup::Unlocked(key)) => {
+                if let Err(e) = self.finish(signed.token, signed.device_id, key) {
+                    return self.send(Event::Failed(e));
+                }
+                self.pending = Pending::default();
+                self.send(Event::SignedIn);
+                self.sync(false).await;
+            }
+            Ok(KeySetup::Created(key, recovery)) => {
+                if let Err(e) = self.finish(signed.token, signed.device_id, key) {
+                    return self.send(Event::Failed(e));
+                }
+                self.pending = Pending::default();
+                self.send(Event::ShowRecovery(recovery.display()));
+                self.sync(false).await;
+            }
+            Ok(KeySetup::NeedsRecovery(blob)) => {
+                self.pending.token = Some((signed.token, signed.device_id));
+                self.pending.keys_blob = Some(blob);
+                self.pending.password = Some(pw);
+                self.send(Event::NeedRecovery);
+            }
+            Err(e) => {
+                let _ = self.client.logout().await;
+                self.client.set_token(None);
+                self.send(Event::Failed(e.to_string()));
             }
         }
     }

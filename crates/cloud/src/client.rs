@@ -4,6 +4,7 @@ use reqwest::{Method, StatusCode, header};
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::crypto::PasswordKeys;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone)]
@@ -90,10 +91,42 @@ impl Client {
         Err(Error::Server(status.as_u16(), code))
     }
 
-    /// Email a sign-in code.
-    pub async fn email_start(&self, email: &str) -> Result<()> {
+    async fn credentials(
+        &self,
+        path: &str,
+        email: &str,
+        pw: &PasswordKeys,
+        device_name: &str,
+    ) -> Result<SignIn> {
         let res = self
-            .req(Method::POST, "/v1/auth/email/start")
+            .req(Method::POST, path)
+            .json(&json!({ "email": email, "auth_key": pw.auth_key, "device_name": device_name }))
+            .send()
+            .await?;
+        Ok(Self::check(res).await?.json().await?)
+    }
+
+    /// Create an account (fails with `email_taken`).
+    pub async fn register(
+        &self,
+        email: &str,
+        pw: &PasswordKeys,
+        device_name: &str,
+    ) -> Result<SignIn> {
+        self.credentials("/v1/auth/register", email, pw, device_name)
+            .await
+    }
+
+    /// Sign in (fails with `no_account`, `wrong_password` or `locked`).
+    pub async fn login(&self, email: &str, pw: &PasswordKeys, device_name: &str) -> Result<SignIn> {
+        self.credentials("/v1/auth/login", email, pw, device_name)
+            .await
+    }
+
+    /// Email a password reset code.
+    pub async fn reset_start(&self, email: &str) -> Result<()> {
+        let res = self
+            .req(Method::POST, "/v1/auth/reset/start")
             .json(&json!({ "email": email }))
             .send()
             .await?;
@@ -101,10 +134,18 @@ impl Client {
         Ok(())
     }
 
-    pub async fn email_verify(&self, email: &str, code: &str, device_name: &str) -> Result<SignIn> {
+    /// Set a new password with the emailed code. Signs out every device;
+    /// the data then needs the recovery key.
+    pub async fn reset_finish(
+        &self,
+        email: &str,
+        code: &str,
+        pw: &PasswordKeys,
+        device_name: &str,
+    ) -> Result<SignIn> {
         let res = self
-            .req(Method::POST, "/v1/auth/email/verify")
-            .json(&json!({ "email": email, "code": code, "device_name": device_name }))
+            .req(Method::POST, "/v1/auth/reset/finish")
+            .json(&json!({ "email": email, "code": code, "auth_key": pw.auth_key, "device_name": device_name }))
             .send()
             .await?;
         Ok(Self::check(res).await?.json().await?)

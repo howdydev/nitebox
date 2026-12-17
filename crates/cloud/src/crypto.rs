@@ -91,6 +91,16 @@ impl AccountKey {
         Ok(out)
     }
 
+    /// The account key wrapped by the password (the `keys_pw` blob).
+    pub fn wrap_pw(&self, pw: &PasswordKeys) -> Vec<u8> {
+        seal(&pw.wrap, b"keys_pw", &self.0)
+    }
+
+    pub fn unwrap_pw(blob: &[u8], pw: &PasswordKeys) -> Result<Self> {
+        let raw = open(&pw.wrap, b"keys_pw", blob).ok_or(Error::Decrypt)?;
+        Ok(Self(raw.try_into().map_err(|_| Error::Decrypt)?))
+    }
+
     /// The account key wrapped by the recovery key (the `keys` blob).
     pub fn wrap(&self, recovery: &RecoveryKey) -> Vec<u8> {
         seal(&recovery.wrapping_key(), b"keys", &self.0)
@@ -99,6 +109,32 @@ impl AccountKey {
     pub fn unwrap(blob: &[u8], recovery: &RecoveryKey) -> Result<Self> {
         let raw = open(&recovery.wrapping_key(), b"keys", blob).ok_or(Error::WrongRecoveryKey)?;
         Ok(Self(raw.try_into().map_err(|_| Error::WrongRecoveryKey)?))
+    }
+}
+
+/// Keys stretched from the password on the device (Argon2id, salted with
+/// the email). The first half signs in (sent as `auth_key`); the second
+/// unlocks the account key and never leaves the device.
+pub struct PasswordKeys {
+    pub auth_key: String,
+    wrap: [u8; 32],
+}
+
+impl PasswordKeys {
+    pub const MIN_LEN: usize = 8;
+
+    pub fn derive(email: &str, password: &str) -> Self {
+        let email = email.trim().to_lowercase();
+        let salt: [u8; 32] = Sha256::digest(format!("nitebox-password-v1:{email}")).into();
+        let params = argon2::Params::new(64 * 1024, 3, 1, Some(64)).expect("valid params");
+        let mut out = [0u8; 64];
+        argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+            .hash_password_into(password.as_bytes(), &salt, &mut out)
+            .expect("argon2");
+        let auth_key = out[..32].iter().map(|b| format!("{b:02x}")).collect();
+        let mut wrap = [0u8; 32];
+        wrap.copy_from_slice(&out[32..]);
+        Self { auth_key, wrap }
     }
 }
 
@@ -159,6 +195,20 @@ mod tests {
         assert!(k.decrypt("settings", &blob).is_err(), "kind is bound");
         assert!(AccountKey::generate().decrypt("library", &blob).is_err());
         assert_eq!(AccountKey::from_base64(&k.to_base64()), Some(k));
+    }
+
+    #[test]
+    fn password() {
+        let a = PasswordKeys::derive("A@b.co ", "hunter22");
+        let b = PasswordKeys::derive("a@b.co", "hunter22");
+        assert_eq!(a.auth_key, b.auth_key);
+        assert_eq!(a.auth_key.len(), 64);
+        let k = AccountKey::generate();
+        assert_eq!(AccountKey::unwrap_pw(&k.wrap_pw(&a), &b).unwrap(), k);
+        assert!(
+            AccountKey::unwrap_pw(&k.wrap_pw(&a), &PasswordKeys::derive("a@b.co", "other"))
+                .is_err()
+        );
     }
 
     #[test]
