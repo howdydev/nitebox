@@ -34,7 +34,8 @@ export component SeekBar {
     property <float> drag-time;
     property <length> track-h: (root.focused || touch.has-hover || root.dragging) ? max(6px, 10px * Theme.s) : max(4px, 6px * Theme.s);
     property <float> dur: max(root.duration, 0.001);
-    property <float> shown-time: root.dragging ? root.drag-time : root.position;
+    // The time the bar shows: the drag point while scrubbing, else playback.
+    out property <float> shown-time: root.dragging ? root.drag-time : root.position;
     // Focus that arrived through the pointer (hovering the bar). Once the
     // pointer leaves, such focus must not keep the tooltip up: it used to
     // linger at the playback position, which read as a stuck "0:00".

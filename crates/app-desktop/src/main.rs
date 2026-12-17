@@ -18,6 +18,7 @@ mod home;
 mod input;
 mod links;
 mod menu;
+mod modal_tick;
 mod perf;
 mod playback;
 mod search;
@@ -386,7 +387,11 @@ impl App {
         match action {
             HomeAction::None => {}
             HomeAction::Install => self.install(ui),
-            HomeAction::Discover { source, title } => self.open_discover(ui, source, title),
+            HomeAction::Discover {
+                source,
+                title,
+                genre,
+            } => self.open_discover(ui, source, title, genre),
             HomeAction::Search => {
                 self.open_search(ui);
             }
@@ -1037,8 +1042,17 @@ impl App {
 
     // ---- Discover / See all -------------------------------------------------
 
-    fn open_discover(&mut self, ui: &AppWindow, source: Option<usize>, title: Option<String>) {
+    fn open_discover(
+        &mut self,
+        ui: &AppWindow,
+        source: Option<usize>,
+        title: Option<String>,
+        genre: Option<String>,
+    ) {
         let mut d = Discover::new(self.home.sources.clone(), source, title);
+        if genre.is_some() {
+            d.set_genre(genre);
+        }
         d.cols = ui.get_discover_cols().max(1) as usize;
         self.discover = Some(d);
         self.discover_cards.set_vec(Vec::new());
@@ -3081,6 +3095,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let _perf_timer = perf::init();
+    modal_tick::install(&ui.as_weak());
     ui.run()?;
     Ok(())
 }
