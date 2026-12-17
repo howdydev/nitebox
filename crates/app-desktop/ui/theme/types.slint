@@ -156,6 +156,8 @@ export struct DetailView {
     in-list: bool,
     watched: bool,
     is-series: bool,
+    // "Mark season watched" / "unwatched" chip after the seasons ("" hides it).
+    season-action: string,
     seasons: [string],
     season: int,
     episodes: [CardData],

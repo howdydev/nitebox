@@ -20,6 +20,8 @@
 //! through the sources, Activate plays one and Back closes it. Its rows use
 //! lanes [`LANE_PICKER`]` + i` in the detail focus scope (for the pointer).
 
+use std::collections::{HashMap, HashSet};
+
 use crate::catalog::{Episode, Item, Kind};
 use crate::focus::{Focus, FocusModel, Move};
 use crate::input::Command;
@@ -169,6 +171,10 @@ pub enum DetailAction {
     },
     ToggleList,
     ToggleWatched,
+    /// Mark the selected episode watched or not.
+    ToggleEpisodeWatched,
+    /// Mark every episode of the season shown watched (`true`) or not.
+    SetSeasonWatched(bool),
     /// Ask for the streams of the selected episode (or the movie).
     LoadStreams,
     /// Play trailer `n` of [`Detail::extras`].
@@ -220,6 +226,10 @@ pub struct Detail {
     pub picker_chip: Option<usize>,
     /// Bumped whenever `streams` changes, so the UI rebuilds rows only then.
     pub streams_version: u64,
+    /// Watched episodes (season, number), from the library.
+    pub ep_watched: HashSet<(u32, u32)>,
+    /// Resume points of episodes, 0..1.
+    pub ep_progress: HashMap<(u32, u32), f32>,
 }
 
 /// Sources the picker shows at first, and how many more load at a time.
@@ -256,7 +266,25 @@ impl Detail {
             chips_on: Vec::new(),
             chip_addons: Vec::new(),
             picker_chip: None,
+            ep_watched: HashSet::new(),
+            ep_progress: HashMap::new(),
         }
+    }
+
+    /// Whether every episode of the season shown is watched.
+    pub fn season_all_watched(&self) -> bool {
+        let eps = self.season_episodes();
+        !eps.is_empty()
+            && eps.iter().all(|&i| {
+                let e = &self.episodes[i];
+                self.ep_watched.contains(&(e.season, e.number))
+            })
+    }
+
+    /// Whether the selected episode is watched.
+    pub fn episode_watched(&self) -> Option<bool> {
+        self.selected_episode()
+            .map(|e| self.ep_watched.contains(&(e.season, e.number)))
     }
 
     /// The episode list arrived (empty for movies).
@@ -287,12 +315,13 @@ impl Detail {
                     .position(|&s| s == self.episodes[i].season)
             })
             .unwrap_or(0);
+        // Season chips, then "Mark season watched".
         self.focus.set_len(
             LANE_SEASONS,
-            if self.seasons.len() > 1 {
-                self.seasons.len()
-            } else {
+            if self.seasons.is_empty() {
                 0
+            } else {
+                self.seasons.len() + 1
             },
         );
         self.focus.remember(LANE_SEASONS, self.season);
@@ -762,10 +791,16 @@ impl Detail {
             LANE_ACTIONS => match f.col {
                 ACT_PLAY => self.play_pressed(),
                 ACT_LIST => DetailAction::ToggleList,
+                ACT_WATCHED if self.kind_series && self.selected.is_some() => {
+                    DetailAction::ToggleEpisodeWatched
+                }
                 ACT_WATCHED => DetailAction::ToggleWatched,
                 ACT_TRAILER => DetailAction::PlayTrailer(0),
                 _ => DetailAction::None,
             },
+            LANE_SEASONS if f.col == self.seasons.len() => {
+                DetailAction::SetSeasonWatched(!self.season_all_watched())
+            }
             LANE_SEASONS => {
                 self.show_season(f.col);
                 DetailAction::None
@@ -951,7 +986,7 @@ mod tests {
             Some(Focus::new(LANE_ACTIONS, ACT_PLAY)),
             "focus starts on Play"
         );
-        assert_eq!(d.focus.len(LANE_SEASONS), 3);
+        assert_eq!(d.focus.len(LANE_SEASONS), 4, "3 seasons + mark watched");
         assert_eq!(d.focus.len(LANE_EPISODES), 8);
     }
 

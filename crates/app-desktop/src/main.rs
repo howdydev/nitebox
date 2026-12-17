@@ -1114,6 +1114,7 @@ impl App {
             }
         }
         self.detail = Some(d);
+        self.load_episode_state();
         self.render_detail(ui);
     }
 
@@ -1436,6 +1437,22 @@ impl App {
             }
             DetailAction::ToggleList => self.toggle_list(ui, item),
             DetailAction::ToggleWatched => self.home.toggle_watched(ui, item),
+            DetailAction::ToggleEpisodeWatched => {
+                let Some(e) = d.selected_episode() else {
+                    return;
+                };
+                let on = !d.ep_watched.contains(&(e.season, e.number));
+                let eps = vec![e.clone()];
+                self.set_episodes_watched(ui, eps, on);
+            }
+            DetailAction::SetSeasonWatched(on) => {
+                let eps = d
+                    .season_episodes()
+                    .into_iter()
+                    .map(|i| d.episodes[i].clone())
+                    .collect();
+                self.set_episodes_watched(ui, eps, on);
+            }
             DetailAction::LoadStreams => self.request_streams(),
             DetailAction::PlayTrailer(n) => {
                 let Some(e) = d.extras.as_deref() else { return };
@@ -1598,6 +1615,8 @@ impl App {
                     })
                     .unwrap_or_else(|| fallback.clone());
                 let selected = d.selected == Some(i);
+                let key = (e.season, e.number);
+                let watched = d.ep_watched.contains(&key);
                 CardData {
                     title: format!("{}. {}", e.number, e.title).into(),
                     subtitle: e
@@ -1611,16 +1630,18 @@ impl App {
                             }
                         })
                         .into(),
-                    badge: if selected {
+                    badge: if watched {
+                        "✓ WATCHED".into()
+                    } else if selected {
                         "SELECTED".into()
                     } else {
                         SharedString::new()
                     },
                     art: img,
-                    progress: if selected {
-                        d.progress.unwrap_or(-1.0)
-                    } else {
-                        -1.0
+                    progress: match d.ep_progress.get(&key) {
+                        Some(&p) if !watched && p > 0.0 => p,
+                        _ if selected && !watched => d.progress.unwrap_or(-1.0),
+                        _ => -1.0,
                     },
                 }
             })
@@ -1691,7 +1712,16 @@ impl App {
             backdrop: art.backdrop.get(&d.item).cloned().unwrap_or_default(),
             play_label: d.play_label().into(),
             in_list: self.home.in_list(d.item),
-            watched: self.home.watched(d.item),
+            watched: d
+                .episode_watched()
+                .unwrap_or_else(|| self.home.watched(d.item)),
+            season_action: if d.seasons.is_empty() {
+                SharedString::new()
+            } else if d.season_all_watched() {
+                "Mark season unwatched".into()
+            } else {
+                "Mark season watched".into()
+            },
             is_series: d.kind_series,
             seasons: ModelRc::new(VecModel::from(seasons)),
             season: d.season as i32,
@@ -2134,6 +2164,86 @@ impl App {
         }
     }
 
+    /// Mark episodes of the open title watched or unwatched, in the library
+    /// (shared with paired devices). Watched episodes lose their resume point.
+    fn set_episodes_watched(&mut self, ui: &AppWindow, eps: Vec<detail::DetailEpisode>, on: bool) {
+        let Some(d) = self.detail.as_mut() else {
+            return;
+        };
+        let Some((kind, id)) = d.source.clone() else {
+            // Mock titles: only in memory.
+            for e in &eps {
+                let k = (e.season, e.number);
+                if on {
+                    d.ep_watched.insert(k);
+                } else {
+                    d.ep_watched.remove(&k);
+                }
+            }
+            self.render_detail(ui);
+            return;
+        };
+        if let Some(lib) = self.services.library.as_ref() {
+            let it = self.home.item(d.item);
+            let mut meta = mp_core::library::ItemMeta::new(
+                id.clone(),
+                kind,
+                it.map(|i| i.title.clone()).unwrap_or_default(),
+            );
+            meta.poster = it.and_then(|i| i.poster_url.clone());
+            meta.background = it.and_then(|i| i.backdrop_url.clone());
+            let now = mp_core::library::now_ms();
+            for e in &eps {
+                let video_id = e
+                    .video_id
+                    .clone()
+                    .unwrap_or_else(|| format!("{id}:{}:{}", e.season, e.number));
+                let r = if on {
+                    let video = mp_core::library::VideoRef {
+                        video_id: video_id.clone(),
+                        season: Some(e.season),
+                        episode: Some(e.number),
+                    };
+                    let _ = lib.clear_progress(&id, &video_id);
+                    lib.mark_watched(&meta, &video, now)
+                } else {
+                    lib.mark_unwatched_at(&id, &video_id, now)
+                };
+                if let Err(err) = r {
+                    tracing::warn!("mark watched {video_id}: {err}");
+                }
+            }
+            let _ = self.devices.send(devices::Request::SyncSoon);
+        }
+        self.load_episode_state();
+        self.render_detail(ui);
+        if let Some(tx) = &self.requests {
+            let _ = tx.send(Request::LoadHome);
+        }
+    }
+
+    /// Watched marks and resume points of the open title's episodes.
+    fn load_episode_state(&mut self) {
+        let (Some(d), Some(lib)) = (self.detail.as_mut(), self.services.library.as_ref()) else {
+            return;
+        };
+        let Some((_, id)) = d.source.clone() else {
+            return;
+        };
+        d.ep_watched = lib
+            .watched_for_item(&id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|w| Some((w.video.season?, w.video.episode?)))
+            .collect();
+        d.ep_progress = lib
+            .item_progress(&id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| Some(((p.video.season?, p.video.episode?), p.fraction() as f32)))
+            .collect();
+    }
+
     /// Add to or remove from My List, saved in the library (and shared
     /// with paired devices).
     fn toggle_list(&mut self, ui: &AppWindow, item: u32) {
@@ -2189,6 +2299,13 @@ impl App {
     fn playback_event(&mut self, ui: &AppWindow, ev: playback::Event) {
         use playback::Event as E;
         if let E::LibraryChanged = ev {
+            // Episode marks and progress on an open title page.
+            if self.detail.is_some() {
+                self.load_episode_state();
+                if self.session.is_none() {
+                    self.render_detail(ui);
+                }
+            }
             // Rebuild the home rows so "continue watching" is current.
             if self.session.is_none()
                 && let Some(tx) = &self.requests
@@ -2751,11 +2868,21 @@ impl App {
             })
             .collect();
         let chapters: Vec<f32> = s.chapters().into_iter().map(|c| c as f32).collect();
-        // Next-episode art: a neighbouring seed so it differs from the current one.
-        let next_art = art
-            .thumb
-            .get(&(self.playing_item % 36 + 1))
-            .cloned()
+        // Next-episode art: its still from the title page, else the title's
+        // backdrop, else (mock) a sample image.
+        let mut next_art = None;
+        if let (Some(n), Some(d)) = (s.next_episode(), self.detail.as_ref())
+            && d.item == self.playing_item
+            && let Some(i) = d
+                .episodes
+                .iter()
+                .position(|e| e.season == n.season && e.number == n.number)
+        {
+            next_art = self.detail_thumbs.get(&i).cloned();
+        }
+        let next_art = next_art
+            .or_else(|| art.backdrop.get(&self.playing_item).cloned())
+            .or_else(|| art.thumb.get(&(self.playing_item % 36 + 1)).cloned())
             .unwrap_or_default();
         let sub = s
             .subtitle_tracks

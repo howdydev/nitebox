@@ -420,7 +420,7 @@ export component DetailScreen inherits Rectangle {
                     clicked => { FocusState.activate(FocusScopeId.detail, root.actions-lane, 0); }
                 }
                 Button {
-                    text: root.view.in-list ? "In My List" : "My List";
+                    text: root.view.in-list ? "On Watchlist" : "Watchlist";
                     icon: root.view.in-list ? "check" : "plus";
                     kind: "secondary";
                     focused: FocusState.is(FocusScopeId.detail, root.actions-lane, 1);
@@ -475,6 +475,15 @@ export component DetailScreen inherits Rectangle {
                             focused: FocusState.is(FocusScopeId.detail, root.seasons-lane, i);
                             hovered => { FocusState.hover(FocusScopeId.detail, root.seasons-lane, i); }
                             clicked => { FocusState.activate(FocusScopeId.detail, root.seasons-lane, i); }
+                        }
+                    }
+                    if root.view.season-action != "": VerticalLayout {
+                        alignment: center;
+                        SeasonChip {
+                            text: "✓ " + root.view.season-action;
+                            focused: FocusState.is(FocusScopeId.detail, root.seasons-lane, root.view.seasons.length);
+                            hovered => { FocusState.hover(FocusScopeId.detail, root.seasons-lane, root.view.seasons.length); }
+                            clicked => { FocusState.activate(FocusScopeId.detail, root.seasons-lane, root.view.seasons.length); }
                         }
                     }
                     if root.view.episodes-loading: VerticalLayout {
