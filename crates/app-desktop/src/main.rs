@@ -8,6 +8,7 @@
 mod accounts;
 mod art;
 mod catalog;
+mod cloud;
 mod crash;
 mod detail;
 mod devices;
@@ -118,6 +119,8 @@ struct App {
     /// Pause state last reported to the playback worker.
     last_paused: Option<bool>,
     accounts: std::sync::mpsc::Sender<accounts::Request>,
+    /// The Nitebox cloud account (idle in Guest mode).
+    cloud: std::sync::mpsc::Sender<cloud::Request>,
     devices: std::sync::mpsc::Sender<devices::Request>,
     devices_state: devices::State,
     /// The QR code shown in the pairing dialog (its text and image).
@@ -675,6 +678,9 @@ impl App {
                 Action::Device(r) => {
                     let _ = self.devices.send(r);
                 }
+                Action::CloudAccount(r) => {
+                    let _ = self.cloud.send(r);
+                }
                 Action::SaveKey(k, value) => {
                     let store = &self.services.store;
                     let r = if value.is_empty() {
@@ -974,6 +980,40 @@ impl App {
         if let Some(tx) = &self.requests {
             let _ = tx.send(Request::LoadHome);
         }
+    }
+
+    fn cloud_event(&mut self, ui: &AppWindow, ev: cloud::Event) {
+        use cloud::Event as E;
+        if matches!(ev, E::Synced(_) | E::SignedIn | E::ShowRecovery(_))
+            && self.session.is_none()
+            && let Some(tx) = &self.requests
+        {
+            // The library may have changed.
+            let _ = tx.send(Request::LoadHome);
+        }
+        let account = self.services.account();
+        let Some(p) = self.settings.as_mut() else {
+            if let E::Failed(m) = ev {
+                tracing::warn!("cloud: {m}");
+            }
+            return;
+        };
+        match ev {
+            E::CodeSent(email) => {
+                ui.set_settings_key(SharedString::new());
+                p.cloud_code_sent(email);
+            }
+            E::NeedRecovery => {
+                ui.set_settings_key(SharedString::new());
+                p.cloud_need_recovery();
+            }
+            E::ShowRecovery(key) => p.cloud_show_recovery(key, account),
+            E::SignedIn => p.cloud_signed_in(account),
+            E::Synced(msg) => p.cloud_synced(msg),
+            E::SignedOut => p.cloud_signed_out(account),
+            E::Failed(msg) => p.cloud_failed(msg),
+        }
+        self.render_settings(ui);
     }
 
     fn device_event(&mut self, ui: &AppWindow, ev: devices::Event) {
@@ -1345,6 +1385,7 @@ impl App {
             self.play_gen += 1;
             // Share the new resume point with paired devices.
             let _ = self.devices.send(devices::Request::SyncSoon);
+            let _ = self.cloud.send(cloud::Request::SyncSoon);
         }
         self.session = None;
         if self.pip_restore.is_some() {
@@ -2535,6 +2576,7 @@ impl App {
                 }
             }
             let _ = self.devices.send(devices::Request::SyncSoon);
+            let _ = self.cloud.send(cloud::Request::SyncSoon);
         }
         self.load_episode_state();
         self.render_detail(ui);
@@ -2589,6 +2631,7 @@ impl App {
             tracing::warn!("my list: {e}");
         }
         let _ = self.devices.send(devices::Request::SyncSoon);
+        let _ = self.cloud.send(cloud::Request::SyncSoon);
     }
 
     /// Remove a title from Continue watching, in the library too so it
@@ -2614,6 +2657,7 @@ impl App {
             tracing::warn!("remove from continue watching {id}: {e}");
         }
         let _ = self.devices.send(devices::Request::SyncSoon);
+        let _ = self.cloud.send(cloud::Request::SyncSoon);
     }
 
     /// Apply one event from the playback worker.
@@ -3384,6 +3428,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     apply_player_settings(&player, &services.settings());
     let (play_tx, play_rx) = playback::spawn(services.clone());
     let (accounts_tx, accounts_rx) = accounts::spawn(services.clone());
+    let (cloud_tx, cloud_rx) = cloud::spawn(services.clone());
     let (devices_tx, devices_rx) = devices::spawn(services.clone());
     let (updates_tx, updates_rx) = update::spawn();
     let renderer: Rc<RefCell<Option<GlRenderer>>> = Rc::default();
@@ -3465,6 +3510,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         subs_searched: false,
         last_paused: None,
         accounts: accounts_tx,
+        cloud: cloud_tx,
         devices: devices_tx,
         devices_state: devices::State::default(),
         qr: None,
@@ -3935,6 +3981,9 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 for ev in accounts_rx.try_iter() {
                     a.account_event(&ui, ev);
+                }
+                for ev in cloud_rx.try_iter() {
+                    a.cloud_event(&ui, ev);
                 }
                 for ev in devices_rx.try_iter() {
                     a.device_event(&ui, ev);

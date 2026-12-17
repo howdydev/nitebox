@@ -34,6 +34,8 @@ pub struct Account {
     pub email: Option<String>,
     /// A self-hosted sync server; `None` uses the default one.
     pub server: Option<String>,
+    /// This device's id in synced data (tags its plays); set at sign-in.
+    pub device_uid: Option<String>,
     /// The first-run "Continue as guest / Sign in" choice was made (or this
     /// install predates it).
     pub welcome_done: bool,
@@ -98,6 +100,7 @@ impl AccountStore {
         self.update(|a| {
             a.mode = AccountMode::Guest;
             a.email = None;
+            a.device_uid = None;
         })
     }
 }

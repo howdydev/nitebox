@@ -1,0 +1,62 @@
+//! Client side of the Nitebox cloud sync account.
+//!
+//! - [`client`]: the sync server's HTTP API (sign-in, encrypted blobs).
+//! - [`crypto`]: end-to-end encryption. Every blob is compressed and
+//!   encrypted with the account key before upload, so the server only
+//!   ever holds data it can't read. The account key is stored on the
+//!   server wrapped by the recovery key the user saves.
+//! - [`sync`]: syncing the library through the server, using the CRDT
+//!   join from `mp_library::sync`.
+//!
+//! Guest mode never uses any of this.
+
+pub mod client;
+pub mod crypto;
+pub mod sync;
+
+pub use client::{Blob, Client, Put, SignIn};
+pub use crypto::{AccountKey, RecoveryKey};
+
+/// The hosted server. Self-hosters set their own (Settings, or
+/// `NITEBOX_SYNC_URL`).
+pub const DEFAULT_SERVER: &str = "https://nitebox-production.up.railway.app";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("can't reach the sync server: {0}")]
+    Network(#[from] reqwest::Error),
+    #[error("{}", server_message(.0, .1))]
+    Server(u16, String),
+    #[error("that recovery key doesn't match this account")]
+    WrongRecoveryKey,
+    #[error("synced data couldn't be decrypted")]
+    Decrypt,
+    #[error("library: {0}")]
+    Library(#[from] mp_library::LibraryError),
+    #[error("data format: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("another device kept changing the data; try again")]
+    Busy,
+}
+
+fn server_message(status: &u16, code: &str) -> String {
+    match code {
+        "invalid_email" => "That email address doesn't look right".into(),
+        "wrong_or_expired_code" => "Wrong or expired code".into(),
+        "wait_before_resending" => "Wait a few seconds before asking for another code".into(),
+        "too_many_codes" => "Too many codes asked for. Try again in an hour".into(),
+        "email_failed" => "The code couldn't be emailed. Try again later".into(),
+        "unauthorized" => "Signed out on the server. Sign in again".into(),
+        "too_large" => "Too much data to sync".into(),
+        _ => format!("Sync server error {status} ({code})"),
+    }
+}
+
+impl Error {
+    /// The server no longer accepts this device's token.
+    pub fn is_unauthorized(&self) -> bool {
+        matches!(self, Error::Server(401, _))
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;

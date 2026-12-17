@@ -1,0 +1,168 @@
+//! The sync server's HTTP API (see `crates/sync-server/src/api.rs`).
+
+use reqwest::{Method, StatusCode, header};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::{Error, Result};
+
+#[derive(Debug, Clone)]
+pub struct Client {
+    base: String,
+    http: reqwest::Client,
+    token: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SignIn {
+    pub token: String,
+    pub user_id: i64,
+    pub device_id: i64,
+    /// First device on the account: set up encryption.
+    pub new_account: bool,
+    #[serde(default)]
+    pub sealed_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Blob {
+    /// Nothing stored yet.
+    Missing,
+    /// Same version as the one asked about.
+    Unchanged,
+    Data {
+        version: i64,
+        bytes: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Put {
+    Saved(i64),
+    /// Another device wrote first: fetch, merge, retry.
+    Conflict,
+}
+
+#[derive(Deserialize)]
+struct ErrorBody {
+    error: String,
+}
+
+impl Client {
+    pub fn new(base: &str, token: Option<String>) -> Self {
+        Self {
+            base: base.trim_end_matches('/').to_owned(),
+            http: reqwest::Client::builder()
+                .user_agent(concat!("Nitebox/", env!("CARGO_PKG_VERSION")))
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap_or_default(),
+            token,
+        }
+    }
+
+    pub fn set_token(&mut self, token: Option<String>) {
+        self.token = token;
+    }
+
+    pub fn is_signed_in(&self) -> bool {
+        self.token.is_some()
+    }
+
+    fn req(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        let r = self.http.request(method, format!("{}{path}", self.base));
+        match &self.token {
+            Some(t) => r.bearer_auth(t),
+            None => r,
+        }
+    }
+
+    async fn check(res: reqwest::Response) -> Result<reqwest::Response> {
+        let status = res.status();
+        if status.is_success() {
+            return Ok(res);
+        }
+        let code = res
+            .json::<ErrorBody>()
+            .await
+            .map(|b| b.error)
+            .unwrap_or_default();
+        Err(Error::Server(status.as_u16(), code))
+    }
+
+    /// Email a sign-in code.
+    pub async fn email_start(&self, email: &str) -> Result<()> {
+        let res = self
+            .req(Method::POST, "/v1/auth/email/start")
+            .json(&json!({ "email": email }))
+            .send()
+            .await?;
+        Self::check(res).await?;
+        Ok(())
+    }
+
+    pub async fn email_verify(&self, email: &str, code: &str, device_name: &str) -> Result<SignIn> {
+        let res = self
+            .req(Method::POST, "/v1/auth/email/verify")
+            .json(&json!({ "email": email, "code": code, "device_name": device_name }))
+            .send()
+            .await?;
+        Ok(Self::check(res).await?.json().await?)
+    }
+
+    /// Forget this device on the server.
+    pub async fn logout(&self) -> Result<()> {
+        let res = self.req(Method::POST, "/v1/auth/logout").send().await?;
+        Self::check(res).await?;
+        Ok(())
+    }
+
+    /// Delete the account and everything stored for it.
+    pub async fn delete_account(&self) -> Result<()> {
+        let res = self.req(Method::DELETE, "/v1/account").send().await?;
+        Self::check(res).await?;
+        Ok(())
+    }
+
+    pub async fn get_blob(&self, kind: &str, have: Option<i64>) -> Result<Blob> {
+        let mut r = self.req(Method::GET, &format!("/v1/blobs/{kind}"));
+        if let Some(v) = have {
+            r = r.header(header::IF_NONE_MATCH, format!("\"{v}\""));
+        }
+        let res = r.send().await?;
+        match res.status() {
+            StatusCode::NOT_FOUND => return Ok(Blob::Missing),
+            StatusCode::NOT_MODIFIED => return Ok(Blob::Unchanged),
+            _ => {}
+        }
+        let res = Self::check(res).await?;
+        let version = res
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim_start_matches("W/").trim_matches('"').parse().ok())
+            .ok_or_else(|| Error::Server(200, "missing_etag".into()))?;
+        let bytes = res.bytes().await?.to_vec();
+        Ok(Blob::Data { version, bytes })
+    }
+
+    /// Store `bytes` if the server still has `expected` (0: nothing yet).
+    pub async fn put_blob(&self, kind: &str, expected: i64, bytes: Vec<u8>) -> Result<Put> {
+        let res = self
+            .req(Method::PUT, &format!("/v1/blobs/{kind}"))
+            .header(header::IF_MATCH, format!("\"{expected}\""))
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes)
+            .send()
+            .await?;
+        if res.status() == StatusCode::PRECONDITION_FAILED {
+            return Ok(Put::Conflict);
+        }
+        #[derive(Deserialize)]
+        struct Saved {
+            version: i64,
+        }
+        let saved: Saved = Self::check(res).await?.json().await?;
+        Ok(Put::Saved(saved.version))
+    }
+}

@@ -409,6 +409,18 @@ pub enum DeviceDialog {
     Info,
 }
 
+/// A step of signing in to the Nitebox cloud account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudStep {
+    Email,
+    Code,
+    Recovery,
+    /// Showing a new recovery key.
+    ShowRecovery,
+    /// Signed in: Sync now / Sign out / Close.
+    Manage,
+}
+
 /// What an About dialog is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AboutDialog {
@@ -426,6 +438,8 @@ pub struct Dialog {
     pub device: Option<DeviceDialog>,
     /// An update or crash report prompt (About).
     pub about: Option<AboutDialog>,
+    /// The cloud account sign-in.
+    pub cloud: Option<CloudStep>,
     /// Text for a QR code under the code.
     pub qr_text: String,
     /// The entry field shows what is typed (a pairing code, not a key).
@@ -457,6 +471,8 @@ pub enum Action {
     Device(crate::devices::Request),
     Addon(AddonAction),
     Cloud(CloudAction),
+    /// The Nitebox cloud account.
+    CloudAccount(crate::cloud::Request),
     /// Save (or, when empty, remove) a service key.
     SaveKey(ApiKey, String),
     Update(UpdateAction),
@@ -754,7 +770,7 @@ impl SettingsPage {
                 } else {
                     (
                         "Cloud sync",
-                        "Sign out",
+                        "Manage",
                         a.email.as_deref().unwrap_or("Signed in"),
                         true,
                     )
@@ -1292,6 +1308,12 @@ impl SettingsPage {
             return Vec::new();
         };
         self.trakt_setup = false;
+        if matches!(
+            d.cloud,
+            Some(CloudStep::Email | CloudStep::Code | CloudStep::Recovery)
+        ) {
+            return vec![Action::CloudAccount(crate::cloud::Request::Cancel)];
+        }
         if d.about == Some(AboutDialog::Crash) {
             return vec![Action::Crash(CrashAction::Dismiss)];
         }
@@ -1311,6 +1333,23 @@ impl SettingsPage {
         let Some(d) = self.dialog.as_ref() else {
             return Vec::new();
         };
+        if d.cloud == Some(CloudStep::Manage) {
+            use crate::cloud::Request as C;
+            return match button {
+                0 => {
+                    self.cloud_busy("Syncing…");
+                    vec![Action::CloudAccount(C::Sync { manual: true })]
+                }
+                1 => {
+                    self.cloud_busy("Signing out…");
+                    vec![Action::CloudAccount(C::SignOut)]
+                }
+                _ => {
+                    self.dialog = None;
+                    Vec::new()
+                }
+            };
+        }
         if let Some(about) = d.about {
             self.dialog = None;
             return match (about, button) {
@@ -1384,6 +1423,22 @@ impl SettingsPage {
         let Some(d) = self.dialog.as_mut() else {
             return Vec::new();
         };
+        if let Some(step) = d.cloud {
+            use crate::cloud::Request as C;
+            let text = key.trim().to_owned();
+            if d.busy || text.is_empty() {
+                return Vec::new();
+            }
+            let req = match step {
+                CloudStep::Email => C::SignIn(text),
+                CloudStep::Code => C::Code(text),
+                CloudStep::Recovery => C::Recovery(text),
+                CloudStep::ShowRecovery | CloudStep::Manage => return Vec::new(),
+            };
+            d.busy = true;
+            d.error = false;
+            return vec![Action::CloudAccount(req)];
+        }
         if d.link_entry {
             return match crate::links::parse(key) {
                 Ok(link) => {
@@ -1474,6 +1529,23 @@ impl SettingsPage {
             self.version_taps = 0;
         }
         match self.row() {
+            RowId::NiteboxAccount if crate::experimental::enabled() => {
+                if self.account.is_guest() {
+                    self.cloud_email_dialog(String::new());
+                } else {
+                    self.dialog = Some(Dialog {
+                        cloud: Some(CloudStep::Manage),
+                        title: "Cloud sync".into(),
+                        body: format!(
+                            "Signed in as {}. Your library and progress sync, end-to-end encrypted. Signing out keeps everything on this device.",
+                            self.account.email.as_deref().unwrap_or("your account")
+                        ),
+                        buttons: vec!["Sync now".into(), "Sign out".into(), "Close".into()],
+                        ..Default::default()
+                    });
+                }
+                Vec::new()
+            }
             RowId::NiteboxAccount => {
                 let body = if self.account.is_guest() {
                     "A free Nitebox account will sync your add-ons, settings, watchlist and progress between your PC and TV, end-to-end encrypted. It's coming soon. Until then Nitebox works fully in Guest mode, with everything kept on this device."
@@ -1969,6 +2041,125 @@ impl SettingsPage {
             busy: true,
             ..Default::default()
         });
+    }
+
+    fn cloud_email_dialog(&mut self, error: String) {
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::Email),
+            title: "Sign in to cloud sync".into(),
+            body: if error.is_empty() {
+                "Free and optional. Enter your email and we'll send you a 6-digit code. No password. Your library and progress are end-to-end encrypted.".into()
+            } else {
+                error.clone()
+            },
+            error: !error.is_empty(),
+            key_entry: true,
+            plain_entry: true,
+            ..Default::default()
+        });
+    }
+
+    fn cloud_busy(&mut self, body: &str) {
+        if let Some(d) = self.dialog.as_mut() {
+            d.busy = true;
+            d.error = false;
+            d.buttons.clear();
+            d.body = body.into();
+        }
+    }
+
+    /// Ask for the emailed code.
+    pub fn cloud_code_sent(&mut self, email: String) {
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::Code),
+            title: "Check your email".into(),
+            body: format!("Enter the 6-digit code sent to {email}."),
+            key_entry: true,
+            plain_entry: true,
+            ..Default::default()
+        });
+    }
+
+    pub fn cloud_need_recovery(&mut self) {
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::Recovery),
+            title: "Enter your recovery key".into(),
+            body: "This account already exists. Type the recovery key you saved when you first signed in (on your other device, or wherever you kept it).".into(),
+            key_entry: true,
+            plain_entry: true,
+            ..Default::default()
+        });
+    }
+
+    pub fn cloud_show_recovery(
+        &mut self,
+        key: String,
+        account: mp_core::settings::account::Account,
+    ) {
+        self.account = account;
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::ShowRecovery),
+            title: "Save your recovery key".into(),
+            body: "You're signed in. Write this key down or save it in a password manager. You need it to sign in on another device. Nobody, including us, can recover your synced data without it.".into(),
+            code: key,
+            ..Default::default()
+        });
+    }
+
+    pub fn cloud_signed_in(&mut self, account: mp_core::settings::account::Account) {
+        self.account = account;
+        self.dialog = Some(Dialog {
+            title: "Cloud sync is on".into(),
+            body: "Your library and progress now sync with your other devices.".into(),
+            ..Default::default()
+        });
+    }
+
+    pub fn cloud_signed_out(&mut self, account: mp_core::settings::account::Account) {
+        self.account = account;
+        if self.dialog.as_ref().is_some_and(|d| d.cloud.is_some()) {
+            self.dialog = Some(Dialog {
+                title: "Signed out".into(),
+                body: "You're in Guest mode. Everything stays on this device.".into(),
+                ..Default::default()
+            });
+        }
+    }
+
+    /// A manual sync finished.
+    pub fn cloud_synced(&mut self, message: String) {
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.cloud == Some(CloudStep::Manage))
+        {
+            self.dialog = Some(Dialog {
+                title: "Synced".into(),
+                body: message,
+                ..Default::default()
+            });
+        }
+    }
+
+    pub fn cloud_failed(&mut self, message: String) {
+        match self.dialog.as_ref().and_then(|d| d.cloud) {
+            Some(CloudStep::Email) => self.cloud_email_dialog(message),
+            Some(CloudStep::Code | CloudStep::Recovery) => {
+                let d = self.dialog.as_mut().expect("dialog");
+                d.busy = false;
+                d.error = true;
+                d.body = message;
+            }
+            Some(_) => {
+                self.dialog = Some(Dialog {
+                    title: "Cloud sync".into(),
+                    body: message,
+                    error: true,
+                    ..Default::default()
+                });
+            }
+            None => tracing::warn!("cloud: {message}"),
+        }
     }
 
     /// A device dialog finished (paired, synced, invite closed).
