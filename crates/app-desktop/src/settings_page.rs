@@ -63,6 +63,8 @@ pub enum RowId {
     /// About: the version, and where data is kept.
     Version,
     DataFolder,
+    /// Data sources credited (TMDB asks for it).
+    Credits,
     /// Check for (or install) an update.
     CheckUpdates,
     /// Check for updates when the app starts.
@@ -711,6 +713,7 @@ impl SettingsPage {
                 (RowId::UpdateOnStart, ""),
                 (RowId::CrashReports, "Troubleshooting"),
                 (RowId::DataFolder, ""),
+                (RowId::Credits, "Credits"),
             ]
             .into_iter()
             // No file browser to open on a TV.
@@ -1010,6 +1013,14 @@ impl SettingsPage {
                     on: self.crash_new > 0,
                 }
             }
+            RowId::Credits => RowView {
+                section,
+                label: "Movie and series data from TMDB".into(),
+                value: String::new(),
+                detail: crate::builtin::TMDB_NOTICE.into(),
+                kind: 3,
+                on: false,
+            },
             RowId::DataFolder => RowView {
                 section,
                 label: "Data folder".into(),
@@ -1836,6 +1847,7 @@ impl SettingsPage {
             | RowId::Key(_)
             | RowId::Version
             | RowId::DataFolder
+            | RowId::Credits
             | RowId::CheckUpdates
             | RowId::CrashReports => return Vec::new(),
             RowId::Addon(i) => {
@@ -2732,9 +2744,8 @@ mod tests {
         row(&mut p, RowId::NiteboxAccount);
         assert_eq!(p.views()[p.focus].label, "Guest mode");
         assert!(p.command(Command::Activate).1.is_empty());
-        assert!(p.dialog.is_some(), "explains cloud sync is coming");
-        p.command(Command::Activate);
-        assert!(p.dialog.is_none());
+        let d = p.dialog.clone().expect("sign-in dialog");
+        assert_eq!(d.cloud, Some(CloudStep::Email));
     }
 
     #[test]

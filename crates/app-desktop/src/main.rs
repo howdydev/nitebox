@@ -7,6 +7,7 @@
 
 mod accounts;
 mod art;
+mod builtin;
 mod catalog;
 mod cloud;
 mod crash;

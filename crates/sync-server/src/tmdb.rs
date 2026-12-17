@@ -1,0 +1,776 @@
+//! The built-in Nitebox catalog: a Stremio-compatible add-on (catalogs and
+//! meta, never streams) built from TMDB, so the app's Home rows and title
+//! pages work without Cinemeta and without each user's own TMDB key.
+//!
+//! - `GET /tmdb/manifest.json`
+//! - `GET /tmdb/catalog/{movie|series}/{trending|popular|top|search}[/{extra}].json`
+//!   (`extra`: `genre=…&skip=…&search=…`)
+//! - `GET /tmdb/meta/{movie|series}/{tt…}.json` (series include every episode)
+//!
+//! Ids are IMDb ids (`tt…`), like Cinemeta, so stream add-ons keep working;
+//! titles TMDB has no IMDb id for are left out.
+//!
+//! One app key from the environment (`TMDB_API_KEY`: a v3 API key or a v4
+//! read access token). Every TMDB answer is cached in Postgres
+//! (`tmdb_cache`), and stale answers are served when TMDB is down, so one
+//! key serves every user. Without a key the endpoints answer 503 and the
+//! app falls back to Cinemeta.
+//!
+//! This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+
+use crate::AppState;
+
+const API: &str = "https://api.themoviedb.org/3";
+const IMG: &str = "https://image.tmdb.org/t/p";
+const LANGUAGE: &str = "en-US";
+/// Titles per catalog page (one TMDB page).
+const PAGE: usize = 20;
+
+const HOUR: i64 = 3600;
+const DAY: i64 = 24 * HOUR;
+/// Lists change during the day.
+const LIST_TTL: i64 = 6 * HOUR;
+const DETAILS_TTL: i64 = DAY;
+/// TMDB id <-> IMDb id rarely changes.
+const IDS_TTL: i64 = 30 * DAY;
+/// Rows older than this are deleted by [`cleanup`].
+const KEEP: i64 = 60 * DAY;
+
+pub struct Tmdb {
+    http: reqwest::Client,
+    key: Option<String>,
+}
+
+impl Tmdb {
+    pub fn from_env() -> Self {
+        let key = std::env::var("TMDB_API_KEY")
+            .ok()
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty());
+        if key.is_none() {
+            tracing::warn!("TMDB_API_KEY is not set: the Nitebox catalog is off");
+        }
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("nitebox-sync/", env!("CARGO_PKG_VERSION")))
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_default();
+        Self { http, key }
+    }
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/tmdb/manifest.json", get(manifest))
+        .route("/tmdb/catalog/{type}/{file}", get(catalog))
+        .route("/tmdb/catalog/{type}/{id}/{extra}", get(catalog_extra))
+        .route("/tmdb/meta/{type}/{file}", get(meta))
+}
+
+/// Delete cache rows nobody asked for in a long time.
+pub async fn cleanup(db: &sqlx::PgPool, now: i64) {
+    let _ = sqlx::query("DELETE FROM tmdb_cache WHERE fetched_at < $1")
+        .bind(now - KEEP)
+        .execute(db)
+        .await;
+}
+
+// ---------- errors ----------
+
+#[derive(Debug)]
+enum Error {
+    NoKey,
+    NotFound,
+    BadRequest,
+    Upstream,
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let (status, msg) = match self {
+            Error::NoKey => (StatusCode::SERVICE_UNAVAILABLE, "catalog_off"),
+            Error::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+            Error::BadRequest => (StatusCode::BAD_REQUEST, "bad_request"),
+            Error::Upstream => (StatusCode::BAD_GATEWAY, "tmdb_unavailable"),
+        };
+        with_headers(
+            (status, axum::Json(json!({ "error": msg }))).into_response(),
+            60,
+        )
+    }
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+fn with_headers(mut r: Response, max_age: i64) -> Response {
+    let h = r.headers_mut();
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    if let Ok(v) = HeaderValue::from_str(&format!("public, max-age={max_age}")) {
+        h.insert(header::CACHE_CONTROL, v);
+    }
+    r
+}
+
+fn json_response(body: Value, max_age: i64) -> Response {
+    with_headers(axum::Json(body).into_response(), max_age)
+}
+
+// ---------- cached TMDB requests ----------
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+async fn cache_get(db: &sqlx::PgPool, key: &str) -> Option<(Value, i64)> {
+    let row: Option<(String, i64)> =
+        sqlx::query_as("SELECT body, fetched_at FROM tmdb_cache WHERE key = $1")
+            .bind(key)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| tracing::warn!("tmdb cache: {e}"))
+            .ok()
+            .flatten();
+    let (body, at) = row?;
+    serde_json::from_str(&body).ok().map(|v| (v, at))
+}
+
+async fn cache_put(db: &sqlx::PgPool, key: &str, body: &Value) {
+    let r = sqlx::query(
+        "INSERT INTO tmdb_cache (key, body, fetched_at) VALUES ($1, $2, $3)
+         ON CONFLICT (key) DO UPDATE SET body = EXCLUDED.body, fetched_at = EXCLUDED.fetched_at",
+    )
+    .bind(key)
+    .bind(body.to_string())
+    .bind(now())
+    .execute(db)
+    .await;
+    if let Err(e) = r {
+        tracing::warn!("tmdb cache: {e}");
+    }
+}
+
+/// `GET {API}{path}?{params}`, cached for `ttl` seconds; a stale answer is
+/// used when TMDB fails.
+async fn tmdb(s: &AppState, path: &str, params: &[(&str, &str)], ttl: i64) -> Result<Value> {
+    let Some(key) = s.tmdb.key.as_deref() else {
+        return Err(Error::NoKey);
+    };
+    let mut sorted: Vec<(&str, &str)> = params.to_vec();
+    sorted.sort();
+    let cache_key = format!(
+        "api:{path}?{}",
+        sorted
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("&")
+    );
+    let cached = cache_get(&s.db, &cache_key).await;
+    if let Some((v, at)) = &cached
+        && now() - at < ttl
+    {
+        return Ok(v.clone());
+    }
+
+    // A v4 read access token is a JWT; anything else is a v3 key.
+    let bearer = key.starts_with("eyJ");
+    let mut q: Vec<(&str, &str)> = sorted.clone();
+    if !bearer {
+        q.push(("api_key", key));
+    }
+    let url = reqwest::Url::parse_with_params(&format!("{API}{path}"), &q)
+        .map_err(|_| Error::BadRequest)?;
+    let mut req = s.tmdb.http.get(url);
+    if bearer {
+        req = req.bearer_auth(key);
+    }
+    let fetched = match req.send().await {
+        Ok(r) if r.status() == reqwest::StatusCode::NOT_FOUND => return Err(Error::NotFound),
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
+        Ok(r) => {
+            tracing::warn!(status = %r.status(), path, "tmdb");
+            None
+        }
+        Err(e) => {
+            tracing::warn!(path, "tmdb: {e}");
+            None
+        }
+    };
+    match (fetched, cached) {
+        (Some(v), _) => {
+            cache_put(&s.db, &cache_key, &v).await;
+            Ok(v)
+        }
+        (None, Some((v, _))) => Ok(v),
+        (None, None) => Err(Error::Upstream),
+    }
+}
+
+/// A finished answer of ours, cached so a page is one database read.
+async fn cached_output<F>(s: &AppState, key: &str, ttl: i64, build: F) -> Result<Value>
+where
+    F: std::future::Future<Output = Result<Value>>,
+{
+    let key = format!("out:{key}");
+    let cached = cache_get(&s.db, &key).await;
+    if let Some((v, at)) = &cached
+        && now() - at < ttl
+    {
+        return Ok(v.clone());
+    }
+    match build.await {
+        Ok(v) => {
+            cache_put(&s.db, &key, &v).await;
+            Ok(v)
+        }
+        Err(Error::Upstream) if cached.is_some() => Ok(cached.map(|c| c.0).unwrap_or_default()),
+        Err(e) => Err(e),
+    }
+}
+
+// ---------- types, genres ----------
+
+/// Stremio type -> TMDB media type.
+fn media(type_: &str) -> Result<&'static str> {
+    match type_ {
+        "movie" => Ok("movie"),
+        "series" => Ok("tv"),
+        _ => Err(Error::NotFound),
+    }
+}
+
+const MOVIE_GENRES: &[(u32, &str)] = &[
+    (28, "Action"),
+    (12, "Adventure"),
+    (16, "Animation"),
+    (35, "Comedy"),
+    (80, "Crime"),
+    (99, "Documentary"),
+    (18, "Drama"),
+    (10751, "Family"),
+    (14, "Fantasy"),
+    (36, "History"),
+    (27, "Horror"),
+    (10402, "Music"),
+    (9648, "Mystery"),
+    (10749, "Romance"),
+    (878, "Science Fiction"),
+    (53, "Thriller"),
+    (10752, "War"),
+    (37, "Western"),
+];
+
+const TV_GENRES: &[(u32, &str)] = &[
+    (10759, "Action & Adventure"),
+    (16, "Animation"),
+    (35, "Comedy"),
+    (80, "Crime"),
+    (99, "Documentary"),
+    (18, "Drama"),
+    (10751, "Family"),
+    (10762, "Kids"),
+    (9648, "Mystery"),
+    (10764, "Reality"),
+    (10765, "Sci-Fi & Fantasy"),
+    (10768, "War & Politics"),
+    (37, "Western"),
+];
+
+/// News and talk shows crowd the series lists.
+const TV_EXCLUDED: &str = "10763,10767";
+
+fn genres_for(m: &str) -> &'static [(u32, &'static str)] {
+    if m == "tv" { TV_GENRES } else { MOVIE_GENRES }
+}
+
+fn genre_name(m: &str, id: u64) -> Option<&'static str> {
+    genres_for(m)
+        .iter()
+        .chain(MOVIE_GENRES)
+        .find(|(g, _)| u64::from(*g) == id)
+        .map(|(_, n)| *n)
+}
+
+// ---------- manifest ----------
+
+async fn manifest(State(s): State<AppState>) -> Response {
+    if s.tmdb.key.is_none() {
+        return Error::NoKey.into_response();
+    }
+    let mut catalogs = Vec::new();
+    for (type_, m) in [("movie", "movie"), ("series", "tv")] {
+        let genres: Vec<&str> = genres_for(m).iter().map(|(_, n)| *n).collect();
+        let browse = |id: &str, name: &str, genre: bool| {
+            let mut extra = vec![json!({ "name": "skip" })];
+            if genre {
+                extra.insert(0, json!({ "name": "genre", "options": genres }));
+            }
+            json!({ "type": type_, "id": id, "name": name, "extra": extra })
+        };
+        catalogs.push(browse("trending", "Trending", false));
+        catalogs.push(browse("popular", "Popular", true));
+        catalogs.push(browse("top", "Top rated", true));
+        catalogs.push(json!({
+            "type": type_, "id": "search", "name": "Search",
+            "extra": [{ "name": "search", "isRequired": true }],
+        }));
+    }
+    json_response(
+        json!({
+            "id": "app.nitebox.catalog",
+            "version": env!("CARGO_PKG_VERSION"),
+            "name": "Nitebox",
+            "description": "Movies and series from TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.",
+            "types": ["movie", "series"],
+            "resources": ["catalog", { "name": "meta", "types": ["movie", "series"], "idPrefixes": ["tt"] }],
+            "idPrefixes": ["tt"],
+            "catalogs": catalogs,
+        }),
+        DAY,
+    )
+}
+
+// ---------- catalogs ----------
+
+/// `genre=Action&skip=20` (already without `.json`), percent-decoded.
+fn parse_extra(extra: &str) -> Vec<(String, String)> {
+    extra
+        .split('&')
+        .filter_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            Some((decode(k), decode(v)))
+        })
+        .collect()
+}
+
+fn decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if i + 2 < b.len() => {
+                let hex = |c: u8| (c as char).to_digit(16);
+                match (hex(b[i + 1]), hex(b[i + 2])) {
+                    (Some(h), Some(l)) => {
+                        out.push((h * 16 + l) as u8);
+                        i += 3;
+                        continue;
+                    }
+                    _ => out.push(b'%'),
+                }
+            }
+            b'+' => out.push(b' '),
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+async fn catalog(
+    State(s): State<AppState>,
+    Path((type_, file)): Path<(String, String)>,
+) -> Response {
+    let Some(id) = file.strip_suffix(".json") else {
+        return Error::NotFound.into_response();
+    };
+    respond(build_catalog(&s, &type_, id, &[]).await, LIST_TTL)
+}
+
+async fn catalog_extra(
+    State(s): State<AppState>,
+    Path((type_, id, extra)): Path<(String, String, String)>,
+) -> Response {
+    let Some(extra) = extra.strip_suffix(".json") else {
+        return Error::NotFound.into_response();
+    };
+    respond(
+        build_catalog(&s, &type_, &id, &parse_extra(extra)).await,
+        LIST_TTL,
+    )
+}
+
+fn respond(r: Result<Value>, max_age: i64) -> Response {
+    match r {
+        Ok(mut v) => {
+            v["cacheMaxAge"] = json!(max_age);
+            json_response(v, max_age)
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn build_catalog(
+    s: &AppState,
+    type_: &str,
+    id: &str,
+    extra: &[(String, String)],
+) -> Result<Value> {
+    let m = media(type_)?;
+    let get = |k: &str| {
+        extra
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let skip: usize = get("skip").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let page = (skip / PAGE + 1).min(500).to_string();
+    let genre = match get("genre") {
+        Some(g) => Some(
+            genres_for(m)
+                .iter()
+                .find(|(_, n)| n.eq_ignore_ascii_case(&g))
+                .map(|(i, _)| i.to_string())
+                .ok_or(Error::NotFound)?,
+        ),
+        None => None,
+    };
+    let search = get("search");
+    let key = format!(
+        "catalog:{m}:{id}:{}:{}:{page}",
+        genre.as_deref().unwrap_or(""),
+        search.as_deref().unwrap_or("").to_lowercase()
+    );
+    cached_output(s, &key, LIST_TTL, async {
+        let path;
+        let mut params: Vec<(&str, &str)> = vec![("language", LANGUAGE), ("page", &page)];
+        match id {
+            "trending" => path = format!("/trending/{m}/week"),
+            "popular" | "top" => {
+                path = format!("/discover/{m}");
+                params.push(("include_adult", "false"));
+                if id == "popular" {
+                    params.push(("sort_by", "popularity.desc"));
+                    params.push(("vote_count.gte", if m == "tv" { "20" } else { "50" }));
+                } else {
+                    params.push(("sort_by", "vote_average.desc"));
+                    params.push(("vote_count.gte", if m == "tv" { "300" } else { "1000" }));
+                }
+                if m == "tv" {
+                    params.push(("without_genres", TV_EXCLUDED));
+                }
+                if let Some(g) = &genre {
+                    params.push(("with_genres", g));
+                }
+            }
+            "search" => {
+                let Some(q) = &search else {
+                    return Err(Error::BadRequest);
+                };
+                path = format!("/search/{m}");
+                params.push(("query", q));
+                params.push(("include_adult", "false"));
+            }
+            _ => return Err(Error::NotFound),
+        }
+        let list = tmdb(s, &path, &params, LIST_TTL).await?;
+        let results = list["results"].as_array().cloned().unwrap_or_default();
+        let metas: Vec<Value> = futures_util::stream::iter(results)
+            .map(|r| preview(s, m, type_, r))
+            .buffered(8)
+            .filter_map(|p| async move { p })
+            .collect()
+            .await;
+        Ok(json!({ "metas": metas }))
+    })
+    .await
+}
+
+/// The IMDb id of a TMDB title.
+async fn imdb_id(s: &AppState, m: &str, tmdb_id: u64) -> Option<String> {
+    let v = tmdb(s, &format!("/{m}/{tmdb_id}/external_ids"), &[], IDS_TTL)
+        .await
+        .ok()?;
+    v["imdb_id"]
+        .as_str()
+        .filter(|i| i.starts_with("tt"))
+        .map(str::to_owned)
+}
+
+fn image(path: &Value, size: &str) -> Option<String> {
+    path.as_str()
+        .filter(|p| p.starts_with('/'))
+        .map(|p| format!("{IMG}/{size}{p}"))
+}
+
+fn year(date: &Value) -> Option<String> {
+    date.as_str()
+        .and_then(|d| d.get(..4))
+        .filter(|y| y.chars().all(|c| c.is_ascii_digit()))
+        .map(str::to_owned)
+}
+
+fn title(m: &str, r: &Value) -> String {
+    let k = if m == "tv" { "name" } else { "title" };
+    r[k].as_str().unwrap_or_default().to_owned()
+}
+
+fn first_date(m: &str, r: &Value) -> Value {
+    r[if m == "tv" {
+        "first_air_date"
+    } else {
+        "release_date"
+    }]
+    .clone()
+}
+
+async fn preview(s: &AppState, m: &str, type_: &str, r: Value) -> Option<Value> {
+    let tmdb_id = r["id"].as_u64()?;
+    let name = title(m, &r);
+    if name.is_empty() {
+        return None;
+    }
+    let id = imdb_id(s, m, tmdb_id).await?;
+    let genres: Vec<&str> = r["genre_ids"]
+        .as_array()
+        .map(|g| {
+            g.iter()
+                .filter_map(|x| x.as_u64().and_then(|i| genre_name(m, i)))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(json!({
+        "id": id,
+        "type": type_,
+        "name": name,
+        "poster": image(&r["poster_path"], "w342"),
+        "posterShape": "poster",
+        "background": image(&r["backdrop_path"], "w1280"),
+        "description": r["overview"].as_str().filter(|o| !o.is_empty()),
+        "releaseInfo": year(&first_date(m, &r)),
+        "genres": genres,
+    }))
+}
+
+// ---------- meta ----------
+
+async fn meta(State(s): State<AppState>, Path((type_, file)): Path<(String, String)>) -> Response {
+    let Some(id) = file.strip_suffix(".json") else {
+        return Error::NotFound.into_response();
+    };
+    respond(build_meta(&s, &type_, id).await, DAY)
+}
+
+async fn build_meta(s: &AppState, type_: &str, imdb: &str) -> Result<Value> {
+    let m = media(type_)?;
+    if !imdb.starts_with("tt") || !imdb[2..].chars().all(|c| c.is_ascii_digit()) {
+        return Err(Error::NotFound);
+    }
+    let key = format!("meta:{m}:{imdb}");
+    cached_output(s, &key, DETAILS_TTL, async {
+        let found = tmdb(
+            s,
+            &format!("/find/{imdb}"),
+            &[("external_source", "imdb_id")],
+            IDS_TTL,
+        )
+        .await?;
+        let tmdb_id = found[if m == "tv" {
+            "tv_results"
+        } else {
+            "movie_results"
+        }]
+        .get(0)
+        .and_then(|r| r["id"].as_u64())
+        .ok_or(Error::NotFound)?;
+        let d = tmdb(
+            s,
+            &format!("/{m}/{tmdb_id}"),
+            &[
+                ("language", LANGUAGE),
+                ("append_to_response", "credits,videos,images"),
+                ("include_image_language", "en,null"),
+            ],
+            DETAILS_TTL,
+        )
+        .await?;
+
+        let genres: Vec<&str> = d["genres"]
+            .as_array()
+            .map(|g| g.iter().filter_map(|x| x["name"].as_str()).collect())
+            .unwrap_or_default();
+        let cast: Vec<&str> = d["credits"]["cast"]
+            .as_array()
+            .map(|c| {
+                c.iter()
+                    .take(10)
+                    .filter_map(|p| p["name"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let director: Vec<&str> = if m == "tv" {
+            d["created_by"]
+                .as_array()
+                .map(|c| c.iter().filter_map(|p| p["name"].as_str()).collect())
+                .unwrap_or_default()
+        } else {
+            d["credits"]["crew"]
+                .as_array()
+                .map(|c| {
+                    c.iter()
+                        .filter(|p| p["job"] == "Director")
+                        .filter_map(|p| p["name"].as_str())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let trailers: Vec<Value> = d["videos"]["results"]
+            .as_array()
+            .map(|v| {
+                v.iter()
+                    .filter(|x| x["site"] == "YouTube" && x["type"] == "Trailer")
+                    .filter_map(|x| x["key"].as_str())
+                    .take(3)
+                    .map(|k| json!({ "source": k, "type": "Trailer" }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let logo = d["images"]["logos"]
+            .as_array()
+            .and_then(|l| l.first())
+            .and_then(|l| image(&l["file_path"], "w500"));
+
+        let first = year(&first_date(m, &d));
+        let (release_info, runtime) = if m == "tv" {
+            let ended = matches!(d["status"].as_str(), Some("Ended" | "Canceled"));
+            let last = year(&d["last_air_date"]);
+            let info = match (first, ended, last) {
+                (Some(f), true, Some(l)) if l != f => Some(format!("{f}-{l}")),
+                (Some(f), true, _) => Some(f),
+                (Some(f), false, _) => Some(format!("{f}-")),
+                _ => None,
+            };
+            let rt = d["episode_run_time"]
+                .as_array()
+                .and_then(|r| r.first())
+                .and_then(Value::as_u64)
+                .filter(|n| *n > 0)
+                .map(|n| format!("{n} min"));
+            (info, rt)
+        } else {
+            let rt = d["runtime"]
+                .as_u64()
+                .filter(|n| *n > 0)
+                .map(|n| format!("{n} min"));
+            (first, rt)
+        };
+
+        let videos = if m == "tv" {
+            episodes(s, tmdb_id, imdb, &d).await
+        } else {
+            Vec::new()
+        };
+
+        Ok(json!({
+            "meta": {
+                "id": imdb,
+                "type": type_,
+                "name": title(m, &d),
+                "poster": image(&d["poster_path"], "w500"),
+                "background": image(&d["backdrop_path"], "original"),
+                "logo": logo,
+                "description": d["overview"].as_str().filter(|o| !o.is_empty()),
+                "releaseInfo": release_info,
+                "runtime": runtime,
+                "genres": genres,
+                "cast": cast,
+                "director": director,
+                "trailers": trailers,
+                "videos": videos,
+            }
+        }))
+    })
+    .await
+}
+
+/// Every episode of every season (specials left out), ids `tt…:S:E`.
+async fn episodes(s: &AppState, tmdb_id: u64, imdb: &str, d: &Value) -> Vec<Value> {
+    let seasons: Vec<u64> = d["seasons"]
+        .as_array()
+        .map(|ss| {
+            ss.iter()
+                .filter(|x| x["episode_count"].as_u64().unwrap_or(0) > 0)
+                .filter_map(|x| x["season_number"].as_u64())
+                .filter(|n| *n > 0)
+                .take(100)
+                .collect()
+        })
+        .unwrap_or_default();
+    let ended = matches!(d["status"].as_str(), Some("Ended" | "Canceled"));
+    let ttl = if ended { 7 * DAY } else { DETAILS_TTL };
+    let pages: Vec<Option<Value>> = futures_util::stream::iter(seasons)
+        .map(|n| async move {
+            tmdb(
+                s,
+                &format!("/tv/{tmdb_id}/season/{n}"),
+                &[("language", LANGUAGE)],
+                ttl,
+            )
+            .await
+            .ok()
+        })
+        .buffered(6)
+        .collect()
+        .await;
+    let mut out = Vec::new();
+    for season in pages.into_iter().flatten() {
+        let Some(eps) = season["episodes"].as_array() else {
+            continue;
+        };
+        for e in eps {
+            let (Some(sn), Some(en)) = (e["season_number"].as_u64(), e["episode_number"].as_u64())
+            else {
+                continue;
+            };
+            let released = e["air_date"]
+                .as_str()
+                .filter(|a| a.len() == 10)
+                .map(|a| format!("{a}T00:00:00.000Z"));
+            out.push(json!({
+                "id": format!("{imdb}:{sn}:{en}"),
+                "title": e["name"].as_str().unwrap_or_default(),
+                "season": sn,
+                "episode": en,
+                "released": released,
+                "thumbnail": image(&e["still_path"], "w300"),
+                "overview": e["overview"].as_str().filter(|o| !o.is_empty()),
+            }));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_is_decoded() {
+        assert_eq!(
+            parse_extra("genre=Science%20Fiction&skip=40"),
+            vec![
+                ("genre".into(), "Science Fiction".into()),
+                ("skip".into(), "40".into())
+            ]
+        );
+        assert_eq!(decode("a%2"), "a%2");
+        assert_eq!(decode("Action%20%26%20Adventure"), "Action & Adventure");
+    }
+}
