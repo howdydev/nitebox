@@ -192,6 +192,8 @@ pub struct SubtitleStyle {
     /// `#RRGGBB` or `#RRGGBBAA`.
     pub color: String,
     pub border: SubtitleBorder,
+    /// Outline, or box colour with [`SubtitleBorder::Box`]: mpv colour,
+    /// `#RRGGBB` or `#AARRGGBB` (alpha first).
     pub border_color: String,
     pub border_size: f32,
     /// Lift from the bottom edge, mpv `sub-margin-y`.

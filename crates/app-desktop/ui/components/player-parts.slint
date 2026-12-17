@@ -1,5 +1,5 @@
 import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion, Elevation, Theme } from "../theme/tokens.slint";
-import { PanelItem, StatLine, FocusState, FocusScopeId } from "../theme/types.slint";
+import { PanelItem, StatLine, FocusState, FocusScopeId, PlayerBridge } from "../theme/types.slint";
 import { Icon } from "icons.slint";
 import { Button } from "buttons.slint";
 import { FocusRingFrame } from "focus-ring.slint";
@@ -276,13 +276,21 @@ export component TrackPanel inherits Rectangle {
             border-radius: Radius.md;
             background: self.focused ? Palette.text : (t.has-hover ? #ffffff14 : transparent);
             animate background { duration: Motion.fast; }
+            // Under the row, so the adjustment arrows get their own clicks.
+            t := TouchArea {
+                mouse-cursor: pointer;
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !focused) { FocusState.hover(FocusScopeId.panel, i, 0); }
+                }
+                clicked => { FocusState.activate(FocusScopeId.panel, i, 0); }
+            }
             row := HorizontalLayout {
                 padding-left: Space.md;
                 padding-right: Space.md;
                 padding-top: Space.xs;
                 padding-bottom: Space.xs;
                 spacing: Space.md;
-                VerticalLayout {
+                if !item.stepper: VerticalLayout {
                     alignment: center;
                     width: Sizes.icon-sm;
                     Icon {
@@ -301,20 +309,60 @@ export component TrackPanel inherits Rectangle {
                         color: focused ? Palette.on-light : Palette.text;
                         overflow: elide;
                     }
-                    if item.detail != "": Text {
+                    if item.detail != "" && !item.stepper: Text {
                         text: item.detail;
                         font-size: Type.caption;
                         color: focused ? Palette.surface-hi : Palette.text-mute;
                         overflow: elide;
                     }
                 }
-            }
-            t := TouchArea {
-                mouse-cursor: pointer;
-                pointer-event(e) => {
-                    if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !focused) { FocusState.hover(FocusScopeId.panel, i, 0); }
+                // Adjustments: ‹ value › on the right. The arrows step the
+                // value; a click elsewhere on the row steps it forward.
+                if item.stepper && item.detail != "": HorizontalLayout {
+                    spacing: Space.xxs;
+                    alignment: end;
+                    Rectangle {
+                        width: Sizes.icon-sm * 1.6;
+                        border-radius: self.width / 2;
+                        background: left-arrow.has-hover ? (focused ? #00000022 : #ffffff22) : transparent;
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: "chevron-left";
+                            size: Sizes.icon-sm;
+                            color: focused ? Palette.on-light : Palette.text-dim;
+                        }
+                        left-arrow := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { PlayerBridge.panel-step(i, -1); }
+                        }
+                    }
+                    Text {
+                        text: item.detail;
+                        min-width: 120px * Theme.s;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        font-size: Type.body;
+                        font-weight: item.selected ? Type.semibold : Type.regular;
+                        color: focused ? Palette.on-light : (item.selected ? Palette.accent : Palette.text-dim);
+                    }
+                    Rectangle {
+                        width: Sizes.icon-sm * 1.6;
+                        border-radius: self.width / 2;
+                        background: right-arrow.has-hover ? (focused ? #00000022 : #ffffff22) : transparent;
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: "chevron-right";
+                            size: Sizes.icon-sm;
+                            color: focused ? Palette.on-light : Palette.text-dim;
+                        }
+                        right-arrow := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { PlayerBridge.panel-step(i, 1); }
+                        }
+                    }
                 }
-                clicked => { FocusState.activate(FocusScopeId.panel, i, 0); }
             }
         }
     }

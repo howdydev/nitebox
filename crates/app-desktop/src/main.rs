@@ -128,6 +128,8 @@ struct App {
     was_minimized: bool,
     /// The window was fullscreen at the last tick.
     last_full: Option<bool>,
+    /// Window geometry to go back to after picture-in-picture.
+    pip_restore: Option<PipRestore>,
     /// The detail page, over the home screen.
     detail: Option<Detail>,
     /// Episode thumbnails for the detail page, by episode index.
@@ -994,6 +996,20 @@ impl App {
     }
 
     fn load_url(&mut self, url: &str, opts: LoadOptions) {
+        // mpv keeps speed, delays, zoom etc. between files: make it match
+        // what this session shows (defaults for a new title).
+        if let Some(s) = &self.session {
+            for e in s.player_props() {
+                let r = match e {
+                    Effect::SetSpeed(v) => self.player.set_speed(v),
+                    Effect::SetProp(k, v) => self.player.set_string(k, &v),
+                    _ => Ok(()),
+                };
+                if let Err(e) = r {
+                    tracing::debug!("{e}");
+                }
+            }
+        }
         self.loaded = false;
         self.subs_searched = false;
         self.last_paused = None;
@@ -1014,6 +1030,75 @@ impl App {
         }
     }
 
+    /// Enter or leave picture-in-picture: a small, frameless, always-on-top
+    /// window in the bottom-right corner of the screen. The frame, topmost
+    /// flag and minimum size follow `PlayerView.pip` in app.slint; the size
+    /// change waits a moment so the smaller minimum size applies first.
+    fn set_pip(&mut self, ui: &AppWindow, on: bool) {
+        let w = ui.window();
+        if on {
+            if self.pip_restore.is_none() {
+                self.pip_restore = Some(PipRestore {
+                    position: w.position(),
+                    size: w.size(),
+                    maximized: w.is_maximized(),
+                    fullscreen: w.is_fullscreen(),
+                });
+            }
+            if w.is_fullscreen() {
+                set_fullscreen(ui, false);
+            }
+            w.set_maximized(false);
+        }
+        let restore = if on { None } else { self.pip_restore.take() };
+        if !on && restore.is_none() {
+            return;
+        }
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(120), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let w = ui.window();
+            match restore {
+                None => {
+                    use slint::winit_030::WinitWindowAccessor;
+                    let scale = w.scale_factor();
+                    let size = slint::PhysicalSize::new(
+                        (PIP_WIDTH * scale).round() as u32,
+                        (PIP_WIDTH * 9.0 / 16.0 * scale).round() as u32,
+                    );
+                    let corner = w
+                        .with_winit_window(|ww| {
+                            ww.current_monitor().map(|m| {
+                                let (p, sz) = (m.position(), m.size());
+                                let margin = (24.0 * scale) as i32;
+                                // Clear of a bottom taskbar.
+                                let taskbar = (56.0 * scale) as i32;
+                                slint::PhysicalPosition::new(
+                                    p.x + sz.width as i32 - size.width as i32 - margin,
+                                    p.y + sz.height as i32 - size.height as i32 - margin - taskbar,
+                                )
+                            })
+                        })
+                        .flatten();
+                    w.set_size(size);
+                    if let Some(p) = corner {
+                        w.set_position(p);
+                    }
+                }
+                Some(r) => {
+                    if r.fullscreen {
+                        set_fullscreen(&ui, true);
+                    } else if r.maximized {
+                        w.set_maximized(true);
+                    } else {
+                        w.set_size(r.size);
+                        w.set_position(r.position);
+                    }
+                }
+            }
+        });
+    }
+
     fn leave_player(&mut self, ui: &AppWindow) {
         if let Some(s) = &self.session
             && s.live
@@ -1031,6 +1116,9 @@ impl App {
             let _ = self.devices.send(devices::Request::SyncSoon);
         }
         self.session = None;
+        if self.pip_restore.is_some() {
+            self.set_pip(ui, false);
+        }
         set_awake(false);
         if std::mem::take(&mut self.cursor_hidden) {
             use slint::winit_030::WinitWindowAccessor;
@@ -2522,6 +2610,11 @@ impl App {
                 }
                 Effect::SetAudioTrack(id) => self.player.set_audio_track(id),
                 Effect::SetSubtitleTrack(id) => self.player.set_subtitle_track(id),
+                Effect::SetProp(k, v) => self.player.set_string(k, &v),
+                Effect::SetPip(on) => {
+                    self.set_pip(ui, on);
+                    Ok(())
+                }
                 Effect::PickSource(i) => {
                     if let Some(s) = self.session.as_mut() {
                         let position = s.position;
@@ -2812,22 +2905,77 @@ impl App {
             .get(s.audio)
             .cloned()
             .unwrap_or_else(session::Track::off);
-        [
+        // Pixel format and transfer (pq / hlg = HDR).
+        let format = match (get("video-params/pixelformat"), get("video-params/gamma")) {
+            (Some(f), Some(g)) => {
+                let hdr = match g.as_str() {
+                    "pq" => " · HDR10 (PQ)",
+                    "hlg" => " · HLG",
+                    _ => "",
+                };
+                format!("{f}{hdr}")
+            }
+            (Some(f), None) => f,
+            _ => "yuv420p10 · HDR10 (mock)".into(),
+        };
+        let audio_codec = get("audio-codec-name").unwrap_or_default();
+        let buffer = get("demuxer-cache-duration")
+            .and_then(|b| b.parse::<f64>().ok())
+            .map_or_else(|| "—".into(), |b| format!("{b:.0} s ahead"));
+        let source = s
+            .sources
+            .get(s.source)
+            .map(|(l, d)| {
+                if d.is_empty() {
+                    l.clone()
+                } else {
+                    format!("{l} · {d}")
+                }
+            })
+            .unwrap_or_else(|| "—".into());
+        let mut lines = vec![
             ("Resolution", res),
             ("Frame rate", fps),
             ("Video codec", codec),
+            ("Format", format),
             ("Hardware dec.", hwdec),
             ("Dropped", dropped),
             ("Bitrate", bitrate),
-            ("Audio", format!("{} · {}", audio.label, audio.detail)),
+            ("Buffer", buffer),
+            (
+                "Audio",
+                if audio_codec.is_empty() {
+                    format!("{} · {}", audio.label, audio.detail)
+                } else {
+                    format!("{} · {audio_codec}", audio.label)
+                },
+            ),
+            ("Source", source),
             ("Speed", session::speed_label(session::SPEEDS[s.speed])),
-        ]
-        .into_iter()
-        .map(|(l, v)| StatLine {
-            label: l.into(),
-            value: v.into(),
-        })
-        .collect()
+        ];
+        // Adjustments that differ from the defaults.
+        for (label, value, changed) in s.adjust.rows() {
+            if changed {
+                lines.push((
+                    match label.as_str() {
+                        "Aspect ratio" => "Aspect",
+                        "Subtitle size" => "Sub size",
+                        "Subtitle position" => "Sub position",
+                        "Subtitle delay" => "Sub delay",
+                        "Audio delay" => "Audio delay",
+                        _ => "Zoom",
+                    },
+                    value,
+                ));
+            }
+        }
+        lines
+            .into_iter()
+            .map(|(l, v)| StatLine {
+                label: l.into(),
+                value: v.into(),
+            })
+            .collect()
     }
 
     fn render_player(&self, ui: &AppWindow) {
@@ -2857,6 +3005,7 @@ impl App {
             Panel::Subtitles => "Subtitles",
             Panel::Speed => "Playback speed",
             Panel::Sources => "Sources",
+            Panel::Adjust => "Picture & subtitles",
         };
         let panel_items: Vec<PanelItem> = s
             .panel_items()
@@ -2865,6 +3014,7 @@ impl App {
                 label: label.into(),
                 detail: detail.into(),
                 selected,
+                stepper: s.panel == Panel::Adjust,
             })
             .collect();
         let chapters: Vec<f32> = s.chapters().into_iter().map(|c| c as f32).collect();
@@ -2925,7 +3075,9 @@ impl App {
                 Panel::Subtitles => 2,
                 Panel::Speed => 3,
                 Panel::Sources => 4,
+                Panel::Adjust => 5,
             },
+            pip: s.pip,
             panel_title: panel_title.into(),
             panel_items: ModelRc::new(VecModel::from(panel_items)),
             subtitle_label: sub.into(),
@@ -3075,6 +3227,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         prefs: Prefs::of(&services.settings()),
         was_minimized: false,
         last_full: None,
+        pip_restore: None,
         detail: None,
         detail_thumbs: HashMap::new(),
         thumbs_requested: HashSet::new(),
@@ -3391,6 +3544,23 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
         let a = app.clone();
+        pb.on_panel_step(move |item, dir| {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                a.with_session(|s| s.step_panel(item.max(0) as usize, dir.signum()));
+            }
+        });
+        let a = app.clone();
+        pb.on_pip_drag(move || {
+            if let Ok(a) = a.try_borrow()
+                && let Some(ui) = a.ui()
+            {
+                use slint::winit_030::WinitWindowAccessor;
+                if let Some(Err(e)) = ui.window().with_winit_window(|w| w.drag_window()) {
+                    tracing::debug!("drag: {e}");
+                }
+            }
+        });
+        let a = app.clone();
         pb.on_scrubbing(move |on| {
             if let Ok(mut a) = a.try_borrow_mut() {
                 a.with_session(|s| {
@@ -3680,6 +3850,18 @@ fn set_fullscreen(ui: &AppWindow, on: bool) {
 
 fn toggle_fullscreen(ui: &AppWindow) {
     set_fullscreen(ui, !ui.window().is_fullscreen());
+}
+
+/// Width of the picture-in-picture window, logical pixels (16:9).
+const PIP_WIDTH: f32 = 480.0;
+
+/// The window before picture-in-picture.
+#[derive(Debug, Clone, Copy)]
+struct PipRestore {
+    position: slint::PhysicalPosition,
+    size: slint::PhysicalSize,
+    maximized: bool,
+    fullscreen: bool,
 }
 
 /// Settings the player tick needs.

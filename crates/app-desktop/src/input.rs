@@ -25,6 +25,10 @@ pub enum Command {
     Audio,
     NextEpisode,
     Stats,
+    /// Picture & subtitle adjustments panel (V).
+    Adjust,
+    /// Picture-in-picture (P).
+    Pip,
     /// Options for the focused item (context menu). Play / pause in the player.
     Menu,
 }
@@ -47,6 +51,8 @@ impl From<NavKey> for Command {
             NavKey::Audio => Self::Audio,
             NavKey::NextEpisode => Self::NextEpisode,
             NavKey::Stats => Self::Stats,
+            NavKey::Adjust => Self::Adjust,
+            NavKey::Pip => Self::Pip,
             NavKey::Menu => Self::Menu,
         }
     }

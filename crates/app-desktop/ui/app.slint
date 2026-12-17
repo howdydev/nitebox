@@ -21,8 +21,13 @@ export component AppWindow inherits Window {
     icon: @image-url("../assets/ardeo-256.png");
     preferred-width: 1280px;
     preferred-height: 720px;
-    min-width: 960px;
-    min-height: 540px;
+    // Picture-in-picture shrinks this window to a small always-on-top,
+    // frameless player.
+    property <bool> pip: root.player-open && root.player.pip;
+    min-width: root.pip ? 256px : 960px;
+    min-height: root.pip ? 144px : 540px;
+    always-on-top: root.pip;
+    no-frame: root.pip;
     background: #000000;
 
     // Home.
@@ -111,6 +116,8 @@ export component AppWindow inherits Window {
             if (event.text == "a" || event.text == "A") { return root.key(NavKey.audio) ? accept : reject; }
             if (event.text == "n" || event.text == "N") { return root.key(NavKey.next-episode) ? accept : reject; }
             if (event.text == "i" || event.text == "I") { return root.key(NavKey.stats) ? accept : reject; }
+            if (root.player-open && (event.text == "v" || event.text == "V")) { return root.key(NavKey.adjust) ? accept : reject; }
+            if (root.player-open && (event.text == "p" || event.text == "P")) { return root.key(NavKey.pip) ? accept : reject; }
             if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) { return root.key(NavKey.menu) ? accept : reject; }
             reject
         }
