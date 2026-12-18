@@ -5,3 +5,8 @@ target/
 app-config.toml
 .deps/
 dist/
+
+# Flatpak (generated / build output)
+packaging/flatpak/cargo-sources.json
+build-flatpak/
+.flatpak-builder/
