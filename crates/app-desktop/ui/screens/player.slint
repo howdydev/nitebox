@@ -69,6 +69,22 @@ export component PlayerScreen inherits Rectangle {
         }
     }
 
+    // ExoPlayer subtitles (mpv draws its own into the video).
+    if root.view.subtitle-text != "": Text {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - (root.shown ? bottom.preferred-height : parent.height * 0.07);
+        width: parent.width * 0.8;
+        text: root.view.subtitle-text;
+        font-size: Type.body-lg * 1.2;
+        font-weight: 600;
+        color: #ffffff;
+        stroke: #000000;
+        stroke-width: 3px;
+        stroke-style: outside;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+
     // Prompts live outside the overlay so they show even when it is hidden.
     // They sit above the title block, aligned right.
     property <length> prompt-bottom: root.shown ? bottom.preferred-height + Space.md : Space.xxl;
@@ -474,6 +490,28 @@ export component PlayerScreen inherits Rectangle {
                 color: Palette.text;
                 vertical-alignment: center;
             }
+        }
+    }
+
+    // Short notice after a quick change (subtitle timing, night mode).
+    notice := Rectangle {
+        property <length> pad: root.pip ? 8px : Space.md;
+        x: (root.width - self.width) / 2;
+        y: root.pip ? 10px : Space.xxl;
+        width: notice-text.preferred-width + self.pad * 3;
+        height: notice-text.preferred-height + self.pad * 2;
+        border-radius: self.height / 2;
+        background: Palette.ink.with-alpha(0.8);
+        opacity: root.view.notice-flash ? 1 : 0;
+        animate opacity { duration: Motion.fast; }
+        visible: self.opacity > 0.01;
+        notice-text := Text {
+            text: root.view.notice;
+            font-size: root.pip ? 12px : Type.label;
+            font-weight: Type.semibold;
+            color: Palette.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 

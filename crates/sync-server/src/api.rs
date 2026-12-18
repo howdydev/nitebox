@@ -24,6 +24,8 @@
 //! - `PUT /v1/blobs/{kind}` with `If-Match: "<version>"` (`"0"` to create):
 //!   200 `{version}`, or 412 if another device wrote first (fetch, merge,
 //!   retry).
+//!   (`kind`: library, settings, addons, secrets, keys, keys_pw, or
+//!   `library-<profile id>` for another profile's library)
 //! - `DELETE /v1/blobs/{kind}`: 204 (also if there was none). Used to start
 //!   fresh after a password reset without the recovery key.
 //! - `GET /v1/devices`, `DELETE /v1/devices/{id}`.
@@ -711,8 +713,15 @@ async fn logout(State(st): State<AppState>, me: Authed) -> ApiResult<StatusCode>
 
 // ---------- blobs ----------
 
+/// `library-<id>`: another profile's library (id: 1-16 letters / digits).
+fn profile_library(kind: &str) -> bool {
+    kind.strip_prefix("library-").is_some_and(|id| {
+        !id.is_empty() && id.len() <= 16 && id.chars().all(|c| c.is_ascii_alphanumeric())
+    })
+}
+
 fn check_kind(kind: &str) -> ApiResult<()> {
-    if KINDS.contains(&kind) {
+    if KINDS.contains(&kind) || profile_library(kind) {
         Ok(())
     } else {
         Err(ApiError(StatusCode::NOT_FOUND, "unknown_kind"))

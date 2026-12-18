@@ -348,11 +348,19 @@ pub struct JavaHelper(
     std::cell::OnceCell<i64>,
 );
 
+static DEX_CLASS_LOADER: OnceLock<jni::refs::Global<JClassLoader<'static>>> = OnceLock::new();
+
+/// Nitebox: the class loader of the helper's dex (which also holds
+/// NiteboxExo and Media3), as a raw global reference; None before the
+/// helper is loaded.
+pub fn helper_class_loader() -> Option<i64> {
+    DEX_CLASS_LOADER.get().map(|g| g.as_raw() as i64)
+}
+
 fn get_helper_class_loader(
     env: &mut Env,
     native_activity: &AndroidActivity<'_>,
 ) -> Result<&'static JClassLoader<'static>, jni::errors::Error> {
-    static DEX_CLASS_LOADER: OnceLock<jni::refs::Global<JClassLoader<'static>>> = OnceLock::new();
 
     fn build_dex_class_loader<'local>(
         env: &mut Env<'local>,

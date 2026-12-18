@@ -521,6 +521,7 @@ public class SlintAndroidJavaHelper {
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT);
         mActivity.addContentView(video, params);
+        NiteboxExo.attach(mActivity, video);
     }
 
     public static native void videoSurface(Object surface);

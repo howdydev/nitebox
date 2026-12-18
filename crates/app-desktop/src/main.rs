@@ -14,6 +14,7 @@ mod crash;
 mod detail;
 mod discord;
 mod discover;
+mod engine;
 mod experimental;
 mod extras;
 mod focus;
@@ -87,7 +88,7 @@ struct App {
     entry_dialog: Option<String>,
     ui: slint::Weak<AppWindow>,
     home: Home,
-    player: Player,
+    player: engine::Engine,
     /// Development only: the video the `--mock` catalog plays (or a URL
     /// given on the command line). Normal runs have none: every title plays
     /// through its add-on sources.
@@ -483,6 +484,9 @@ impl App {
         let Some(it) = self.home.item(item).cloned() else {
             return;
         };
+        if url.is_none() && self.open_collection(ui, &it) {
+            return;
+        }
         // A series without a chosen episode: pick one on its page first.
         if url.is_none() && episode.is_none() && matches!(it.kind, catalog::Kind::Series { .. }) {
             self.open_detail(ui, item, None, None);
@@ -499,7 +503,7 @@ impl App {
                 let mut session =
                     Session::new(it.title.to_owned(), String::new(), Vec::new(), None, 0.0);
                 session.live = true;
-                session.opts = self.session_options();
+                session.set_options(self.session_options());
                 session.set_status(
                     Some(
                         "No source for this title. Install a stream add-on in Settings > Add-ons."
@@ -531,7 +535,7 @@ impl App {
             index,
             mock_duration,
         );
-        session.opts = self.session_options();
+        session.set_options(self.session_options());
         self.session = Some(session);
         self.playing_item = item;
         self.last_tick = Instant::now();
@@ -563,7 +567,7 @@ impl App {
         let mut session = Session::new(it.title.to_owned(), line, Vec::new(), None, 0.0);
         session.live = true;
         session.duration = 0.0;
-        session.opts = self.session_options();
+        session.set_options(self.session_options());
         session.set_status(Some("Finding sources…".into()), false);
         self.session = Some(session);
         self.playing_item = item;
@@ -673,6 +677,14 @@ impl App {
                     self.services.update_settings(|s| *s = new.clone());
                     apply_player_settings(&self.player, &new);
                     self.prefs = Prefs::of(&new);
+                    if let Some(s) = self.session.as_mut()
+                        && s.adjust.night != new.playback.night_mode
+                    {
+                        s.adjust.night = new.playback.night_mode;
+                        let _ = self
+                            .player
+                            .set_string("af", night_af(new.playback.night_mode));
+                    }
                     if engine {
                         let _ = self.play.send(playback::Request::Reconfigure);
                     }
@@ -927,7 +939,7 @@ impl App {
         let mut session = Session::new(title.clone(), "Link".into(), Vec::new(), None, 0.0);
         session.live = true;
         session.duration = 0.0;
-        session.opts = self.session_options();
+        session.set_options(self.session_options());
         session.set_status(Some("Opening…".into()), false);
         self.session = Some(session);
         self.last_tick = Instant::now();
@@ -1279,6 +1291,7 @@ impl App {
             next_episode_prompt: p.next_episode_prompt,
             autoplay_next: p.autoplay_next,
             countdown: f64::from(p.autoplay_countdown_secs),
+            night_mode: p.night_mode,
         }
     }
 
@@ -1295,6 +1308,7 @@ impl App {
                 let r = match e {
                     Effect::SetSpeed(v) => self.player.set_speed(v),
                     Effect::SetProp(k, v) => self.player.set_string(k, &v),
+                    Effect::SetNightMode(on) => self.player.set_string("af", night_af(on)),
                     _ => Ok(()),
                 };
                 if let Err(e) = r {
@@ -1307,7 +1321,12 @@ impl App {
         self.subs_searched = false;
         self.last_paused = None;
         self.track_sig = (usize::MAX, usize::MAX);
-        if self.renderer_ready.get() {
+        #[cfg(target_os = "android")]
+        self.player.choose(
+            self.services.settings().playback.android_player
+                == mp_core::settings::settings::AndroidPlayer::Exo,
+        );
+        if self.renderer_ready.get() || self.player.is_exo() {
             if let Err(e) = self.player.load_with(url, &opts) {
                 tracing::error!("load {url}: {e}");
             }
@@ -1503,6 +1522,9 @@ impl App {
         let Some(it) = self.home.item(item).cloned() else {
             return;
         };
+        if self.open_collection(ui, &it) {
+            return;
+        }
         let mut d = Detail::new(&it, episode, progress);
         self.detail_thumbs.clear();
         self.thumbs_requested.clear();
@@ -1568,6 +1590,33 @@ impl App {
     }
 
     // ---- Discover / See all -------------------------------------------------
+
+    /// A "Collections" card: show that film series in watch order (the
+    /// built-in catalog's `collection` list in Discover). False for any
+    /// other title.
+    fn open_collection(&mut self, ui: &AppWindow, it: &catalog::Item) -> bool {
+        let Some(label) = it
+            .source
+            .as_ref()
+            .and_then(|(_, id)| builtin::collection_of(id))
+            .map(str::to_owned)
+        else {
+            return false;
+        };
+        let src = self
+            .home
+            .sources
+            .iter()
+            .position(|s| s.addon_id == builtin::ID && s.id == builtin::COLLECTION_CATALOG);
+        if src.is_none() {
+            return false;
+        }
+        if self.discover.is_some() {
+            self.close_discover(ui);
+        }
+        self.open_discover(ui, src, Some(it.title.clone()), Some(label));
+        true
+    }
 
     fn open_discover(
         &mut self,
@@ -2948,6 +2997,14 @@ impl App {
                 Effect::SetAudioTrack(id) => self.player.set_audio_track(id),
                 Effect::SetSubtitleTrack(id) => self.player.set_subtitle_track(id),
                 Effect::SetProp(k, v) => self.player.set_string(k, &v),
+                Effect::SetNightMode(on) => {
+                    // Remember it for next time (Settings > Audio & subtitles).
+                    if self.services.settings().playback.night_mode != on {
+                        self.services
+                            .update_settings(|s| s.playback.night_mode = on);
+                    }
+                    self.player.set_string("af", night_af(on))
+                }
                 Effect::SetPip(on) => {
                     self.set_pip(ui, on);
                     Ok(())
@@ -3093,6 +3150,12 @@ impl App {
     /// A stream that never started: the render context's error, or the
     /// last errors in mpv's log.
     fn why_not_playing(&self) -> String {
+        if self.player.is_exo() {
+            return match self.player.exo_error() {
+                Some(e) => format!("The video couldn't play: {e}"),
+                None => "The video didn't start in time.".into(),
+            };
+        }
         if !self.renderer_ready.get() {
             let detail = self
                 .render_error
@@ -3377,6 +3440,7 @@ impl App {
                         "Subtitle position" => "Sub position",
                         "Subtitle delay" => "Sub delay",
                         "Audio delay" => "Audio delay",
+                        "Night mode" => "Night mode",
                         _ => "Zoom",
                     },
                     value,
@@ -3494,6 +3558,8 @@ impl App {
             pip: s.pip,
             window_buttons: !cfg!(target_os = "android"),
             volume_flash: s.volume_flash > 0.0,
+            notice: s.notice.clone().into(),
+            notice_flash: s.notice_flash > 0.0,
             panel_title: panel_title.into(),
             panel_items: ModelRc::new(VecModel::from(panel_items)),
             subtitle_label: sub.into(),
@@ -3507,6 +3573,7 @@ impl App {
                 .into(),
             status: s.status.clone().unwrap_or_default().into(),
             status_error: s.status_error,
+            subtitle_text: self.player.subtitle_text().into(),
         });
 
         if s.panel != Panel::None {
@@ -3564,10 +3631,17 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.global::<Theme>().set_lite(
         cfg!(target_os = "android") || std::env::var("NITEBOX_LITE").is_ok_and(|v| v == "1"),
     );
+    ui.global::<HomeBridge>()
+        .set_window_buttons(!cfg!(target_os = "android"));
     let player = Player::new()?;
     // Android TV: mpv draws into the native video layer when it exists.
     #[cfg(target_os = "android")]
     android::set_video_player(&player);
+    #[cfg(target_os = "android")]
+    android::video_layer_use_mpv(
+        services.settings().playback.android_player
+            == mp_core::settings::settings::AndroidPlayer::Mpv,
+    );
     // mpv writes its own log here (rewritten each launch); a stream that
     // never starts is explained from it.
     if let Err(e) = player.set_string("log-file", &mpv_log_file().to_string_lossy()) {
@@ -3579,7 +3653,8 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = player.set_string("tls-ca-file", &ca.to_string_lossy());
         let _ = player.set_string("tls-verify", "yes");
     }
-    apply_player_settings(&player, &services.settings());
+    let engine = engine::Engine::new(player.clone());
+    apply_player_settings(&engine, &services.settings());
     let (play_tx, play_rx) = playback::spawn(services.clone());
     let (accounts_tx, accounts_rx) = accounts::spawn(services.clone());
     let (cloud_tx, cloud_rx) = cloud::spawn(services.clone());
@@ -3647,7 +3722,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Rc::new(RefCell::new(App {
         ui: ui.as_weak(),
         home,
-        player: player.clone(),
+        player: engine,
         current_url: video_url.clone().unwrap_or_default(),
         video_url,
         pending_url: pending_url.clone(),
@@ -4452,6 +4527,11 @@ impl PipGeometry {
     }
 }
 
+/// mpv `af` value for night mode on / off.
+fn night_af(on: bool) -> &'static str {
+    if on { session::NIGHT_FILTER } else { "" }
+}
+
 /// The window before picture-in-picture.
 #[derive(Debug, Clone, Copy)]
 struct PipRestore {
@@ -4523,7 +4603,7 @@ fn mpv_log_file() -> std::path::PathBuf {
     sources::data_dir().join("mpv.log")
 }
 
-fn apply_player_settings(player: &Player, settings: &mp_core::settings::Settings) {
+fn apply_player_settings(player: &engine::Engine, settings: &mp_core::settings::Settings) {
     use mp_core::settings::settings::SubtitleBorder;
     let st = &settings.subtitles.style;
     let mut opts: Vec<(&str, String)> = vec![

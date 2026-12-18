@@ -130,6 +130,8 @@ export component AppWindow inherits Window {
             if (event.text == "i" || event.text == "I") { return root.key(NavKey.stats) ? accept : reject; }
             if (root.player-open && (event.text == "v" || event.text == "V")) { return root.key(NavKey.adjust) ? accept : reject; }
             if (root.player-open && (event.text == "p" || event.text == "P")) { return root.key(NavKey.pip) ? accept : reject; }
+            if (root.player-open && (event.text == "g" || event.text == "G")) { return root.key(NavKey.sub-earlier) ? accept : reject; }
+            if (root.player-open && (event.text == "h" || event.text == "H")) { return root.key(NavKey.sub-later) ? accept : reject; }
             if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) { return root.key(NavKey.menu) ? accept : reject; }
             reject
         }

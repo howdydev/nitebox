@@ -120,13 +120,18 @@ mod video_layer {
     struct State {
         surface: Option<i64>,
         player: Option<mp_core::player::Player>,
+        /// mpv owns the layer (false while ExoPlayer uses it).
+        mpv: bool,
     }
 
     static STATE: Mutex<State> = Mutex::new(State {
         surface: None,
         player: None,
+        mpv: false,
     });
     static ACTIVE: AtomicBool = AtomicBool::new(false);
+    /// ExoPlayer is the engine: its video is on the layer too.
+    static EXO: AtomicBool = AtomicBool::new(false);
 
     fn attach(p: &mp_core::player::Player, wid: i64) {
         // As mpv-android's BaseMPVView.surfaceCreated: wid, then
@@ -162,8 +167,8 @@ mod video_layer {
     fn on_surface(surface: Option<i64>) {
         let mut s = STATE.lock().unwrap();
         match (surface, s.player.as_ref()) {
-            (Some(wid), Some(p)) => attach(p, wid),
-            (None, Some(p)) => detach(p),
+            (Some(wid), Some(p)) if s.mpv => attach(p, wid),
+            (None, Some(p)) if s.mpv => detach(p),
             _ => {}
         }
         s.surface = surface;
@@ -188,18 +193,34 @@ mod video_layer {
     /// Hand the player over once it exists.
     pub fn set_player(p: &mp_core::player::Player) {
         let mut s = STATE.lock().unwrap();
-        if let Some(wid) = s.surface {
-            attach(p, wid);
-        }
         s.player = Some(p.clone());
+    }
+
+    /// Give the layer to mpv (true) or to ExoPlayer (false).
+    pub fn use_mpv(on: bool) {
+        let mut s = STATE.lock().unwrap();
+        EXO.store(!on, Ordering::Release);
+        if s.mpv == on {
+            return;
+        }
+        s.mpv = on;
+        if let (Some(p), Some(wid)) = (s.player.as_ref(), s.surface) {
+            if on {
+                attach(p, wid);
+            } else {
+                detach(p);
+            }
+        }
     }
 
     /// True while mpv draws into the video layer.
     pub fn active() -> bool {
-        ACTIVE.load(Ordering::Acquire)
+        ACTIVE.load(Ordering::Acquire) || EXO.load(Ordering::Acquire)
     }
 }
-pub use video_layer::{active as video_layer_active, set_player as set_video_player};
+pub use video_layer::{
+    active as video_layer_active, set_player as set_video_player, use_mpv as video_layer_use_mpv,
+};
 
 /// Native crashes (a segfault in libmpv, a driver...) end the process
 /// before Rust can write a report, but Android logs them to the system
@@ -239,4 +260,175 @@ pub fn collect_native_crash(dir: &std::path::Path) {
         log
     );
     crate::crash::save("native", &body);
+}
+
+/// Media3 ExoPlayer (dev.slint.android.NiteboxExo in the helper's dex),
+/// Android's default playback engine. Thin JNI calls; the Java side runs
+/// them on the main thread and keeps a state snapshot this polls.
+pub mod exo {
+    use jni::JNIEnv;
+    use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+    use std::sync::OnceLock;
+
+    static CLASS: OnceLock<GlobalRef> = OnceLock::new();
+
+    fn with_class<R>(f: impl FnOnce(&mut JNIEnv, &JClass) -> jni::errors::Result<R>) -> Option<R> {
+        let ctx = ndk_context::android_context();
+        // SAFETY: the process's JavaVM, valid for its lifetime.
+        let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.ok()?;
+        let mut env = vm.attach_current_thread_permanently().ok()?;
+        let class = match CLASS.get() {
+            Some(c) => c,
+            None => {
+                let loader = i_slint_backend_android_activity::helper_class_loader()?;
+                // SAFETY: a global reference the Slint backend keeps forever.
+                let loader = unsafe { JObject::from_raw(loader as jni::sys::jobject) };
+                let r = (|| {
+                    let name = env.new_string("dev.slint.android.NiteboxExo")?;
+                    let class = env
+                        .call_method(
+                            &loader,
+                            "loadClass",
+                            "(Ljava/lang/String;)Ljava/lang/Class;",
+                            &[JValue::Object(&name)],
+                        )?
+                        .l()?;
+                    env.new_global_ref(class)
+                })();
+                std::mem::forget(loader);
+                match r {
+                    Ok(g) => CLASS.get_or_init(|| g),
+                    Err(e) => {
+                        let _ = env.exception_clear();
+                        eprintln!("NiteboxExo: {e}");
+                        return None;
+                    }
+                }
+            }
+        };
+        // SAFETY: the global reference is a java.lang.Class.
+        let class = unsafe { JClass::from_raw(class.as_obj().as_raw()) };
+        let r = env.with_local_frame(16, |env| f(env, &class));
+        std::mem::forget(class);
+        match r {
+            Ok(v) => Some(v),
+            Err(e) => {
+                let _ = env.exception_clear();
+                eprintln!("NiteboxExo call: {e}");
+                None
+            }
+        }
+    }
+
+    fn call(name: &str, sig: &str, args: &[JValue]) {
+        with_class(|env, c| env.call_static_method(c, name, sig, args).map(|_| ()));
+    }
+
+    fn get_string(name: &str) -> String {
+        with_class(|env, c| {
+            let o = env
+                .call_static_method(c, name, "()Ljava/lang/String;", &[])?
+                .l()?;
+            let s: String = env.get_string(&JString::from(o))?.into();
+            Ok(s)
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn load(url: &str, headers: &str, start: f64, subtitles_on: bool) {
+        with_class(|env, c| {
+            let u = env.new_string(url)?;
+            let h = env.new_string(headers)?;
+            env.call_static_method(
+                c,
+                "load",
+                "(Ljava/lang/String;Ljava/lang/String;DZ)V",
+                &[
+                    JValue::Object(&u),
+                    JValue::Object(&h),
+                    JValue::Double(start),
+                    JValue::Bool(subtitles_on as u8),
+                ],
+            )
+            .map(|_| ())
+        });
+    }
+
+    pub fn add_subtitle(url: &str, title: &str, lang: &str) {
+        with_class(|env, c| {
+            let u = env.new_string(url)?;
+            let t = env.new_string(title)?;
+            let l = env.new_string(lang)?;
+            env.call_static_method(
+                c,
+                "addSubtitle",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                &[JValue::Object(&u), JValue::Object(&t), JValue::Object(&l)],
+            )
+            .map(|_| ())
+        });
+    }
+
+    pub fn set_languages(audio: &str, text: &str) {
+        with_class(|env, c| {
+            let a = env.new_string(audio)?;
+            let t = env.new_string(text)?;
+            env.call_static_method(
+                c,
+                "setLanguages",
+                "(Ljava/lang/String;Ljava/lang/String;)V",
+                &[JValue::Object(&a), JValue::Object(&t)],
+            )
+            .map(|_| ())
+        });
+    }
+
+    pub fn stop() {
+        call("stop", "()V", &[]);
+    }
+    pub fn release() {
+        call("release", "()V", &[]);
+    }
+    pub fn set_paused(paused: bool) {
+        call("setPaused", "(Z)V", &[JValue::Bool(paused as u8)]);
+    }
+    pub fn seek_to(secs: f64) {
+        call("seekTo", "(D)V", &[JValue::Double(secs)]);
+    }
+    pub fn set_volume(v: f32) {
+        call("setVolume", "(F)V", &[JValue::Float(v)]);
+    }
+    pub fn set_speed(v: f32) {
+        call("setSpeed", "(F)V", &[JValue::Float(v)]);
+    }
+    /// id 0: none (subtitles only).
+    pub fn select_track(audio: bool, id: i32) {
+        call(
+            "selectTrack",
+            "(ZI)V",
+            &[JValue::Bool(audio as u8), JValue::Int(id)],
+        );
+    }
+
+    /// Tab-separated snapshot: position ms, duration ms (-1 unknown),
+    /// buffered ms, paused, ended, buffering, idle, width, height, fps,
+    /// dropped frames, codec.
+    pub fn state() -> String {
+        get_string("state")
+    }
+    /// One line per track: kind, id, label, language, codec, channels,
+    /// selected, external, default, forced (tab separated).
+    pub fn tracks() -> String {
+        get_string("tracks")
+    }
+    /// The subtitle text on screen now.
+    pub fn cues() -> String {
+        get_string("cues")
+    }
+    pub fn error() -> String {
+        get_string("error")
+    }
+    pub fn decoder() -> String {
+        get_string("decoder")
+    }
 }

@@ -32,11 +32,15 @@ pub enum RowId {
     /// How long the "Up next" card counts down.
     Countdown,
     PauseMinimized,
+    /// Android: ExoPlayer or mpv.
+    AndroidPlayer,
     AniSkip,
     DetectIntros,
     AudioLanguage,
     /// Second choice of audio language, or none.
     AudioLanguage2,
+    /// Even out loud and quiet sounds.
+    NightMode,
     SubAuto,
     SubLanguage,
     SubSize,
@@ -411,6 +415,11 @@ pub fn mpv_langs(codes: &[String]) -> String {
 fn language_name(code: &str) -> &str {
     LANGUAGES.iter().find(|l| l.0 == code).map_or(code, |l| l.1)
 }
+const ANDROID_PLAYERS: &[(mp_core::settings::settings::AndroidPlayer, &str)] = &[
+    (mp_core::settings::settings::AndroidPlayer::Exo, "ExoPlayer"),
+    (mp_core::settings::settings::AndroidPlayer::Mpv, "mpv"),
+];
+
 const SKIP_MODES: &[(SkipMode, &str)] = &[
     (SkipMode::Ask, "Show a button"),
     (SkipMode::Auto, "Skip automatically"),
@@ -706,13 +715,16 @@ impl SettingsPage {
                 (RowId::Autoplay, ""),
                 (RowId::Countdown, ""),
                 (RowId::PauseMinimized, "Window"),
+                (RowId::AndroidPlayer, "Player"),
             ]
             .into_iter()
             .filter(|(r, _)| !ANDROID || *r != RowId::PauseMinimized)
+            .filter(|(r, _)| ANDROID || *r != RowId::AndroidPlayer)
             .collect(),
             Section::AudioSubtitles => vec![
                 (RowId::AudioLanguage, "Audio"),
                 (RowId::AudioLanguage2, ""),
+                (RowId::NightMode, ""),
                 (RowId::SubAuto, "Subtitles"),
                 (RowId::SubLanguage, ""),
                 (RowId::SubSize, ""),
@@ -950,10 +962,20 @@ impl SettingsPage {
                 let v = format!("{} s", s.playback.autoplay_countdown_secs);
                 choice("Up next countdown", &v, "How long the Up next card shows")
             }
+            RowId::AndroidPlayer => choice(
+                "Video player",
+                label_of(ANDROID_PLAYERS, &s.playback.android_player),
+                "ExoPlayer uses the TV's own video decoders (best for 4K). mpv plays more formats. Applies to the next video",
+            ),
             RowId::PauseMinimized => switch(
                 "Pause when minimised",
                 s.playback.pause_on_minimize,
                 "Pauses playback when you minimise the window",
+            ),
+            RowId::NightMode => switch(
+                "Night mode",
+                s.playback.night_mode,
+                "Quieter explosions, clearer dialogue",
             ),
             RowId::AudioLanguage => {
                 let code = s.languages.audio.first().map_or("en", String::as_str);
@@ -2109,6 +2131,10 @@ impl SettingsPage {
                 s.playback.autoplay_countdown_secs = COUNTDOWNS[wrap(i, dir, COUNTDOWNS.len())];
             }
             RowId::PauseMinimized => s.playback.pause_on_minimize = !s.playback.pause_on_minimize,
+            RowId::AndroidPlayer => {
+                s.playback.android_player = step(ANDROID_PLAYERS, &s.playback.android_player, dir)
+            }
+            RowId::NightMode => s.playback.night_mode = !s.playback.night_mode,
             RowId::Discord => s.integrations.discord_presence = !s.integrations.discord_presence,
             RowId::UpdateOnStart => s.updates.check_on_start = !s.updates.check_on_start,
             RowId::SendCrashReports => {

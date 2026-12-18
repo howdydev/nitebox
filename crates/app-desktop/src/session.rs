@@ -16,6 +16,7 @@
 //! * Space: play / pause.
 //! * F fullscreen, M mute, I stats, N next episode, P picture-in-picture,
 //!   V the picture & subtitle adjustments panel.
+//! * G / H: subtitles 0.1 s earlier / later (shown briefly on screen).
 //! * C toggles the subtitles panel, A the audio panel (switching if the
 //!   other one is open).
 //!
@@ -44,8 +45,18 @@
 //!   setting, Enter steps it forward.
 //!
 //! Picture-in-picture: Esc (or double click) goes back to the full window.
+//!
+//! TV remotes (Android) differ when no control is focused: Up / Down move
+//! into the controls instead of changing the volume (the remote has its own
+//! volume keys): Up focuses the skip button if shown, else the seek bar;
+//! Down focuses the play button. OK on hidden controls just shows them and
+//! focuses play (or the skip button) without pausing. A skip button that
+//! appears takes focus by itself.
 
 use crate::catalog::Episode;
+
+/// Android TV remote rules (see the module docs).
+const TV: bool = cfg!(target_os = "android");
 use crate::focus::{Focus, FocusModel, Move};
 use crate::input::Command;
 use mp_core::skip::overlay::{OverlayOptions, Prompt, prompt};
@@ -56,6 +67,11 @@ pub const VOLUME_STEP: f64 = 5.0;
 pub const HIDE_AFTER: f64 = 4.0;
 /// How long the volume indicator shows after a change, seconds.
 pub const VOLUME_FLASH: f64 = 1.2;
+/// How long a short notice ("Subtitles 0.3 s later") shows, seconds.
+pub const NOTICE_FLASH: f64 = 1.6;
+/// mpv audio filter for night mode: a compressor tames loud peaks, then
+/// dynaudnorm lifts quiet passages (dialogue) a little.
+pub const NIGHT_FILTER: &str = "lavfi=[acompressor=threshold=0.063:ratio=4:attack=5:release=200:makeup=2,dynaudnorm=f=250:g=15:p=0.9:m=8]";
 /// Default next-episode countdown, seconds.
 pub const NEXT_COUNTDOWN: f64 = 12.0;
 /// How long a seek target overrides stale positions reported by mpv.
@@ -142,7 +158,8 @@ pub mod adj {
     pub const SUB_POS: usize = 3;
     pub const SUB_DELAY: usize = 4;
     pub const AUDIO_DELAY: usize = 5;
-    pub const RESET: usize = 6;
+    pub const NIGHT: usize = 6;
+    pub const RESET: usize = 7;
 }
 
 /// Per-session picture and subtitle adjustments (reset for each title).
@@ -156,6 +173,8 @@ pub struct Adjust {
     pub sub_delay: f64,
     /// Seconds; positive plays audio later.
     pub audio_delay: f64,
+    /// Night mode (a saved preference, so Reset leaves it alone).
+    pub night: bool,
 }
 
 impl Default for Adjust {
@@ -167,6 +186,7 @@ impl Default for Adjust {
             sub_pos: 0,
             sub_delay: 0.0,
             audio_delay: 0.0,
+            night: false,
         }
     }
 }
@@ -204,7 +224,13 @@ impl Adjust {
             adj::SUB_POS => self.sub_pos = cycle(self.sub_pos, SUB_POSITIONS.len()),
             adj::SUB_DELAY => self.sub_delay = delay(self.sub_delay),
             adj::AUDIO_DELAY => self.audio_delay = delay(self.audio_delay),
-            adj::RESET => *self = Self::default(),
+            adj::NIGHT => self.night = !self.night,
+            adj::RESET => {
+                *self = Self {
+                    night: self.night,
+                    ..Self::default()
+                }
+            }
             _ => {}
         }
     }
@@ -250,6 +276,11 @@ impl Adjust {
                 secs(self.audio_delay),
                 self.audio_delay != 0.0,
             ),
+            (
+                "Night mode".into(),
+                if self.night { "On" } else { "Off" }.into(),
+                self.night,
+            ),
             ("Reset all".into(), String::new(), false),
         ]
     }
@@ -272,6 +303,7 @@ pub struct Options {
     pub next_episode_prompt: bool,
     pub autoplay_next: bool,
     pub countdown: f64,
+    pub night_mode: bool,
 }
 
 impl Default for Options {
@@ -283,6 +315,7 @@ impl Default for Options {
             next_episode_prompt: true,
             autoplay_next: true,
             countdown: NEXT_COUNTDOWN,
+            night_mode: false,
         }
     }
 }
@@ -306,6 +339,8 @@ pub enum Effect {
     SetProp(&'static str, String),
     /// Enter or leave picture-in-picture (a small always-on-top window).
     SetPip(bool),
+    /// Night mode audio on or off (the caller also saves the preference).
+    SetNightMode(bool),
     Leave,
 }
 
@@ -390,6 +425,9 @@ pub struct Session {
 
     pub overlay: bool,
     idle: f64,
+    /// TV: the skip button was showing on the last tick (focus it when it
+    /// appears).
+    skip_shown: bool,
     pub scrubbing: bool,
     /// Seconds to keep our own position after a seek, until mpv catches up.
     seek_hold: f64,
@@ -418,6 +456,9 @@ pub struct Session {
     pub adjust: Adjust,
     /// Seconds left showing the volume indicator (after wheel / arrow keys).
     pub volume_flash: f64,
+    /// A short notice over the video and the seconds left showing it.
+    pub notice: String,
+    pub notice_flash: f64,
     wheel_acc: f64,
     /// mpv is reporting a loaded file.
     pub real: bool,
@@ -463,6 +504,7 @@ impl Session {
             panel_return: None,
             overlay: true,
             idle: 0.0,
+            skip_shown: false,
             scrubbing: false,
             seek_hold: 0.0,
             eof_guard: 0.0,
@@ -484,6 +526,8 @@ impl Session {
             pip: false,
             adjust: Adjust::default(),
             volume_flash: 0.0,
+            notice: String::new(),
+            notice_flash: 0.0,
             wheel_acc: 0.0,
             real: false,
             live: false,
@@ -505,6 +549,12 @@ impl Session {
     }
 
     // ---- derived state -------------------------------------------------
+
+    /// Apply the user's settings (night mode is shown in the adjustments).
+    pub fn set_options(&mut self, opts: Options) {
+        self.opts = opts;
+        self.adjust.night = opts.night_mode;
+    }
 
     pub fn has_episodes(&self) -> bool {
         self.episode.is_some()
@@ -816,6 +866,11 @@ impl Session {
                 self.toggle_pip(&mut fx);
                 return (true, fx);
             }
+            Command::SubEarlier | Command::SubLater => {
+                let dir = if cmd == Command::SubLater { 1 } else { -1 };
+                self.step_adjust(adj::SUB_DELAY, dir, &mut fx);
+                return (true, fx);
+            }
             Command::Back if self.pip && self.panel == Panel::None => {
                 self.toggle_pip(&mut fx);
                 return (true, fx);
@@ -853,6 +908,30 @@ impl Session {
                 _ => {}
             }
             return (true, fx);
+        }
+
+        if !self.focus_active && TV {
+            let skip = self.skip_intro_visible() || self.next_card_visible();
+            match cmd {
+                Command::Up if skip => self.focus_prompt(),
+                Command::Up => {
+                    self.focus.focus_at(LANE_SEEK, 0);
+                    self.focus_active = true;
+                }
+                Command::Down => self.focus_control(ctl::PLAY),
+                Command::Activate if skip => {
+                    self.focus_prompt();
+                    if was_visible {
+                        let f = self.focus.focus().unwrap_or_default();
+                        self.activate(f, &mut fx);
+                    }
+                }
+                Command::Activate if !was_visible => self.focus_control(ctl::PLAY),
+                _ => {}
+            }
+            if matches!(cmd, Command::Up | Command::Down | Command::Activate) {
+                return (true, fx);
+            }
         }
 
         if !self.focus_active {
@@ -951,7 +1030,25 @@ impl Session {
     }
 
     fn step_adjust(&mut self, row: usize, dir: i32, fx: &mut Vec<Effect>) {
+        let night = self.adjust.night;
         self.adjust.step(row, dir);
+        if self.adjust.night != night {
+            fx.push(Effect::SetNightMode(self.adjust.night));
+            let on = if self.adjust.night { "on" } else { "off" };
+            self.flash(format!("Night mode {on}"));
+        }
+        if row == adj::SUB_DELAY {
+            let d = self.adjust.sub_delay;
+            self.flash(if d == 0.0 {
+                "Subtitles in sync".to_owned()
+            } else {
+                format!(
+                    "Subtitles {:.1} s {}",
+                    d.abs(),
+                    if d > 0.0 { "later" } else { "earlier" }
+                )
+            });
+        }
         fx.extend(
             self.adjust
                 .props()
@@ -963,7 +1060,10 @@ impl Session {
     /// Everything mpv must be told when a file loads, so it matches what the
     /// overlay shows (mpv keeps speed and these properties between files).
     pub fn player_props(&self) -> Vec<Effect> {
-        let mut fx = vec![Effect::SetSpeed(SPEEDS[self.speed])];
+        let mut fx = vec![
+            Effect::SetSpeed(SPEEDS[self.speed]),
+            Effect::SetNightMode(self.adjust.night),
+        ];
         fx.extend(
             self.adjust
                 .props()
@@ -971,6 +1071,13 @@ impl Session {
                 .map(|(k, v)| Effect::SetProp(k, v)),
         );
         fx
+    }
+
+    /// Show a short notice over the video (replaces the volume indicator).
+    fn flash(&mut self, text: String) {
+        self.notice = text;
+        self.notice_flash = NOTICE_FLASH;
+        self.volume_flash = 0.0;
     }
 
     fn toggle_pip(&mut self, fx: &mut Vec<Effect>) {
@@ -1036,6 +1143,7 @@ impl Session {
         }
         let fx = self.set_volume(self.volume + steps * VOLUME_STEP);
         self.volume_flash = VOLUME_FLASH;
+        self.notice_flash = 0.0;
         fx
     }
 
@@ -1062,6 +1170,7 @@ impl Session {
     pub fn tick(&mut self, dt: f64, reported: Option<Reported>) -> Vec<Effect> {
         let mut fx = Vec::new();
         self.volume_flash = (self.volume_flash - dt).max(0.0);
+        self.notice_flash = (self.notice_flash - dt).max(0.0);
         // Ignore a stale end-of-file right after switching episodes.
         let eof = reported.is_some_and(|r| r.eof) && self.seek_hold <= 0.0 && self.eof_guard <= 0.0;
         if reported.is_some() {
@@ -1110,6 +1219,14 @@ impl Session {
         if !self.live && self.chapter_marks.is_none() && self.found_segments.is_empty() {
             self.segments = mock_segments(self.duration);
         }
+
+        // TV: a skip button that appears takes focus, so OK presses it.
+        let skip = self.skip_intro_visible();
+        if TV && skip && !self.skip_shown && self.panel == Panel::None {
+            self.wake();
+            self.focus_prompt();
+        }
+        self.skip_shown = skip;
 
         // Skip automatically when the user asked for that.
         if let Some(p) = self.prompt() {
@@ -1187,6 +1304,12 @@ impl Session {
         }
     }
 
+    fn focus_prompt(&mut self) {
+        self.refresh_lanes();
+        self.focus.focus_at(LANE_PROMPT, 0);
+        self.focus_active = true;
+    }
+
     fn focus_control(&mut self, col: usize) {
         self.focus.focus_at(LANE_CONTROLS, col);
         self.focus_active = true;
@@ -1220,6 +1343,7 @@ impl Session {
         let v = self.volume + d;
         fx.extend(self.set_volume(v));
         self.volume_flash = VOLUME_FLASH;
+        self.notice_flash = 0.0;
     }
 
     fn skip_episode(&mut self, delta: isize, fx: &mut Vec<Effect>) {
@@ -1466,6 +1590,27 @@ mod tests {
             Some(Focus::new(LANE_SEEK, 0)),
             "focus left the vanished prompt"
         );
+    }
+
+    #[test]
+    fn subtitle_nudge_and_night_mode() {
+        let mut s = Session::new("T".into(), String::new(), Vec::new(), None, 600.0);
+        let (_, fx) = s.command(Command::SubLater);
+        assert!(fx.contains(&Effect::SetProp("sub-delay", "0.10".into())));
+        assert_eq!(s.notice, "Subtitles 0.1 s later");
+        s.command(Command::SubEarlier);
+        s.command(Command::SubEarlier);
+        assert_eq!(s.adjust.sub_delay, -0.1);
+        assert_eq!(s.notice, "Subtitles 0.1 s earlier");
+
+        s.command(Command::Adjust);
+        let fx = s.click_panel(adj::NIGHT);
+        assert!(fx.contains(&Effect::SetNightMode(true)));
+        assert_eq!(s.notice, "Night mode on");
+        // Reset all keeps night mode (it is a saved preference).
+        s.click_panel(adj::RESET);
+        assert!(s.adjust.night);
+        assert_eq!(s.adjust.sub_delay, 0.0);
     }
 
     #[test]
