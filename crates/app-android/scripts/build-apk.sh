@@ -42,7 +42,10 @@ platform="${ANDROID_PLATFORM_DIR:-$(ls -d "$ANDROID_HOME"/platforms/android-* | 
 build_tools="${ANDROID_BUILD_TOOLS:-$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)}"
 export ANDROID_JAR="$platform/android.jar"   # Slint's Java helper builds against it
 # Media3 ExoPlayer jars, dexed into the Java helper (NiteboxExo.java).
-export NITEBOX_MEDIA3_DIR="${NITEBOX_MEDIA3_DIR:-$("$crate/scripts/fetch-media3.sh" | tail -1)}"
+if [ -z "${NITEBOX_MEDIA3_DIR:-}" ]; then
+  NITEBOX_MEDIA3_DIR="$("$crate/scripts/fetch-media3.sh" | tail -1)" || { echo "fetch-media3.sh failed" >&2; exit 1; }
+fi
+export NITEBOX_MEDIA3_DIR
 
 out="$crate/target/apk"
 stage="$out/stage-$profile"

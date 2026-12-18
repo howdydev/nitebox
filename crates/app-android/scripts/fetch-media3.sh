@@ -28,18 +28,20 @@ jars=(
   "$C com/google/guava/guava/33.3.1-android/guava-33.3.1-android.jar"
   "$C com/google/guava/failureaccess/1.0.2/failureaccess-1.0.2.jar"
 )
+# Google Maven answers 429 when busy: retry with a pause.
+dl() { curl -fsSL --retry 6 --retry-all-errors --retry-delay 10 "$1" -o "$2"; }
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 for a in "${aars[@]}"; do
   name="$(basename "$a" .aar)"
   [ -s "$out/$name.jar" ] && continue
-  curl -fsSL "$G/$a" -o "$tmp/$name.aar"
+  dl "$G/$a" "$tmp/$name.aar"
   unzip -p "$tmp/$name.aar" classes.jar > "$out/$name.jar"
 done
 for j in "${jars[@]}"; do
   set -- $j
   name="$(basename "$2")"
   [ -s "$out/$name" ] && continue
-  curl -fsSL "$1/$2" -o "$out/$name"
+  dl "$1/$2" "$out/$name"
 done
 echo "$out"
