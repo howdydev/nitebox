@@ -23,6 +23,10 @@ pub struct CachePolicy {
     /// Upper bound applied to any `cacheMaxAge`, so a bogus value cannot pin
     /// an entry forever.
     pub max_ttl: Duration,
+    /// How long past its lifetime a catalog or meta response is still
+    /// shown at once (and refreshed in the background), when the add-on
+    /// doesn't say. Makes Home appear instantly at startup.
+    pub browse_stale: Duration,
 }
 
 impl Default for CachePolicy {
@@ -33,6 +37,7 @@ impl Default for CachePolicy {
             stream_ttl: Duration::from_secs(10 * 60),
             subtitles_ttl: Duration::from_secs(60 * 60),
             max_ttl: Duration::from_secs(30 * 24 * 60 * 60),
+            browse_stale: Duration::from_secs(14 * 24 * 60 * 60),
         }
     }
 }
@@ -45,6 +50,15 @@ impl CachePolicy {
             "stream" => self.stream_ttl,
             "subtitles" => self.subtitles_ttl,
             _ => self.catalog_ttl,
+        }
+    }
+
+    /// Stale-while-revalidate window when the add-on gives none: catalogs
+    /// and metas only (streams must be fresh: links expire).
+    pub fn default_stale(&self, resource: &str) -> Duration {
+        match resource {
+            "catalog" | "meta" => self.browse_stale,
+            _ => Duration::ZERO,
         }
     }
 }
@@ -162,8 +176,14 @@ impl ResponseCache {
             url: url.to_owned(),
             fetched_at: now,
             max_age,
-            stale_revalidate: hints.stale_revalidate.unwrap_or(0).min(max_ttl),
-            stale_error: hints.stale_error.unwrap_or(0).min(max_ttl),
+            stale_revalidate: hints
+                .stale_revalidate
+                .unwrap_or_else(|| self.policy.default_stale(resource).as_secs())
+                .min(max_ttl),
+            stale_error: hints
+                .stale_error
+                .unwrap_or_else(|| self.policy.default_stale(resource).as_secs())
+                .min(max_ttl),
             body: value,
         };
         if let Err(e) = self.write(url, &entry) {
@@ -258,6 +278,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(d.max_age, CachePolicy::default().meta_ttl.as_secs());
+        // Metas (and catalogs) show at once past their lifetime and
+        // refresh in the background, so Home appears instantly.
+        assert_eq!(
+            d.stale_revalidate,
+            CachePolicy::default().browse_stale.as_secs()
+        );
 
         let huge = c
             .store(
