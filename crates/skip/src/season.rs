@@ -144,7 +144,7 @@ pub fn analyze_season(
 }
 
 /// Bump when detection changes enough that old results should be redone.
-pub const CACHE_VERSION: u32 = 1;
+pub const CACHE_VERSION: u32 = 2;
 
 /// What is cached for one season.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
