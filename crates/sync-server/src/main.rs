@@ -23,6 +23,7 @@
 
 mod api;
 mod mail;
+mod privacy;
 mod tmdb;
 
 use std::sync::Arc;

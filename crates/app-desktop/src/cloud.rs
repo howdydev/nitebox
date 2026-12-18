@@ -89,6 +89,9 @@ pub enum Request {
     /// Replace the recovery key and show the new one.
     NewRecoveryKey,
     SignOut,
+    /// Delete the account and its synced data from the server, then sign
+    /// out. Data on this device stays.
+    DeleteAccount,
     /// Abandon a sign-in in progress.
     Cancel,
 }
@@ -110,12 +113,17 @@ pub enum Event {
     SignedIn,
     Synced(String),
     SignedOut,
+    /// The account was deleted from the server; this device is a guest.
+    AccountDeleted,
     Failed(String),
     /// The code for the TV to type.
     LinkCode(String),
     /// This device signed in.
     LinkDone(String),
 }
+
+/// What the sync server stores, and how to delete an account.
+pub const PRIVACY_URL: &str = "https://api.nitebox.app/privacy";
 
 /// The sync server in use.
 pub fn server_url(services: &Services) -> String {
@@ -349,6 +357,19 @@ impl Worker {
                 }
                 self.forget();
                 self.send(Event::SignedOut);
+            }
+            Request::DeleteAccount => {
+                if !self.client.is_signed_in() {
+                    return self.send(Event::Failed("Not signed in to cloud sync".into()));
+                }
+                match self.client.delete_account().await {
+                    Ok(()) => {
+                        self.linking = None;
+                        self.forget();
+                        self.send(Event::AccountDeleted);
+                    }
+                    Err(e) => self.send(Event::Failed(e.to_string())),
+                }
             }
             Request::Cancel => {
                 self.linking = None;

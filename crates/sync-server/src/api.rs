@@ -78,6 +78,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/account", get(account_info).delete(delete_account))
         .route("/v1/account/export", get(export_account))
         .merge(crate::tmdb::router())
+        .merge(crate::privacy::router())
         .layer(DefaultBodyLimit::max(MAX_BLOB + 1024))
         .with_state(state)
 }

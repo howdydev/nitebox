@@ -712,6 +712,7 @@ impl App {
                 Action::Local(a) => self.local_action(a),
                 Action::Update(u) => self.update_action(u),
                 Action::Crash(c) => self.crash_action(c),
+                Action::OpenUrl(url) => open_url(&url),
                 Action::Cloud(c) => {
                     use settings_page::CloudAction as C;
                     match c {
@@ -1078,6 +1079,7 @@ impl App {
             E::SignedIn => p.cloud_signed_in(account),
             E::Synced(msg) => p.cloud_synced(msg),
             E::SignedOut => p.cloud_signed_out(account),
+            E::AccountDeleted => p.cloud_account_deleted(account),
             E::Failed(msg) => p.cloud_failed(msg),
             E::LinkCode(code) => p.cloud_link_code(code),
             E::LinkDone(name) => p.cloud_link_done(name),

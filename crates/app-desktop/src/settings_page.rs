@@ -65,6 +65,8 @@ pub enum RowId {
     DataFolder,
     /// Data sources credited (TMDB asks for it).
     Credits,
+    /// What the sync server stores (opens the privacy page).
+    Privacy,
     /// Check for (or install) an update.
     CheckUpdates,
     /// Check for updates when the app starts.
@@ -447,6 +449,8 @@ pub enum CloudStep {
     ResetConfirm,
     /// No recovery key: confirm erasing the synced data.
     ConfirmFresh,
+    /// Signed in: confirm deleting the account from the server.
+    ConfirmDelete,
 }
 
 /// The extra buttons of a cloud sign-in step (beside the entry's own
@@ -459,6 +463,7 @@ fn cloud_buttons(step: CloudStep) -> Vec<String> {
         CloudStep::ResetCode => b(&["Send a new code", "Cancel"]),
         CloudStep::Recovery => b(&["I don't have it", "Cancel"]),
         CloudStep::ConfirmFresh => b(&["Erase and start fresh", "Back"]),
+        CloudStep::ConfirmDelete => b(&["Delete my account", "Cancel"]),
         _ => Vec::new(),
     }
 }
@@ -519,6 +524,8 @@ pub enum Action {
     SaveKey(ApiKey, String),
     Update(UpdateAction),
     Crash(CrashAction),
+    /// Open a web page in the browser.
+    OpenUrl(String),
     Close,
 }
 
@@ -739,6 +746,7 @@ impl SettingsPage {
                 (RowId::CrashReports, "Troubleshooting"),
                 (RowId::DataFolder, ""),
                 (RowId::Credits, "Credits"),
+                (RowId::Privacy, "Privacy"),
             ]
             .into_iter()
             // No file browser to open on a TV.
@@ -1044,6 +1052,21 @@ impl SettingsPage {
                 value: String::new(),
                 detail: crate::builtin::TMDB_NOTICE.into(),
                 kind: 3,
+                on: false,
+            },
+            RowId::Privacy => RowView {
+                section,
+                label: "Privacy".into(),
+                value: if ANDROID {
+                    String::new()
+                } else {
+                    "Open".into()
+                },
+                detail: format!(
+                    "What the cloud sync server stores and how to delete your account: {}",
+                    crate::cloud::PRIVACY_URL
+                ),
+                kind: if ANDROID { 3 } else { 2 },
                 on: false,
             },
             RowId::DataFolder => RowView {
@@ -1446,6 +1469,14 @@ impl SettingsPage {
                     self.cloud_need_recovery();
                     Vec::new()
                 }
+                (CloudStep::ConfirmDelete, 0) => {
+                    self.cloud_busy("Deleting your account…");
+                    vec![Action::CloudAccount(C::DeleteAccount)]
+                }
+                (CloudStep::ConfirmDelete, _) => {
+                    self.cloud_manage_dialog();
+                    Vec::new()
+                }
                 _ => self.cancel_dialog(),
             };
         }
@@ -1467,6 +1498,10 @@ impl SettingsPage {
                 3 => {
                     self.cloud_busy("Signing out…");
                     vec![Action::CloudAccount(C::SignOut)]
+                }
+                4 => {
+                    self.cloud_confirm_delete();
+                    Vec::new()
                 }
                 _ => {
                     self.dialog = None;
@@ -1626,7 +1661,8 @@ impl SettingsPage {
                 CloudStep::ShowRecovery
                 | CloudStep::Manage
                 | CloudStep::LinkTv
-                | CloudStep::ConfirmFresh => {
+                | CloudStep::ConfirmFresh
+                | CloudStep::ConfirmDelete => {
                     return Vec::new();
                 }
             };
@@ -1734,24 +1770,15 @@ impl SettingsPage {
                 if self.account.is_guest() {
                     self.cloud_email_dialog(String::new());
                 } else {
-                    self.dialog = Some(Dialog {
-                        cloud: Some(CloudStep::Manage),
-                        title: "Cloud sync".into(),
-                        body: format!(
-                            "Signed in as {}. Your library and progress sync, end-to-end encrypted. Signing out keeps everything on this device.",
-                            self.account.email.as_deref().unwrap_or("your account")
-                        ),
-                        buttons: vec![
-                            "Sync now".into(),
-                            "Sign in a TV".into(),
-                            "New recovery key".into(),
-                            "Sign out".into(),
-                            "Close".into(),
-                        ],
-                        ..Default::default()
-                    });
+                    self.cloud_manage_dialog();
                 }
                 Vec::new()
+            }
+            RowId::Privacy => {
+                if ANDROID {
+                    return Vec::new();
+                }
+                vec![Action::OpenUrl(crate::cloud::PRIVACY_URL.into())]
             }
             RowId::Version => {
                 if crate::experimental::forced() {
@@ -1967,6 +1994,7 @@ impl SettingsPage {
             | RowId::Version
             | RowId::DataFolder
             | RowId::Credits
+            | RowId::Privacy
             | RowId::CheckUpdates
             | RowId::CrashReports => return Vec::new(),
             RowId::Addon(i) => {
@@ -2297,6 +2325,52 @@ impl SettingsPage {
         self.cloud_reset_code_dialog(message);
     }
 
+    /// Signed in: Sync now, Sign in a TV, New recovery key, Sign out,
+    /// Delete my account, Close.
+    fn cloud_manage_dialog(&mut self) {
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::Manage),
+            title: "Cloud sync".into(),
+            body: format!(
+                "Signed in as {}. Your library and progress sync, end-to-end encrypted. Signing out keeps everything on this device.",
+                self.account.email.as_deref().unwrap_or("your account")
+            ),
+            buttons: vec![
+                "Sync now".into(),
+                "Sign in a TV".into(),
+                "New recovery key".into(),
+                "Sign out".into(),
+                "Delete my account".into(),
+                "Close".into(),
+            ],
+            ..Default::default()
+        });
+    }
+
+    /// Explain what deleting the account does before doing it.
+    fn cloud_confirm_delete(&mut self) {
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::ConfirmDelete),
+            title: "Delete your account?".into(),
+            body: format!(
+                "This permanently deletes {} and everything synced to it from the Nitebox server: your devices list and your encrypted library, progress, settings and add-ons. It can't be undone. Every device gets signed out. Everything already on this device stays here, in Guest mode.",
+                self.account.email.as_deref().unwrap_or("your account")
+            ),
+            buttons: cloud_buttons(CloudStep::ConfirmDelete),
+            ..Default::default()
+        });
+    }
+
+    /// The account is gone from the server; this device is in Guest mode.
+    pub fn cloud_account_deleted(&mut self, account: mp_core::settings::account::Account) {
+        self.account = account;
+        self.dialog = Some(Dialog {
+            title: "Account deleted".into(),
+            body: "Your account and synced data were deleted from the server. You're in Guest mode, and everything on this device is still here.".into(),
+            ..Default::default()
+        });
+    }
+
     /// No recovery key: explain what starting fresh does.
     fn cloud_confirm_fresh(&mut self) {
         self.dialog = Some(Dialog {
@@ -2448,7 +2522,8 @@ impl SettingsPage {
                 | CloudStep::ResetCode
                 | CloudStep::ResetPassword
                 | CloudStep::ResetConfirm
-                | CloudStep::ConfirmFresh),
+                | CloudStep::ConfirmFresh
+                | CloudStep::ConfirmDelete),
             ) => {
                 let d = self.dialog.as_mut().expect("dialog");
                 d.busy = false;
