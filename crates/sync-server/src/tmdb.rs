@@ -11,7 +11,7 @@
 //!   films in release order
 //! - `GET /tmdb/meta/{movie|series}/{tt…}.json` (series include every episode)
 //! - `/tmdb/kids/…`: the same for kids profiles, family titles only (US
-//!   rating up to PG for films; Kids / Family / Animation genres)
+//!   rating up to PG for films in Family / Animation; Kids genre series)
 //!
 //! Ids are IMDb ids (`tt…`), like Cinemeta, so stream add-ons keep working;
 //! titles TMDB has no IMDb id for are left out.
@@ -550,10 +550,11 @@ async fn build_catalog(
                 ));
                 params.push(("vote_count.gte", if id == "top" { "200" } else { "20" }));
                 kids_genres = match (&genre, m) {
-                    (Some(g), "tv") if g == "10762" || g == "10751" => g.clone(),
-                    (Some(g), "tv") => format!("{g},10751"),
+                    // TV's Family genre includes soaps and game shows: Kids only.
+                    (Some(g), "tv") if g == "10762" => g.clone(),
+                    (Some(g), "tv") => format!("{g},10762"),
                     (Some(g), _) => g.clone(),
-                    (None, "tv") => "10762|10751".to_owned(),
+                    (None, "tv") => "10762".to_owned(),
                     (None, _) => "10751|16".to_owned(),
                 };
                 params.push(("with_genres", &kids_genres));
@@ -622,13 +623,11 @@ const KIDS_COLLECTIONS: &[&str] = &[
     "Kung Fu Panda",
 ];
 
-/// A family title: Kids, Family or Animation genre, and not adult.
+/// A family title (search results): films in the Family or Animation
+/// genre, series in Kids (TV's Family genre includes soaps and game shows),
+/// and never adult.
 fn kids_title(m: &str, r: &Value) -> bool {
-    let family: &[u64] = if m == "tv" {
-        &[10762, 10751, 16]
-    } else {
-        &[10751, 16]
-    };
+    let family: &[u64] = if m == "tv" { &[10762] } else { &[10751, 16] };
     r["adult"].as_bool() != Some(true)
         && r["genre_ids"].as_array().is_some_and(|g| {
             g.iter()
