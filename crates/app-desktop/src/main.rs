@@ -2500,16 +2500,10 @@ impl App {
                 span: 2,
             });
         }
-        let mut headings = 0;
         let lines: Vec<SearchLineData> = s
             .lines
             .iter()
             .map(|l| {
-                let before = headings;
-                if l.first {
-                    headings += 1;
-                }
-                let count = s.hits.iter().filter(|h| h.group() == l.group).count();
                 let items: Vec<CardData> = s.hits[l.start..l.start + l.len]
                     .iter()
                     .map(|h| CardData {
@@ -2521,21 +2515,24 @@ impl App {
                     })
                     .collect();
                 SearchLineData {
-                    heading: if l.first {
-                        l.group.label().into()
-                    } else {
-                        SharedString::new()
-                    },
-                    count: if l.first {
-                        count.to_string().into()
-                    } else {
-                        SharedString::new()
-                    },
+                    heading: SharedString::new(),
+                    count: SharedString::new(),
                     items: ModelRc::new(VecModel::from(items)),
-                    headings_before: before,
+                    headings_before: 0,
                 }
             })
             .collect();
+        let filters: Vec<ChipData> = if s.has_filters() {
+            search::FILTERS
+                .iter()
+                .map(|&f| ChipData {
+                    label: format!("{}  {}", f.label(), s.filter_count(f)).into(),
+                    on: s.filter == f,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let status = s.status();
         let q = s.query.trim();
         let (message, detail) = match status {
@@ -2551,6 +2548,10 @@ impl App {
                 } else {
                     String::new()
                 },
+            ),
+            Status::Results if s.hits.is_empty() => (
+                format!("No {} for “{q}”", s.filter.label().to_lowercase()),
+                "Try All to see every result.".to_owned(),
             ),
             Status::Results => (String::new(), String::new()),
             Status::NoResults => (
@@ -2596,6 +2597,7 @@ impl App {
             keys: ModelRc::new(VecModel::from(keys)),
             recents: ModelRc::new(VecModel::from(recents)),
             lines: ModelRc::new(VecModel::from(lines)),
+            filters: ModelRc::new(VecModel::from(filters)),
             scroll_line: s.scroll as i32,
             footnote: footnote.into(),
         });
@@ -4505,13 +4507,19 @@ fn plural(n: usize) -> &'static str {
 
 /// "2021 · ★ 7.9" under a search result.
 fn hit_subtitle(h: &mp_search::SearchHit) -> String {
+    // Movies and series share one grid, so say which this is.
+    let kind = match h.group() {
+        mp_search::Group::Series => Some("Series".to_owned()),
+        mp_search::Group::Movies => Some("Movie".to_owned()),
+        mp_search::Group::Other => None,
+    };
     let year = h.year().map(|y| y.to_string());
     let rating = h
         .imdb_rating
         .as_deref()
         .filter(|r| !r.is_empty())
         .map(|r| format!("★ {r}"));
-    [year, rating]
+    [kind, year, rating]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()

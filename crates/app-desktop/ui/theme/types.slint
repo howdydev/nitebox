@@ -424,7 +424,8 @@ export struct SearchLineData {
 }
 
 // Everything the search screen shows. Lanes in the search focus scope:
-// keyboard rows from 0, recent searches from 20, result lines from 40.
+// keyboard rows from 0, recent searches from 20, filter row 30, result
+// lines from 40.
 export struct SearchView {
     open: bool,
     query: string,
@@ -440,6 +441,9 @@ export struct SearchView {
     keys: [SearchKeyData],
     recents: [string],
     lines: [SearchLineData],
+    // All / Movies / Series row above the results (empty: hidden).
+    // Lane 30 in the search focus scope, one column per chip.
+    filters: [ChipData],
     // Line index the grid scrolls to.
     scroll-line: int,
     footnote: string,

@@ -4,8 +4,8 @@
 //! Add-ons search through the Stremio protocol: a catalog that declares the
 //! `search` extra answers `catalog/{type}/{id}/search={query}.json`. Each
 //! searchable catalog is queried in parallel; results arrive progressively,
-//! are merged by IMDb id ([`merge`]), ranked by how well the title matches,
-//! and grouped into Movies, Series and More. Finished searches are cached in
+//! are merged by IMDb id ([`merge`]) and ranked by how well the title
+//! matches, movies and series together. Finished searches are cached in
 //! memory for a few minutes, and [`RecentSearches`] keeps the user's last
 //! queries.
 //!

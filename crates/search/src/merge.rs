@@ -202,10 +202,24 @@ impl Merger {
                 hit
             })
             .collect();
-        // Stable sort keeps first-seen order for ties.
-        out.sort_by_key(|h| std::cmp::Reverse(h.score));
+        // Movies and series are ranked together: the best match comes first
+        // whatever its type. Ties go to the better-rated title, then
+        // first-seen order (stable sort).
+        out.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| rating(b).total_cmp(&rating(a)))
+        });
         out
     }
+}
+
+fn rating(h: &SearchHit) -> f32 {
+    h.imdb_rating
+        .as_deref()
+        .and_then(|r| r.trim().parse::<f32>().ok())
+        .filter(|r| r.is_finite())
+        .unwrap_or(0.0)
 }
 
 fn score(e: &Entry) -> u32 {
@@ -378,6 +392,26 @@ mod tests {
         );
         let ids: Vec<_> = m.ranked().into_iter().map(|h| h.id).collect();
         assert_eq!(ids, vec!["tt2", "tt4", "tt1", "tt3"]);
+    }
+
+    #[test]
+    fn series_and_movies_rank_together() {
+        let q = Query::parse("the office").unwrap();
+        let mut m = Merger::new();
+        m.add(
+            &q,
+            "A",
+            0,
+            cands(vec![meta("tt1", "movie", "The Office Party", None)]),
+        );
+        m.add(
+            &q,
+            "A",
+            0,
+            cands(vec![meta("tt2", "series", "The Office", None)]),
+        );
+        let ids: Vec<_> = m.ranked().into_iter().map(|h| h.id).collect();
+        assert_eq!(ids, vec!["tt2", "tt1"], "exact series match beats a movie");
     }
 
     #[test]

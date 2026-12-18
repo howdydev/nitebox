@@ -3,7 +3,8 @@
 //! types, so it is unit tested; `main.rs` renders it.
 //!
 //! Layout: the keyboard on the left, results (or recent searches while the
-//! query is empty) on the right. Typing on a real keyboard always edits the
+//! query is empty) on the right. Results are one grid, best match first
+//! whatever the type, with an All / Movies / Series filter row above it. Typing on a real keyboard always edits the
 //! query, wherever focus is.
 
 use crate::focus::{FocusModel, Move};
@@ -16,9 +17,41 @@ pub const COLUMNS: usize = 5;
 pub const MAX_QUERY: usize = 80;
 
 /// Focus lanes reported by the UI: keyboard rows from 0, recent searches
-/// from [`RECENT_LANE`], result lines from [`RESULT_LANE`].
+/// from [`RECENT_LANE`], the filter row at [`FILTER_LANE`], result lines
+/// from [`RESULT_LANE`].
 pub const RECENT_LANE: usize = 20;
+pub const FILTER_LANE: usize = 30;
 pub const RESULT_LANE: usize = 40;
+
+/// Which titles the results grid shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Filter {
+    #[default]
+    All,
+    Movies,
+    Series,
+}
+
+/// The filter row, left to right.
+pub const FILTERS: [Filter; 3] = [Filter::All, Filter::Movies, Filter::Series];
+
+impl Filter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Movies => "Movies",
+            Self::Series => "Series",
+        }
+    }
+
+    pub fn matches(self, hit: &SearchHit) -> bool {
+        match self {
+            Self::All => true,
+            Self::Movies => hit.group() == Group::Movies,
+            Self::Series => hit.group() == Group::Series,
+        }
+    }
+}
 
 /// The on-screen keyboard: six letter/digit rows and a row of wide keys.
 pub const KEY_ROWS: [&[&str]; 6] = [
@@ -43,6 +76,8 @@ pub const WIDE_ROW: usize = KEY_ROWS.len();
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Zone {
     Keyboard,
+    /// The All / Movies / Series row above the results.
+    Filters,
     /// Recent searches (query empty) or results.
     List,
 }
@@ -68,12 +103,9 @@ pub enum SearchAction {
 /// One line of the results grid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
-    pub group: Group,
     /// Index of the line's first hit in [`Search::hits`].
     pub start: usize,
     pub len: usize,
-    /// First line of its group (draws the group heading).
-    pub first: bool,
 }
 
 pub struct Search {
@@ -81,7 +113,12 @@ pub struct Search {
     pub zone: Zone,
     keys: FocusModel,
     list: FocusModel,
-    /// Hits in display order (grouped), and their grid lines.
+    /// Every hit, best first, whatever the filter.
+    all: Vec<SearchHit>,
+    pub filter: Filter,
+    /// Focused chip in the filter row.
+    filter_focus: usize,
+    /// Hits the filter lets through, best first, and their grid lines.
     pub hits: Vec<SearchHit>,
     pub lines: Vec<Line>,
     pub recents: RecentSearches,
@@ -121,6 +158,9 @@ impl Search {
             zone: Zone::Keyboard,
             keys,
             list: FocusModel::new(vec![]),
+            all: Vec::new(),
+            filter: Filter::All,
+            filter_focus: 0,
             hits: Vec::new(),
             lines: Vec::new(),
             recents,
@@ -141,7 +181,7 @@ impl Search {
             Status::Idle
         } else if chars < mp_search::MIN_QUERY_CHARS {
             Status::TooShort
-        } else if !self.hits.is_empty() {
+        } else if !self.all.is_empty() {
             Status::Results
         } else if self.searching || self.results_for != normalise(&self.query) {
             Status::Searching
@@ -157,6 +197,16 @@ impl Search {
         self.query.trim().is_empty()
     }
 
+    /// How many results `filter` would show.
+    pub fn filter_count(&self, filter: Filter) -> usize {
+        self.all.iter().filter(|h| filter.matches(h)).count()
+    }
+
+    /// Whether the filter row is shown (there are results to filter).
+    pub fn has_filters(&self) -> bool {
+        !self.showing_recents() && !self.all.is_empty()
+    }
+
     /// Focused keyboard key: (row, col); col counts wide keys on the last row.
     pub fn key_focus(&self) -> (usize, usize) {
         self.keys.focus().map_or((0, 0), |f| (f.lane, f.col))
@@ -166,6 +216,7 @@ impl Search {
     pub fn focus(&self) -> (usize, usize) {
         match self.zone {
             Zone::Keyboard => self.key_focus(),
+            Zone::Filters => (FILTER_LANE, self.filter_focus),
             Zone::List => match self.list.focus() {
                 Some(f) if self.showing_recents() => (RECENT_LANE + f.lane, 0),
                 Some(f) => (RESULT_LANE + f.lane, f.col),
@@ -275,12 +326,8 @@ impl Search {
         self.sources = r.sources;
         self.pending = r.pending;
         self.errors = r.errors.clone();
-        self.hits = r
-            .groups()
-            .into_iter()
-            .flat_map(|(_, hits)| hits.into_iter().cloned())
-            .collect();
-        self.rebuild_list();
+        self.all = r.hits.clone();
+        self.apply_filter();
         if let Some(id) = keep
             && let Some(i) = self.hits.iter().position(|h| h.id == id)
             && let Some(line) = self
@@ -290,6 +337,28 @@ impl Search {
         {
             self.list.focus_at(line, i - self.lines[line].start);
         }
+    }
+
+    /// Show only the hits the current filter lets through.
+    fn apply_filter(&mut self) {
+        let f = self.filter;
+        self.hits = self.all.iter().filter(|h| f.matches(h)).cloned().collect();
+        self.rebuild_list();
+    }
+
+    /// Pick a filter (OK or click on its chip). Focus stays on the chip and
+    /// the grid goes back to the top.
+    pub fn set_filter(&mut self, filter: Filter) {
+        if let Some(i) = FILTERS.iter().position(|&f| f == filter) {
+            self.filter_focus = i;
+        }
+        if self.filter == filter {
+            return;
+        }
+        self.filter = filter;
+        self.scroll = 0;
+        self.list = FocusModel::new(vec![]);
+        self.apply_filter();
     }
 
     fn rebuild_list(&mut self) {
@@ -310,6 +379,13 @@ impl Search {
             }
         }
         if self.zone == Zone::List && self.list.focus().is_none() {
+            self.zone = if self.has_filters() {
+                Zone::Filters
+            } else {
+                Zone::Keyboard
+            };
+        }
+        if self.zone == Zone::Filters && !self.has_filters() {
             self.zone = Zone::Keyboard;
         }
     }
@@ -326,10 +402,14 @@ impl Search {
 
     pub fn command(&mut self, cmd: Command) -> (bool, SearchAction) {
         let out = self.command_inner(cmd);
-        if self.zone == Zone::List
-            && let Some(f) = self.list.focus()
-        {
-            self.scroll = f.lane;
+        match self.zone {
+            Zone::List => {
+                if let Some(f) = self.list.focus() {
+                    self.scroll = f.lane;
+                }
+            }
+            Zone::Filters => self.scroll = 0,
+            Zone::Keyboard => {}
         }
         out
     }
@@ -348,6 +428,14 @@ impl Search {
                 match self.zone {
                     Zone::Keyboard => self.keys.go(mv),
                     Zone::List => self.list.go(mv),
+                    Zone::Filters => {
+                        self.filter_focus = if cmd == Command::Next {
+                            (self.filter_focus + 1).min(FILTERS.len() - 1)
+                        } else {
+                            self.filter_focus.saturating_sub(1)
+                        };
+                        true
+                    }
                 };
                 (true, SearchAction::None)
             }
@@ -405,10 +493,29 @@ impl Search {
                     _ => {}
                 }
             }
+            Zone::Filters => match cmd {
+                Command::Left if self.filter_focus == 0 => self.zone = Zone::Keyboard,
+                Command::Left => self.filter_focus -= 1,
+                Command::Right => {
+                    self.filter_focus = (self.filter_focus + 1).min(FILTERS.len() - 1);
+                }
+                Command::Down if self.list.focus().is_some() => {
+                    self.list.focus_at(0, 0);
+                    self.zone = Zone::List;
+                }
+                _ => {}
+            },
             Zone::List => {
                 let col = self.list.focus().map_or(0, |f| f.col);
+                let lane = self.list.focus().map_or(0, |f| f.lane);
                 match cmd {
                     Command::Left if col == 0 => self.zone = Zone::Keyboard,
+                    // Up from the first line reaches the filter row.
+                    Command::Up if lane == 0 && self.has_filters() => {
+                        self.filter_focus =
+                            FILTERS.iter().position(|&f| f == self.filter).unwrap_or(0);
+                        self.zone = Zone::Filters;
+                    }
                     Command::Left => {
                         self.list.go(Move::Left);
                     }
@@ -445,6 +552,9 @@ impl Search {
     fn enter_list(&mut self) {
         if self.list.focus().is_some() {
             self.zone = Zone::List;
+        } else if self.has_filters() {
+            // The filter shows nothing: let the user change it.
+            self.zone = Zone::Filters;
         }
     }
 
@@ -462,6 +572,11 @@ impl Search {
                     let key = KEY_ROWS[row][col];
                     self.insert(key)
                 }
+            }
+            Zone::Filters => {
+                let f = FILTERS[self.filter_focus.min(FILTERS.len() - 1)];
+                self.set_filter(f);
+                SearchAction::None
             }
             Zone::List if self.showing_recents() => {
                 let Some(f) = self.list.focus() else {
@@ -486,7 +601,7 @@ impl Search {
 
     /// Enter on a physical keyboard: search now and jump to the results.
     pub fn submit(&mut self) -> SearchAction {
-        if self.zone == Zone::List {
+        if self.zone != Zone::Keyboard {
             return self.activate();
         }
         if self.query.trim().chars().count() < mp_search::MIN_QUERY_CHARS {
@@ -499,7 +614,7 @@ impl Search {
 
     /// Back: results -> keyboard -> clear the query -> close.
     fn back(&mut self) -> SearchAction {
-        if self.zone == Zone::List {
+        if self.zone != Zone::Keyboard {
             self.zone = Zone::Keyboard;
             return SearchAction::None;
         }
@@ -531,6 +646,8 @@ impl Search {
     fn locate(&self, lane: usize) -> (Zone, usize) {
         if lane >= RESULT_LANE {
             (Zone::List, lane - RESULT_LANE)
+        } else if lane >= FILTER_LANE {
+            (Zone::Filters, lane - FILTER_LANE)
         } else if lane >= RECENT_LANE {
             (Zone::List, lane - RECENT_LANE)
         } else {
@@ -548,6 +665,13 @@ impl Search {
                 self.keys
                     .focus()
                     .is_some_and(|f| f.lane == l && f.col == col)
+            }
+            Zone::Filters => {
+                let ok = l == 0 && col < FILTERS.len() && self.has_filters();
+                if ok {
+                    self.filter_focus = col;
+                }
+                ok
             }
             Zone::List => {
                 self.list.focus_at(l, col);
@@ -608,29 +732,15 @@ fn normalise(q: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Split grouped hits into grid lines of [`COLUMNS`].
+/// Split hits into grid lines of [`COLUMNS`].
 fn lines(hits: &[SearchHit]) -> Vec<Line> {
-    let mut out: Vec<Line> = Vec::new();
-    let mut i = 0;
-    while i < hits.len() {
-        let group = hits[i].group();
-        let end = hits[i..]
-            .iter()
-            .position(|h| h.group() != group)
-            .map_or(hits.len(), |p| i + p);
-        let mut first = true;
-        for start in (i..end).step_by(COLUMNS) {
-            out.push(Line {
-                group,
-                start,
-                len: (end - start).min(COLUMNS),
-                first,
-            });
-            first = false;
-        }
-        i = end;
-    }
-    out
+    (0..hits.len())
+        .step_by(COLUMNS)
+        .map(|start| Line {
+            start,
+            len: (hits.len() - start).min(COLUMNS),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -720,26 +830,19 @@ mod tests {
     }
 
     #[test]
-    fn results_form_grouped_grid_lines() {
+    fn results_form_one_ranked_grid() {
         let mut s = search();
         s.type_text("dune");
         assert_eq!(s.status(), Status::Searching);
         s.started("dune");
-        s.set_results("dune", &results("dune", 7, 3, 1));
+        let mut r = results("dune", 7, 3, 1);
+        // Best match first, whatever the type: no grouping by type.
+        r.hits.rotate_right(3);
+        s.set_results("dune", &r);
         assert_eq!(s.status(), Status::Results);
-        let l: Vec<_> = s
-            .lines
-            .iter()
-            .map(|l| (l.group, l.start, l.len, l.first))
-            .collect();
-        assert_eq!(
-            l,
-            vec![
-                (Group::Movies, 0, 5, true),
-                (Group::Movies, 5, 2, false),
-                (Group::Series, 7, 3, true),
-            ]
-        );
+        assert_eq!(s.hits[0].id, "s0");
+        let l: Vec<_> = s.lines.iter().map(|l| (l.start, l.len)).collect();
+        assert_eq!(l, vec![(0, 5), (5, 5)]);
         assert!(s.searching, "one source still pending");
         s.set_results("dune", &results("dune", 0, 0, 0));
         assert_eq!(s.status(), Status::NoResults);
@@ -770,8 +873,9 @@ mod tests {
         assert_eq!(s.focus(), (RESULT_LANE, 0));
         s.command(Command::Down);
         s.command(Command::Down);
-        assert_eq!(s.focused_hit().unwrap().id, "s0");
-        assert_eq!(s.focus(), (RESULT_LANE + 2, 0));
+        assert_eq!(s.focused_hit().unwrap().id, "m5");
+        assert_eq!(s.focus(), (RESULT_LANE + 1, 0));
+        s.command(Command::Up);
         // Left from the first column returns to the keyboard where it was.
         s.command(Command::Left);
         assert_eq!(s.zone, Zone::Keyboard);
@@ -848,6 +952,66 @@ mod tests {
         assert_eq!(s.submit(), SearchAction::SearchNow);
         assert_eq!(s.zone, Zone::List);
         assert_eq!(s.submit(), SearchAction::Open(hit("m0", "movie")));
+    }
+
+    #[test]
+    fn filter_row_with_the_dpad() {
+        let mut s = search();
+        s.type_text("dune");
+        s.set_results("dune", &results("dune", 7, 3, 0));
+        assert_eq!(s.filter_count(Filter::All), 10);
+        assert_eq!(s.filter_count(Filter::Series), 3);
+        for _ in 0..6 {
+            s.command(Command::Right);
+        }
+        assert_eq!(s.zone, Zone::List);
+        // Up from the first line reaches the filter row, on the current chip.
+        s.command(Command::Up);
+        assert_eq!(s.zone, Zone::Filters);
+        assert_eq!(s.focus(), (FILTER_LANE, 0));
+        s.command(Command::Right);
+        s.command(Command::Right);
+        assert_eq!(s.focus(), (FILTER_LANE, 2));
+        s.command(Command::Activate);
+        assert_eq!(s.filter, Filter::Series);
+        assert_eq!(s.hits.len(), 3);
+        assert!(s.hits.iter().all(|h| h.type_ == "series"));
+        assert_eq!(s.zone, Zone::Filters, "OK keeps focus on the chip");
+        s.command(Command::Down);
+        assert_eq!(s.focused_hit().unwrap().id, "s0");
+        s.command(Command::Up);
+        assert_eq!(s.focus(), (FILTER_LANE, 2));
+        // Left from the first chip goes back to the keyboard.
+        s.command(Command::Left);
+        s.command(Command::Left);
+        s.command(Command::Left);
+        assert_eq!(s.zone, Zone::Keyboard);
+        // The filter sticks for the next results.
+        s.set_results("dune", &results("dune", 2, 1, 0));
+        assert_eq!(s.hits.len(), 1);
+        // Mouse: click a chip.
+        s.click(FILTER_LANE, 1);
+        assert_eq!(s.filter, Filter::Movies);
+        assert_eq!(s.hits.len(), 2);
+    }
+
+    #[test]
+    fn empty_filter_keeps_the_filter_row_reachable() {
+        let mut s = search();
+        s.type_text("dune");
+        s.set_results("dune", &results("dune", 2, 0, 0));
+        s.set_filter(Filter::Series);
+        assert!(s.hits.is_empty());
+        assert_eq!(s.status(), Status::Results);
+        for _ in 0..6 {
+            s.command(Command::Right);
+        }
+        assert_eq!(s.zone, Zone::Filters);
+        s.command(Command::Left);
+        s.command(Command::Activate);
+        assert_eq!(s.filter, Filter::Movies);
+        s.command(Command::Down);
+        assert_eq!(s.focused_hit().unwrap().id, "m0");
     }
 
     #[test]

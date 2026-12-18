@@ -4,7 +4,7 @@
 // Typing on a physical keyboard edits the query directly (see app.slint).
 
 import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing, Elevation } from "../theme/tokens.slint";
-import { SearchView, SearchKeyData, SearchLineData, FocusState, FocusScopeId, SearchBridge } from "../theme/types.slint";
+import { SearchView, SearchKeyData, SearchLineData, ChipData, FocusState, FocusScopeId, SearchBridge } from "../theme/types.slint";
 import { IconButton } from "../components/buttons.slint";
 import { PosterCard } from "../components/cards.slint";
 import { Icon } from "../components/icons.slint";
@@ -20,6 +20,45 @@ export global SearchMetrics {
     out property <length> poster-gap: 26px * Theme.s;
     out property <length> heading-h: 58px * Theme.s;
     out property <length> line-h: self.poster-h + Space.xl;
+    // Filter row (All / Movies / Series) above the results grid.
+    out property <length> filter-h: Sizes.control-sm + Space.lg;
+}
+
+// One chip of the All / Movies / Series row. OK or click picks it; hover
+// only moves focus.
+component FilterChip {
+    in property <ChipData> data;
+    in property <bool> focused;
+    callback clicked();
+    callback hovered();
+    height: Sizes.control-sm;
+    min-width: label.preferred-width + Space.lg * 2;
+
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.focused ? Palette.text : (root.data.on ? Palette.accent.with-alpha(0.22) : (touch.has-hover ? #ffffff1a : #ffffff0d));
+        border-width: root.data.on && !root.focused ? 1px : 0;
+        border-color: Palette.accent.with-alpha(0.6);
+        transform-scale: root.focused ? FocusRing.control-scale : 1.0;
+        animate background { duration: Motion.fast; }
+        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+        label := Text {
+            text: root.data.label;
+            font-family: Type.family-text;
+            font-size: Type.label;
+            font-weight: root.data.on || root.focused ? Type.semibold : Type.medium;
+            color: root.focused ? Palette.on-light : (root.data.on ? Palette.text : Palette.text-dim);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
+            }
+        }
+    }
 }
 
 component Dots {
@@ -202,6 +241,7 @@ component Message {
 export component SearchScreen inherits Rectangle {
     in property <SearchView> view;
     out property <int> recent-lane: 20;
+    out property <int> filter-lane: 30;
     out property <int> result-lane: 40;
 
     visible: root.view.open;
@@ -412,8 +452,35 @@ export component SearchScreen inherits Rectangle {
                     busy: root.view.state == 2;
                 }
 
-                // Results grid.
+                // Filter row, fixed above the grid.
+                if root.view.state == 3 && root.view.filters.length > 0: HorizontalLayout {
+                    x: Space.md;
+                    y: Space.xs;
+                    height: Sizes.control-sm;
+                    spacing: Space.sm;
+                    alignment: start;
+                    for c[i] in root.view.filters: FilterChip {
+                        data: c;
+                        focused: FocusState.is(FocusScopeId.search, root.filter-lane, i);
+                        hovered => { FocusState.hover(FocusScopeId.search, root.filter-lane, i); }
+                        clicked => { FocusState.activate(FocusScopeId.search, root.filter-lane, i); }
+                    }
+                }
+
+                // The chosen filter has nothing.
+                if root.view.state == 3 && root.view.lines.length == 0: Message {
+                    y: SearchMetrics.filter-h;
+                    width: parent.width;
+                    height: (parent.height - SearchMetrics.filter-h) * 0.8;
+                    title: root.view.message;
+                    detail: root.view.detail;
+                }
+
+                // Results grid, best match first whatever the type.
                 if root.view.state == 3: Rectangle {
+                    y: root.view.filters.length > 0 ? SearchMetrics.filter-h : 0;
+                    height: parent.height - self.y;
+                    clip: true;
                     TouchArea {
                         scroll-event(e) => {
                             if (e.delta-y == 0) { return reject; }
