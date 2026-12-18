@@ -79,6 +79,10 @@ pub enum RowId {
     CrashReports,
     /// Send crash reports to Sentry (opt-in; only in builds with a key).
     SendCrashReports,
+    /// A profile (Settings > Profiles), and adding one.
+    Profile(usize),
+    AddProfile,
+    AddKidsProfile,
     /// Local library: add a folder, scan, and each folder.
     LocalAdd,
     LocalScan,
@@ -89,6 +93,8 @@ pub enum RowId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
     Accounts,
+    /// Who watches: each profile has its own watchlist and progress.
+    Profiles,
     Addons,
     /// The local library ("My files").
     Library,
@@ -104,8 +110,9 @@ pub enum Section {
 const ANDROID: bool = cfg!(target_os = "android");
 
 impl Section {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Accounts,
+        Self::Profiles,
         Self::Addons,
         Self::Library,
         Self::Playback,
@@ -119,6 +126,7 @@ impl Section {
     pub fn name(self) -> &'static str {
         match self {
             Self::Accounts => "Accounts",
+            Self::Profiles => "Profiles",
             Self::Addons => "Add-ons",
             Self::Library => "My files",
             Self::Playback => "Playback",
@@ -134,6 +142,7 @@ impl Section {
     pub fn icon(self) -> &'static str {
         match self {
             Self::Accounts => "user",
+            Self::Profiles => "users",
             Self::Addons => "puzzle",
             Self::Library => "folder",
             Self::Playback => "play",
@@ -167,7 +176,7 @@ impl Section {
             .collect()
     }
 
-    fn index(self) -> usize {
+    pub fn index(self) -> usize {
         Self::shown().iter().position(|&s| s == self).unwrap_or(0)
     }
 }
@@ -307,6 +316,39 @@ pub enum LocalDialog {
     Add,
     /// One folder: remove it, or close.
     Folder(String),
+}
+
+/// A Settings > Profiles dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProfileDialog {
+    /// Typing a new profile's name.
+    Add {
+        kids: bool,
+    },
+    /// One profile, with these buttons.
+    Manage(String, Vec<ProfileButton>),
+    Rename(String),
+    ConfirmDelete(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileButton {
+    Switch,
+    Rename,
+    ToggleKids,
+    Delete,
+    Close,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProfileAction {
+    /// Use this profile on this device (after the settings are saved).
+    Switch(String),
+    /// The profile was removed from the list: delete its library (switching
+    /// to the main profile first if it was in use).
+    Delete(String),
+    /// The profile in use changed (kids on or off): reload Home.
+    Refresh,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -496,6 +538,7 @@ pub struct Dialog {
     pub link_entry: bool,
     pub addon: Option<AddonDialog>,
     pub local: Option<LocalDialog>,
+    pub profile: Option<ProfileDialog>,
     /// An update or crash report prompt (About).
     pub about: Option<AboutDialog>,
     /// The cloud account sign-in.
@@ -530,6 +573,7 @@ pub enum Action {
     Account(AccountAction),
     Addon(AddonAction),
     Local(LocalAction),
+    Profile(ProfileAction),
     Cloud(CloudAction),
     /// The Nitebox cloud account.
     CloudAccount(crate::cloud::Request),
@@ -695,6 +739,22 @@ impl SettingsPage {
                     (0..self.addons.len())
                         .map(|i| (RowId::Addon(i), if i == 0 { "Installed" } else { "" })),
                 );
+                rows
+            }
+            Section::Profiles => {
+                let n = self.settings.profiles.list.len();
+                let mut rows: Vec<(RowId, &'static str)> = (0..n)
+                    .map(|i| {
+                        (
+                            RowId::Profile(i),
+                            if i == 0 { "Who's watching" } else { "" },
+                        )
+                    })
+                    .collect();
+                if n < mp_core::settings::settings::MAX_PROFILES {
+                    rows.push((RowId::AddProfile, "Add"));
+                    rows.push((RowId::AddKidsProfile, ""));
+                }
                 rows
             }
             Section::Library => {
@@ -1274,6 +1334,39 @@ impl SettingsPage {
                     on: false,
                 }
             }
+            RowId::Profile(i) => {
+                let ps = &self.settings.profiles;
+                let p = ps.list.get(i).cloned().unwrap_or_default();
+                let active = ps.current().id == p.id;
+                RowView {
+                    section,
+                    label: p.name,
+                    value: if active { "In use" } else { "Manage" }.into(),
+                    detail: if p.kids {
+                        "Kids profile: family titles only".into()
+                    } else {
+                        String::new()
+                    },
+                    kind: 2,
+                    on: false,
+                }
+            }
+            RowId::AddProfile => RowView {
+                section,
+                label: "Add a profile".into(),
+                value: "Add".into(),
+                detail: "Its own watchlist, progress and Continue watching".into(),
+                kind: 2,
+                on: false,
+            },
+            RowId::AddKidsProfile => RowView {
+                section,
+                label: "Add a kids profile".into(),
+                value: "Add".into(),
+                detail: "Shows family titles only".into(),
+                kind: 2,
+                on: false,
+            },
             RowId::LocalAdd => RowView {
                 section,
                 label: "Add a folder".into(),
@@ -1592,6 +1685,9 @@ impl SettingsPage {
                 _ => Vec::new(),
             };
         }
+        if let Some(pd) = d.profile.clone() {
+            return self.press_profile(pd, button);
+        }
         if let Some(LocalDialog::Folder(path)) = d.local.clone() {
             self.dialog = None;
             return match button {
@@ -1753,6 +1849,31 @@ impl SettingsPage {
             }
             self.dialog = None;
             return vec![Action::SaveKey(k, key.trim().to_owned())];
+        }
+        match d.profile.clone() {
+            Some(ProfileDialog::Add { kids }) => {
+                if key.trim().is_empty() {
+                    return Vec::new();
+                }
+                self.dialog = None;
+                if self.settings.profiles.add(key, kids).is_none() {
+                    return Vec::new();
+                }
+                self.settings.sanitize();
+                return vec![Action::Save { engine: false }];
+            }
+            Some(ProfileDialog::Rename(id)) => {
+                if key.trim().is_empty() {
+                    return Vec::new();
+                }
+                self.dialog = None;
+                if let Some(p) = self.settings.profiles.list.iter_mut().find(|p| p.id == id) {
+                    p.name = key.to_owned();
+                }
+                self.settings.sanitize();
+                return vec![Action::Save { engine: false }];
+            }
+            _ => {}
         }
         if d.local == Some(LocalDialog::Add) {
             if key.trim().is_empty() {
@@ -1991,6 +2112,27 @@ impl SettingsPage {
                 }
             }
             RowId::CloudStatus => Vec::new(),
+            RowId::Profile(i) => {
+                self.profile_dialog(i);
+                Vec::new()
+            }
+            RowId::AddProfile | RowId::AddKidsProfile => {
+                let kids = self.row() == RowId::AddKidsProfile;
+                self.dialog = Some(Dialog {
+                    profile: Some(ProfileDialog::Add { kids }),
+                    title: if kids {
+                        "Add a kids profile"
+                    } else {
+                        "Add a profile"
+                    }
+                    .into(),
+                    body: "Type a name.".into(),
+                    key_entry: true,
+                    plain_entry: true,
+                    ..Default::default()
+                });
+                Vec::new()
+            }
             RowId::LocalAdd => {
                 self.dialog = Some(local_add_dialog(String::new(), false));
                 Vec::new()
@@ -2083,6 +2225,9 @@ impl SettingsPage {
             | RowId::LocalAdd
             | RowId::LocalScan
             | RowId::LocalFolder(_)
+            | RowId::Profile(_)
+            | RowId::AddProfile
+            | RowId::AddKidsProfile
             | RowId::PlayLink
             | RowId::MyFiles
             | RowId::CloudItem(_)
@@ -2828,6 +2973,130 @@ fn nearest(values: impl Iterator<Item = u32>, v: u32) -> usize {
 
 /// The "Add a folder" dialog, with `message` (an error) in place of the
 /// help text when given.
+impl SettingsPage {
+    /// One profile's options.
+    fn profile_dialog(&mut self, i: usize) {
+        use mp_core::settings::settings::MAIN_PROFILE;
+        let ps = &self.settings.profiles;
+        let Some(p) = ps.list.get(i).cloned() else {
+            return;
+        };
+        let active = ps.current().id == p.id;
+        let mut buttons = Vec::new();
+        if !active {
+            buttons.push(ProfileButton::Switch);
+        }
+        buttons.push(ProfileButton::Rename);
+        if p.id != MAIN_PROFILE {
+            buttons.push(ProfileButton::ToggleKids);
+            buttons.push(ProfileButton::Delete);
+        }
+        buttons.push(ProfileButton::Close);
+        let labels = buttons
+            .iter()
+            .map(|b| match b {
+                ProfileButton::Switch => "Switch to it".to_owned(),
+                ProfileButton::Rename => "Rename".into(),
+                ProfileButton::ToggleKids if p.kids => "Make it a normal profile".into(),
+                ProfileButton::ToggleKids => "Make it a kids profile".into(),
+                ProfileButton::Delete => "Delete".into(),
+                ProfileButton::Close => "Close".into(),
+            })
+            .collect();
+        let mut body = "Its own watchlist, progress and Continue watching.".to_owned();
+        if p.kids {
+            body.push_str(" Home, Discover and search show family titles only.");
+        }
+        if p.id == MAIN_PROFILE {
+            body.push_str(" Trakt syncs with this profile.");
+        }
+        self.dialog = Some(Dialog {
+            profile: Some(ProfileDialog::Manage(p.id.clone(), buttons)),
+            title: p.name,
+            body,
+            buttons: labels,
+            ..Default::default()
+        });
+    }
+
+    fn press_profile(&mut self, d: ProfileDialog, button: usize) -> Vec<Action> {
+        self.dialog = None;
+        match d {
+            ProfileDialog::Manage(id, buttons) => match buttons.get(button) {
+                Some(ProfileButton::Switch) => {
+                    self.settings.profiles.active = id.clone();
+                    vec![
+                        Action::Save { engine: false },
+                        Action::Profile(ProfileAction::Switch(id)),
+                    ]
+                }
+                Some(ProfileButton::Rename) => {
+                    let name = self
+                        .settings
+                        .profiles
+                        .list
+                        .iter()
+                        .find(|p| p.id == id)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default();
+                    self.dialog = Some(Dialog {
+                        profile: Some(ProfileDialog::Rename(id)),
+                        title: format!("Rename {name}"),
+                        body: "Type a new name.".into(),
+                        key_entry: true,
+                        plain_entry: true,
+                        ..Default::default()
+                    });
+                    Vec::new()
+                }
+                Some(ProfileButton::ToggleKids) => {
+                    let ps = &mut self.settings.profiles;
+                    let active = ps.current().id == id;
+                    if let Some(p) = ps.list.iter_mut().find(|p| p.id == id) {
+                        p.kids = !p.kids;
+                    }
+                    let mut out = vec![Action::Save { engine: false }];
+                    if active {
+                        out.push(Action::Profile(ProfileAction::Refresh));
+                    }
+                    out
+                }
+                Some(ProfileButton::Delete) => {
+                    let name = self
+                        .settings
+                        .profiles
+                        .list
+                        .iter()
+                        .find(|p| p.id == id)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default();
+                    self.dialog = Some(Dialog {
+                        profile: Some(ProfileDialog::ConfirmDelete(id)),
+                        title: format!("Delete {name}?"),
+                        body: "Its watchlist, progress and history are deleted on this device."
+                            .into(),
+                        buttons: vec!["Delete".into(), "Cancel".into()],
+                        ..Default::default()
+                    });
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            ProfileDialog::ConfirmDelete(id) if button == 0 => {
+                if !self.settings.profiles.remove(&id) {
+                    return Vec::new();
+                }
+                self.focus = self.focus.min(self.rows().len().saturating_sub(1));
+                vec![
+                    Action::Save { engine: false },
+                    Action::Profile(ProfileAction::Delete(id)),
+                ]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
 fn local_add_dialog(message: String, error: bool) -> Dialog {
     Dialog {
         local: Some(LocalDialog::Add),
@@ -2865,10 +3134,51 @@ mod tests {
     }
 
     #[test]
+    fn profiles_add_switch_and_delete() {
+        let mut p = page();
+        row(&mut p, RowId::AddKidsProfile);
+        p.command(Command::Activate);
+        assert_eq!(p.submit_key("Sam"), vec![Action::Save { engine: false }]);
+        assert_eq!(p.settings.profiles.list.len(), 2);
+        assert!(p.settings.profiles.list[1].kids);
+        let id = p.settings.profiles.list[1].id.clone();
+
+        row(&mut p, RowId::Profile(1));
+        p.command(Command::Activate);
+        // Switch to it, Rename, normal profile, Delete, Close.
+        assert_eq!(p.dialog.as_ref().unwrap().buttons.len(), 5);
+        let out = p.press(0);
+        assert_eq!(
+            out,
+            vec![
+                Action::Save { engine: false },
+                Action::Profile(ProfileAction::Switch(id.clone()))
+            ]
+        );
+        assert_eq!(p.settings.profiles.active, id);
+
+        row(&mut p, RowId::Profile(1));
+        p.command(Command::Activate);
+        // In use: Rename, normal profile, Delete, Close.
+        assert_eq!(p.press(2), Vec::new());
+        assert_eq!(
+            p.press(0),
+            vec![
+                Action::Save { engine: false },
+                Action::Profile(ProfileAction::Delete(id))
+            ]
+        );
+        assert_eq!(p.settings.profiles.list.len(), 1);
+        assert_eq!(p.settings.profiles.active, "main");
+    }
+
+    #[test]
     fn sidebar_picks_sections() {
         let mut p = page();
         assert!(p.sidebar);
         assert_eq!(p.section, Section::Accounts);
+        p.command(Command::Down);
+        assert_eq!(p.section, Section::Profiles);
         p.command(Command::Down);
         assert_eq!(p.section, Section::Addons);
         p.command(Command::Down);
@@ -2888,9 +3198,9 @@ mod tests {
         assert!(p.sidebar);
         assert_eq!(p.section, Section::Playback);
         // Hovering an entry highlights it without switching.
-        p.hover(6, 1);
-        assert_eq!((p.sidebar_focus, p.section), (6, Section::Playback));
-        p.click(6, 1);
+        p.hover(7, 1);
+        assert_eq!((p.sidebar_focus, p.section), (7, Section::Playback));
+        p.click(7, 1);
         assert_eq!(p.section, Section::Keys);
         p.hover(0, 0);
         assert!(!p.sidebar);

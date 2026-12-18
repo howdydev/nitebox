@@ -66,6 +66,152 @@ pub struct Settings {
     pub languages: Languages,
     pub integrations: Integrations,
     pub updates: Updates,
+    /// Who watches: each profile has its own watchlist, progress and
+    /// Continue watching.
+    pub profiles: Profiles,
+}
+
+/// The id of the first profile (its library is the original `library.db`).
+pub const MAIN_PROFILE: &str = "main";
+/// Most profiles on one install.
+pub const MAX_PROFILES: usize = 6;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    /// `main`, or short random letters and digits (also a folder name).
+    pub id: String,
+    pub name: String,
+    /// Only family titles in catalogs and search.
+    pub kids: bool,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            id: MAIN_PROFILE.into(),
+            name: "Me".into(),
+            kids: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profiles {
+    /// Always holds the main profile first (synced between devices).
+    pub list: Vec<Profile>,
+    /// The profile in use on this device (not synced).
+    pub active: String,
+}
+
+impl Default for Profiles {
+    fn default() -> Self {
+        Self {
+            list: vec![Profile::default()],
+            active: MAIN_PROFILE.into(),
+        }
+    }
+}
+
+impl Profiles {
+    /// The profile in use (the main one if the active id is gone).
+    pub fn current(&self) -> &Profile {
+        self.list
+            .iter()
+            .find(|p| p.id == self.active)
+            .or_else(|| self.list.first())
+            .expect("profiles always hold the main profile")
+    }
+
+    /// Add a profile; returns its id, or `None` when full.
+    pub fn add(&mut self, name: &str, kids: bool) -> Option<String> {
+        if self.list.len() >= MAX_PROFILES {
+            return None;
+        }
+        let id = loop {
+            let id = random_id();
+            if !self.list.iter().any(|p| p.id == id) {
+                break id;
+            }
+        };
+        self.list.push(Profile {
+            id: id.clone(),
+            name: clean_name(name, self.list.len() + 1),
+            kids,
+        });
+        Some(id)
+    }
+
+    /// Remove a profile (never the main one). Its library file stays until
+    /// the caller deletes it.
+    pub fn remove(&mut self, id: &str) -> bool {
+        if id == MAIN_PROFILE {
+            return false;
+        }
+        let before = self.list.len();
+        self.list.retain(|p| p.id != id);
+        if self.active == id {
+            self.active = MAIN_PROFILE.into();
+        }
+        self.list.len() != before
+    }
+
+    fn fix(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.list
+            .retain(|p| valid_id(&p.id) && seen.insert(p.id.clone()));
+        let main = match self.list.iter().position(|p| p.id == MAIN_PROFILE) {
+            Some(i) => self.list.remove(i),
+            None => Profile::default(),
+        };
+        self.list.insert(0, main);
+        self.list.truncate(MAX_PROFILES);
+        for (i, p) in self.list.iter_mut().enumerate() {
+            p.name = clean_name(&p.name, i + 1);
+        }
+        if !self.list.iter().any(|p| p.id == self.active) {
+            self.active = MAIN_PROFILE.into();
+        }
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    id == MAIN_PROFILE
+        || (!id.is_empty() && id.len() <= 16 && id.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+fn clean_name(name: &str, n: usize) -> String {
+    let name: String = name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(24)
+        .collect();
+    if name.is_empty() {
+        format!("Profile {n}")
+    } else {
+        name
+    }
+}
+
+/// 8 lowercase letters and digits, from the clock and a counter (good
+/// enough to tell a handful of profiles apart).
+fn random_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(N.fetch_add(1, Ordering::Relaxed));
+    let mut v = h.finish();
+    let chars = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    (0..8)
+        .map(|_| {
+            let c = chars[(v % 36) as usize] as char;
+            v /= 36;
+            c
+        })
+        .collect()
 }
 
 impl Default for Settings {
@@ -78,6 +224,7 @@ impl Default for Settings {
             languages: Languages::default(),
             integrations: Integrations::default(),
             updates: Updates::default(),
+            profiles: Profiles::default(),
         }
     }
 }
@@ -295,6 +442,7 @@ impl Settings {
     /// Pull out-of-range values back into range.
     pub fn sanitize(&mut self) {
         self.version = CURRENT_VERSION;
+        self.profiles.fix();
         let p = &mut self.playback;
         p.autoplay_countdown_secs = p.autoplay_countdown_secs.clamp(3, 60);
         p.seek_step_secs = p.seek_step_secs.clamp(1, 120);
@@ -491,6 +639,7 @@ fn from_value_lenient(doc: Value) -> Settings {
         languages: section(&doc, "languages"),
         integrations: section(&doc, "integrations"),
         updates: section(&doc, "updates"),
+        profiles: section(&doc, "profiles"),
     }
 }
 
@@ -538,6 +687,34 @@ mod tests {
         let mut unversioned = json!({});
         assert_eq!(migrate(&mut unversioned, steps), 1);
         assert_eq!(unversioned["n"], 3);
+    }
+
+    #[test]
+    fn profiles_keep_main_first() {
+        let mut p = Profiles::default();
+        let kid = p.add("  Sam ", true).unwrap();
+        assert_eq!(p.list[1].name, "Sam");
+        assert!(p.list[1].kids);
+        p.active = kid.clone();
+        assert_eq!(p.current().name, "Sam");
+        assert!(!p.remove(MAIN_PROFILE));
+        assert!(p.remove(&kid));
+        assert_eq!(p.current().id, MAIN_PROFILE);
+        for i in 0..10 {
+            p.add(&format!("P{i}"), false);
+        }
+        assert_eq!(p.list.len(), MAX_PROFILES);
+
+        let mut s = Settings::default();
+        s.profiles.list = vec![Profile {
+            id: "bad id!".into(),
+            name: String::new(),
+            kids: false,
+        }];
+        s.profiles.active = "gone".into();
+        s.sanitize();
+        assert_eq!(s.profiles.list.len(), 1);
+        assert_eq!(s.profiles.current().id, MAIN_PROFILE);
     }
 
     #[test]

@@ -1256,10 +1256,18 @@ impl Worker {
         started
     }
 
+    /// Trakt is one person's history: only the main profile uses it.
+    fn trakt_profile(&self) -> bool {
+        self.ctx.services.profile().id == mp_core::settings::settings::MAIN_PROFILE
+    }
+
     fn scrobble(&self, action: ScrobbleAction) {
         let (Some(trakt), Some(cur)) = (self.trakt.clone(), self.current.as_ref()) else {
             return;
         };
+        if !self.trakt_profile() {
+            return;
+        }
         let Some(target) = ScrobbleTarget::from_library(&cur.meta, &cur.video) else {
             return;
         };
@@ -1285,6 +1293,9 @@ impl Worker {
         else {
             return;
         };
+        if !self.trakt_profile() {
+            return;
+        }
         let accounts = self.ctx.services.accounts.clone();
         let events = self.ctx.events.clone();
         tokio::spawn(async move {

@@ -291,3 +291,18 @@ fn removed_from_continue_watching_stays_removed_until_played_again() {
         .unwrap();
     assert_eq!(lib.continue_watching(10).unwrap().len(), 1);
 }
+
+#[test]
+fn switch_to_another_profile_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.db");
+    let b = dir.path().join("b.db");
+    let lib = Library::open(&a).unwrap();
+    lib.add_to_library(&movie("tt1", "One"), 100).unwrap();
+    lib.switch_to(&b).unwrap();
+    assert!(!lib.in_library("tt1").unwrap());
+    lib.add_to_library(&movie("tt2", "Two"), 100).unwrap();
+    lib.switch_to(&a).unwrap();
+    assert!(lib.in_library("tt1").unwrap());
+    assert!(!lib.in_library("tt2").unwrap());
+}

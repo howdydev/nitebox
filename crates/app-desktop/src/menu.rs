@@ -17,6 +17,10 @@ pub enum MenuAction {
     RemoveFromContinue,
     /// Forget the watch progress (also drops it from Continue watching).
     ResetProgress,
+    /// The profile menu: switch to profile `n`.
+    Profile(usize),
+    /// The profile menu: open Settings > Profiles.
+    ManageProfiles,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +126,41 @@ impl Menu {
             episode,
             title,
             subtitle,
+            entries,
+            focus,
+            at_pointer,
+        }
+    }
+
+    /// "Who's watching?": one entry per profile (name, kids, in use), then
+    /// Manage profiles. Focus starts on the profile in use.
+    pub fn profiles(list: &[(String, bool, bool)], at_pointer: bool) -> Self {
+        let mut entries: Vec<MenuEntry> = list
+            .iter()
+            .enumerate()
+            .map(|(i, (name, kids, active))| MenuEntry {
+                action: MenuAction::Profile(i),
+                label: if *kids {
+                    format!("{name} (kids)")
+                } else {
+                    name.clone()
+                },
+                icon: if *active { "check" } else { "user" },
+            })
+            .collect();
+        entries.push(MenuEntry {
+            action: MenuAction::ManageProfiles,
+            label: "Manage profiles".into(),
+            icon: "settings",
+        });
+        let mut focus = FocusModel::new(vec![1; entries.len()]);
+        let active = list.iter().position(|p| p.2).unwrap_or(0);
+        focus.focus_at(active, 0);
+        Self {
+            item: u32::MAX,
+            episode: None,
+            title: "Who's watching?".into(),
+            subtitle: String::new(),
             entries,
             focus,
             at_pointer,

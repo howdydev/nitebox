@@ -23,11 +23,33 @@ pub async fn sync_library(
     library: &Library,
     me: &str,
 ) -> Result<MergeStats> {
+    sync_library_blob(client, key, library, me, LIBRARY).await
+}
+
+/// The blob that holds a profile's library: `library` for the main
+/// profile, `library-<id>` for the others.
+pub fn profile_blob(profile: &str) -> String {
+    if profile == "main" {
+        LIBRARY.to_owned()
+    } else {
+        format!("{LIBRARY}-{profile}")
+    }
+}
+
+/// Sync a library through the named blob (one per profile).
+pub async fn sync_library_blob(
+    client: &Client,
+    key: &AccountKey,
+    library: &Library,
+    me: &str,
+    blob_kind: &str,
+) -> Result<MergeStats> {
+    let kind = blob_kind;
     let mut stats = MergeStats::default();
     for _ in 0..TRIES {
-        let (version, remote) = match client.get_blob(LIBRARY, None).await? {
+        let (version, remote) = match client.get_blob(kind, None).await? {
             Blob::Data { version, bytes } => {
-                let plain = key.decrypt(LIBRARY, &bytes)?;
+                let plain = key.decrypt(kind, &bytes)?;
                 (
                     version,
                     Some(serde_json::from_slice::<LibraryState>(&plain)?),
@@ -46,8 +68,8 @@ pub async fn sync_library(
         if remote.is_some_and(|r| r.normalized() == local.normalized()) {
             return Ok(stats);
         }
-        let blob = key.encrypt(LIBRARY, &serde_json::to_vec(&local)?);
-        match client.put_blob(LIBRARY, version, blob).await? {
+        let blob = key.encrypt(kind, &serde_json::to_vec(&local)?);
+        match client.put_blob(kind, version, blob).await? {
             Put::Saved(_) => return Ok(stats),
             Put::Conflict => continue,
         }

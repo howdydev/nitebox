@@ -359,7 +359,8 @@ impl Worker {
             if !now {
                 tokio::time::sleep(mp_search::DEBOUNCE).await;
             }
-            let key = tmdb_key();
+            // Kids profiles search the family catalog only.
+            let key = tmdb_key().filter(|_| !crate::builtin::kids(w.services.as_ref()));
             let changed = w
                 .search
                 .tmdb_key
@@ -438,6 +439,10 @@ impl Worker {
     ) {
         match req {
             Request::LoadHome => self.load_home(rt, send).await,
+            Request::ScanLocal { .. } if crate::builtin::kids(self.services.as_ref()) => {
+                // Matching needs the full catalogs; the next normal profile scans.
+                send(Event::LocalScanned { changed: false });
+            }
             Request::ScanLocal { full } => {
                 let w = self.clone();
                 rt.spawn(async move {
@@ -802,7 +807,11 @@ impl Worker {
         };
         let addons = crate::builtin::with_builtin(mgr.addons().to_vec(), self.services.as_ref());
         // The local library's rows ("My movies", "My series").
-        let local_pages = crate::local::home_pages();
+        let local_pages = if crate::builtin::kids(self.services.as_ref()) {
+            Vec::new()
+        } else {
+            crate::local::home_pages()
+        };
         if !addons.iter().any(|a| a.enabled) && local_pages.is_empty() {
             send(Event::NoAddons);
             return;
@@ -873,7 +882,11 @@ impl Worker {
         pages.sort_by_key(|(ai, ci, ..)| (*ai, *ci));
         // Local rows first, right after Continue watching; their catalogs
         // go last in Discover.
-        let local_sources = crate::local::catalog_sources();
+        let local_sources = if crate::builtin::kids(self.services.as_ref()) {
+            Vec::new()
+        } else {
+            crate::local::catalog_sources()
+        };
         for (i, (title, catalog_id, page)) in local_pages.into_iter().enumerate() {
             let src = local_sources
                 .iter()

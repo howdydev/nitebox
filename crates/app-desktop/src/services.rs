@@ -26,6 +26,20 @@ pub struct Services {
     pub account: Arc<Mutex<AccountStore>>,
 }
 
+/// A profile's library database: the original `library.db` for the main
+/// profile, `profiles/<id>/library.db` for the others.
+pub fn library_path(paths: &Paths, profile: &str) -> std::path::PathBuf {
+    if profile == mp_core::settings::settings::MAIN_PROFILE {
+        paths.data_dir.join("library.db")
+    } else {
+        paths
+            .data_dir
+            .join("profiles")
+            .join(profile)
+            .join("library.db")
+    }
+}
+
 impl Services {
     pub fn open() -> Self {
         let paths = Paths::from_env();
@@ -52,7 +66,12 @@ impl Services {
             tracing::warn!("app config: {e}");
             AppConfig::default()
         });
-        let library = match Library::open(paths.data_dir.join("library.db")) {
+        let profile = settings.get().profiles.current().id.clone();
+        let lib_path = library_path(&paths, &profile);
+        if let Some(d) = lib_path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let library = match Library::open(lib_path) {
             Ok(l) => Some(Arc::new(l)),
             Err(e) => {
                 tracing::error!("library: {e}");
@@ -69,6 +88,28 @@ impl Services {
             library,
             account: Arc::new(Mutex::new(account)),
         }
+    }
+
+    /// The profile in use on this device.
+    pub fn profile(&self) -> mp_core::settings::settings::Profile {
+        self.settings().profiles.current().clone()
+    }
+
+    /// Switch to another profile: its own watchlist, progress and history.
+    pub fn switch_profile(&self, id: &str) -> Result<(), String> {
+        let Some(lib) = &self.library else {
+            return Err("The library isn't available".into());
+        };
+        if !self.settings().profiles.list.iter().any(|p| p.id == id) {
+            return Err("That profile no longer exists".into());
+        }
+        let path = library_path(&self.paths, id);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        lib.switch_to(&path).map_err(|e| e.to_string())?;
+        self.update_settings(|s| s.profiles.active = id.to_owned());
+        Ok(())
     }
 
     /// The account state (Guest unless signed in to cloud sync).

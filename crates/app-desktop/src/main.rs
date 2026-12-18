@@ -153,6 +153,8 @@ struct App {
     extras_art: HashMap<sources::ArtSlot, slint::Image>,
     /// Detail pages to return to (opened through "More like this").
     detail_back: Vec<DetailReturn>,
+    /// The profile whose library is open.
+    active_library: String,
     /// The context menu, over everything but the player.
     menu: Option<Menu>,
     /// Discover / See all, over the home screen (under the detail page).
@@ -453,6 +455,7 @@ impl App {
                 self.open_search(ui);
             }
             HomeAction::Settings => self.open_settings(ui),
+            HomeAction::Profiles => self.open_profile_menu(ui),
             HomeAction::Fullscreen => toggle_fullscreen(ui),
             HomeAction::Play { item, episode } => self.choose_source(ui, item, episode),
             HomeAction::Details {
@@ -687,6 +690,29 @@ impl App {
                     }
                     if engine {
                         let _ = self.play.send(playback::Request::Reconfigure);
+                    }
+                }
+                Action::Profile(a) => {
+                    use settings_page::ProfileAction as P;
+                    match a {
+                        P::Switch(id) => self.switch_profile(ui, &id),
+                        P::Refresh => self.profile_changed(ui),
+                        P::Delete(id) => {
+                            use mp_core::settings::settings::MAIN_PROFILE;
+                            if self.services.library.is_some()
+                                && self.active_library != MAIN_PROFILE
+                                && self.active_library == id
+                            {
+                                self.switch_profile(ui, MAIN_PROFILE);
+                            }
+                            let lib = services::library_path(&self.services.paths, &id);
+                            if let Some(dir) = lib.parent()
+                                && let Err(e) = std::fs::remove_dir_all(dir)
+                            {
+                                tracing::warn!("delete profile {id}: {e}");
+                            }
+                            render_profile_badge(ui, &self.services);
+                        }
                     }
                 }
                 Action::Account(a) => {
@@ -2577,6 +2603,46 @@ impl App {
         self.render_menu(ui);
     }
 
+    /// "Who's watching?" from the nav bar's profile button.
+    fn open_profile_menu(&mut self, ui: &AppWindow) {
+        let ps = self.services.settings().profiles;
+        let active = ps.current().id.clone();
+        let list: Vec<(String, bool, bool)> = ps
+            .list
+            .iter()
+            .map(|p| (p.name.clone(), p.kids, p.id == active))
+            .collect();
+        self.menu = Some(Menu::profiles(&list, false));
+        self.render_menu(ui);
+    }
+
+    /// Use another profile: its own library, and the family catalog for a
+    /// kids profile. Pages showing the old profile's state close.
+    fn switch_profile(&mut self, ui: &AppWindow, id: &str) {
+        if let Err(e) = self.services.switch_profile(id) {
+            tracing::warn!("switch profile: {e}");
+            return;
+        }
+        self.active_library = id.to_owned();
+        self.profile_changed(ui);
+        let _ = self.cloud.send(cloud::Request::SyncSoon);
+    }
+
+    /// The profile in use (or its kids setting) changed: start Home over.
+    fn profile_changed(&mut self, ui: &AppWindow) {
+        render_profile_badge(ui, &self.services);
+        self.detail_back.clear();
+        if self.detail.is_some() {
+            self.close_detail(ui);
+        }
+        if self.discover.is_some() {
+            self.close_discover(ui);
+        }
+        if let Some(tx) = &self.requests {
+            let _ = tx.send(Request::LoadHome);
+        }
+    }
+
     fn render_menu(&self, ui: &AppWindow) {
         let Some(m) = self.menu.as_ref() else { return };
         let items: Vec<MenuItemData> = m
@@ -2633,6 +2699,25 @@ impl App {
                     }
                     MenuAction::RemoveFromContinue => self.forget_continue(ui, m.item, false),
                     MenuAction::ResetProgress => self.forget_continue(ui, m.item, true),
+                    MenuAction::Profile(i) => {
+                        let id = self
+                            .services
+                            .settings()
+                            .profiles
+                            .list
+                            .get(i)
+                            .map(|p| p.id.clone());
+                        if let Some(id) = id {
+                            self.switch_profile(ui, &id);
+                        }
+                    }
+                    MenuAction::ManageProfiles => {
+                        self.open_settings(ui);
+                        if let Some(p) = self.settings.as_mut() {
+                            p.select_section(settings_page::Section::Profiles.index());
+                        }
+                        self.render_settings(ui);
+                    }
                 }
             }
         }
@@ -3633,6 +3718,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     ui.global::<HomeBridge>()
         .set_window_buttons(!cfg!(target_os = "android"));
+    render_profile_badge(&ui, &services);
     let player = Player::new()?;
     // Android TV: mpv draws into the native video layer when it exists.
     #[cfg(target_os = "android")]
@@ -3759,6 +3845,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         thumbs_requested: HashSet::new(),
         extras_art: HashMap::new(),
         detail_back: Vec::new(),
+        active_library: services.profile().id,
         menu: None,
         discover: None,
         discover_cards: discover_cards.clone(),
@@ -4525,6 +4612,20 @@ impl PipGeometry {
             tracing::debug!("save pip.json: {e}");
         }
     }
+}
+
+/// The nav bar's profile button: the initial of the profile in use.
+fn render_profile_badge(ui: &AppWindow, services: &Services) {
+    let p = services.profile();
+    let initial: String = p
+        .name
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default();
+    let hb = ui.global::<HomeBridge>();
+    hb.set_profile_initial(initial.into());
+    hb.set_profile_kids(p.kids);
 }
 
 /// mpv `af` value for night mode on / off.

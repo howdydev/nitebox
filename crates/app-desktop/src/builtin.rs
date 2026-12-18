@@ -101,6 +101,14 @@ const COLLECTIONS: &[&str] = &[
     "The Conjuring",
     "Dune",
 ];
+/// Collections a kids profile sees (keep in step with the server).
+const KIDS_COLLECTIONS: &[&str] = &[
+    "Toy Story",
+    "Shrek",
+    "How to Train Your Dragon",
+    "Despicable Me",
+    "Kung Fu Panda",
+];
 /// The catalog that lists one collection's films in watch order.
 pub const COLLECTION_CATALOG: &str = "collection";
 const COLLECTION_PREFIX: &str = "nbcol:";
@@ -130,6 +138,20 @@ fn server(services: Option<&crate::services::Services>) -> String {
 
 /// The manifest, built here so Home needs no extra request to start.
 fn manifest() -> Manifest {
+    manifest_for(false)
+}
+
+/// Whether the profile in use is a kids profile.
+pub fn kids(services: Option<&crate::services::Services>) -> bool {
+    services.is_some_and(|s| s.profile().kids)
+}
+
+fn manifest_for(kids: bool) -> Manifest {
+    let collections: Vec<&str> = COLLECTIONS
+        .iter()
+        .copied()
+        .filter(|c| !kids || KIDS_COLLECTIONS.contains(c))
+        .collect();
     let mut catalogs = Vec::new();
     for (type_, genres) in [("movie", MOVIE_GENRES), ("series", TV_GENRES)] {
         for (id, name, genre) in [
@@ -152,7 +174,7 @@ fn manifest() -> Manifest {
             }));
             catalogs.push(serde_json::json!({
                 "type": "movie", "id": COLLECTION_CATALOG, "name": "Collection",
-                "extra": [{ "name": "genre", "options": COLLECTIONS, "isRequired": true }],
+                "extra": [{ "name": "genre", "options": collections, "isRequired": true }],
             }));
         }
         catalogs.push(serde_json::json!({
@@ -174,18 +196,28 @@ fn manifest() -> Manifest {
 }
 
 /// `addons` with the built-in catalog first (unless it is off, or the user
-/// installed it by hand).
+/// installed it by hand). On a kids profile the built-in catalog is the
+/// family one and other add-ons keep their streams but lose their
+/// catalogs (so Home, Discover and search show family titles only).
 pub fn with_builtin(
     mut addons: Vec<InstalledAddon>,
     services: Option<&crate::services::Services>,
 ) -> Vec<InstalledAddon> {
+    let kids = kids(services);
+    if kids {
+        addons.retain(|a| a.manifest.id != ID);
+        for a in &mut addons {
+            a.manifest.catalogs.clear();
+        }
+    }
     if enabled() && !addons.iter().any(|a| a.manifest.id == ID) {
         let base = server(services);
+        let path = if kids { "tmdb/kids" } else { "tmdb" };
         addons.insert(
             0,
             InstalledAddon {
-                transport_url: format!("{}/tmdb/manifest.json", base.trim_end_matches('/')),
-                manifest: manifest(),
+                transport_url: format!("{}/{path}/manifest.json", base.trim_end_matches('/')),
+                manifest: manifest_for(kids),
                 enabled: true,
             },
         );
@@ -220,5 +252,14 @@ mod tests {
         let src = crate::catalog::CatalogSource::from_manifest(ID, "Nitebox", c).unwrap();
         assert!(src.genre_required);
         assert_eq!(src.genres.len(), COLLECTIONS.len());
+        let kids = manifest_for(true);
+        let c = kids
+            .catalogs
+            .iter()
+            .find(|c| c.id == COLLECTION_CATALOG)
+            .unwrap();
+        let src = crate::catalog::CatalogSource::from_manifest(ID, "Nitebox", c).unwrap();
+        assert_eq!(src.genres.len(), KIDS_COLLECTIONS.len());
+        assert!(KIDS_COLLECTIONS.iter().all(|k| COLLECTIONS.contains(k)));
     }
 }

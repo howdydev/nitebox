@@ -17,7 +17,8 @@ use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
 use mp_cloud::sync::{
-    KeySetup, new_recovery_key, save_password_key, setup_keys, start_fresh, sync_library, unlock,
+    KeySetup, new_recovery_key, profile_blob, save_password_key, setup_keys, start_fresh,
+    sync_library_blob, unlock,
 };
 use mp_cloud::{AccountKey, Client, PasswordKeys};
 use mp_core::settings::account::AccountMode;
@@ -675,7 +676,30 @@ impl Worker {
                 }
             }
         }
-        match sync_library(&self.client, &key, &library, &me).await {
+        // Each profile's library has its own blob; the one in use first.
+        let profiles = self.services.settings().profiles;
+        let active = profiles.current().id.clone();
+        let result =
+            sync_library_blob(&self.client, &key, &library, &me, &profile_blob(&active)).await;
+        if result.is_ok() {
+            for p in profiles.list.iter().filter(|p| p.id != active) {
+                let path = crate::services::library_path(&self.services.paths, &p.id);
+                if let Some(d) = path.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                let r = match mp_core::library::Library::open(&path) {
+                    Ok(l) => sync_library_blob(&self.client, &key, &l, &me, &profile_blob(&p.id))
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+                if let Err(e) = r {
+                    tracing::warn!(profile = %p.id, "cloud sync: {e}");
+                }
+            }
+        }
+        match result {
             Ok(stats) => {
                 tracing::info!(?stats, "cloud sync done");
                 if manual {

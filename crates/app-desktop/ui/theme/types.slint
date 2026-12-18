@@ -328,6 +328,9 @@ export global HomeBridge {
     in property <bool> fullscreen;
     // The nav bar's fullscreen button (not on Android TV).
     in property <bool> window-buttons: true;
+    // The profile in use: its initial on the nav bar's profile button.
+    in property <string> profile-initial: "M";
+    in property <bool> profile-kids;
     // "See all" on the row in this focus lane.
     callback see-all(int);
     // A navigation key pressed while the URL field has keyboard focus

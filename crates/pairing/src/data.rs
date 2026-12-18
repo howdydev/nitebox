@@ -41,6 +41,7 @@ pub const LOCAL_ONLY_SETTINGS: &[&str] = &[
     "settings/updates/check_on_start",
     "settings/updates/send_crash_reports",
     "settings/updates/send_crash_reports_since",
+    "settings/profiles/active",
 ];
 
 /// Sign-ins that can be copied to another device.

@@ -33,7 +33,9 @@ pub const TAB_LIBRARY: usize = 5;
 const TV: bool = cfg!(target_os = "android");
 const FULLSCREEN_COL: usize = if TV { usize::MAX } else { TABS.len() + 1 };
 const SETTINGS_COL: usize = TABS.len() + if TV { 1 } else { 2 };
-pub const NAV_LEN: usize = SETTINGS_COL + 1;
+/// The profile button ("Who's watching?"), last.
+const PROFILE_COL: usize = SETTINGS_COL + 1;
+pub const NAV_LEN: usize = PROFILE_COL + 1;
 pub const HERO_BUTTONS: usize = 3;
 /// In the empty state: the manifest URL field (col 0) and Install (col 1).
 pub const EMPTY_LANE: usize = FIRST_ROW_LANE;
@@ -185,6 +187,8 @@ pub enum HomeAction {
         genre: Option<String>,
     },
     Settings,
+    /// The profile menu ("Who's watching?").
+    Profiles,
     /// Enter or leave fullscreen.
     Fullscreen,
 }
@@ -985,6 +989,7 @@ impl Home {
             NAV_LANE if f.col == TABS.len() => HomeAction::Search,
             NAV_LANE if f.col == FULLSCREEN_COL => HomeAction::Fullscreen,
             NAV_LANE if f.col == SETTINGS_COL => HomeAction::Settings,
+            NAV_LANE if f.col == PROFILE_COL => HomeAction::Profiles,
             NAV_LANE => {
                 tracing::info!("this tab is not implemented yet");
                 HomeAction::None

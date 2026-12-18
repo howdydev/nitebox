@@ -83,6 +83,16 @@ impl Library {
         })
     }
 
+    /// Switch every holder of this library to another database file (a
+    /// different profile). The old file is closed.
+    pub fn switch_to(&self, path: impl AsRef<Path>) -> Result<()> {
+        let mut conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        schema::migrate(&mut conn)?;
+        *self.conn() = conn;
+        Ok(())
+    }
+
     pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock cannot leave SQLite inconsistent.
         self.conn.lock().unwrap_or_else(|p| p.into_inner())

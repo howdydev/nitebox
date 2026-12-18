@@ -55,7 +55,7 @@ component NavTab {
 }
 
 // Top bar: brand on the left, page tabs, and search / fullscreen /
-// settings on the right. Focus lane 0 of the home scope: tabs first, then
+// settings / profile on the right. Focus lane 0 of the home scope: tabs first, then
 // the three icon buttons.
 export component NavBar {
     in property <[string]> tabs;
@@ -141,6 +141,37 @@ export component NavBar {
                 focused: FocusState.is(FocusScopeId.home, root.lane, root.settings-col);
                 hovered => { FocusState.hover(FocusScopeId.home, root.lane, root.settings-col); }
                 clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.settings-col); }
+            }
+        }
+        // The profile in use: a round badge with its initial.
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            profile := Rectangle {
+                property <bool> focused: FocusState.is(FocusScopeId.home, root.lane, root.settings-col + 1);
+                width: Sizes.control-sm;
+                height: Sizes.control-sm;
+                border-radius: self.height / 2;
+                background: HomeBridge.profile-kids ? #4fb3a9 : Palette.accent-fill;
+                border-width: self.focused ? 2px : 0px;
+                border-color: Palette.text;
+                Text {
+                    text: HomeBridge.profile-initial;
+                    font-size: Type.label;
+                    font-weight: Type.bold;
+                    color: Palette.base;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.settings-col + 1); }
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !profile.focused) {
+                            FocusState.hover(FocusScopeId.home, root.lane, root.settings-col + 1);
+                        }
+                    }
+                }
             }
         }
     }
