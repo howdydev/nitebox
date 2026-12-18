@@ -583,7 +583,15 @@ impl Worker {
     ) -> mp_cloud::Result<bool> {
         let version_now = source.settings_version();
         let mut bases = load_bases(&self.services);
-        let base = bases.get(kind).cloned().unwrap_or_default();
+        let mut base = bases.get(kind).cloned().unwrap_or_default();
+        if !base.is_empty() && sections.contains(&Section::Settings) {
+            // A setting new in this build counts as its default at the last
+            // sync, so a default here never overrides another device's edit.
+            let defaults = mp_pairing::data::settings_to_data(&Default::default());
+            for (k, d) in merge::base_of(&defaults) {
+                base.entry(k).or_insert(d);
+            }
+        }
         for _ in 0..4 {
             let (version, remote) = match self.client.get_blob(kind, None).await? {
                 Blob::Data { version, bytes } => {
@@ -614,7 +622,10 @@ impl Worker {
             } else {
                 Side::Initiator
             };
-            let merged = merge::merge(&base, &local, &remote_data, winner);
+            let mut merged = merge::merge(&base, &local, &remote_data, winner);
+            if sections.contains(&Section::Settings) {
+                join_profiles(&mut merged, &local, &remote_data);
+            }
             let changes = merge::changes(&local, &merged);
             if !changes.is_empty() {
                 source
@@ -740,6 +751,39 @@ const SECRETS_BLOB: &str = "secrets";
 /// secrets), for the three-way merge.
 fn base_file(services: &Services) -> std::path::PathBuf {
     services.paths.data_dir.join("cloud-sync-base.json")
+}
+
+/// Profiles are joined, not last-writer-wins: a profile added on either
+/// device stays, a deleted one stays deleted.
+fn join_profiles(merged: &mut SyncData, local: &SyncData, remote: &SyncData) {
+    use mp_core::settings::settings::Profiles;
+    const LIST: &str = "settings/profiles/list";
+    const REMOVED: &str = "settings/profiles/removed";
+    let read = |d: &SyncData| -> Option<Profiles> {
+        Some(Profiles {
+            list: serde_json::from_value(d.get(LIST)?.clone()).ok()?,
+            active: String::new(),
+            removed: d
+                .get(REMOVED)
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
+        })
+    };
+    let Some(mut joined) = read(merged) else {
+        return;
+    };
+    for side in [local, remote] {
+        if let Some(p) = read(side) {
+            joined.join(&p);
+        }
+    }
+    if let (Ok(l), Ok(r)) = (
+        serde_json::to_value(&joined.list),
+        serde_json::to_value(&joined.removed),
+    ) {
+        merged.insert(LIST.into(), l);
+        merged.insert(REMOVED.into(), r);
+    }
 }
 
 fn load_bases(services: &Services) -> std::collections::BTreeMap<String, Base> {
