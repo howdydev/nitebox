@@ -27,7 +27,10 @@ on:
 
 concurrency:
   group: android-${{ github.ref }}
-  cancel-in-progress: true
+  # Finish each build: pushes land faster than a 25-minute build, so
+  # cancelling left the TV with no update. GitHub keeps only the newest
+  # waiting run.
+  cancel-in-progress: false
 
 permissions:
   contents: write   # publish the APK on the android-latest pre-release
