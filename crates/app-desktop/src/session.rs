@@ -46,6 +46,16 @@
 //!
 //! Picture-in-picture: Esc (or double click) goes back to the full window.
 //!
+//! Sleep timer (moon button, [`Panel::Sleep`]): when it runs out (or at the
+//! end of the episode), the video pauses and the screen dims. Any key,
+//! click or pointer movement lifts the dim; the video stays paused.
+//!
+//! "Are you still watching?": after [`STILL_WATCHING_AFTER`] episodes in a
+//! row started by auto-play with no input at all, the next auto-play pauses
+//! instead and asks. Left / Right pick Continue or Stop, OK / Enter chooses,
+//! Space continues, Esc / Back stops (leaves the player). Any input while
+//! watching resets the count.
+//!
 //! TV remotes (Android) differ when no control is focused: Up / Down move
 //! into the controls instead of changing the volume (the remote has its own
 //! volume keys): Up focuses the skip button if shown, else the seek bar;
@@ -76,6 +86,17 @@ pub const NIGHT_FILTER: &str = "lavfi=[acompressor=threshold=0.063:ratio=4:attac
 pub const NEXT_COUNTDOWN: f64 = 12.0;
 /// How long a seek target overrides stale positions reported by mpv.
 pub const SEEK_HOLD: f64 = 1.0;
+/// Auto-played episodes in a row (no input) before "Are you still watching?".
+pub const STILL_WATCHING_AFTER: u32 = 3;
+/// Sleep timer choices: label and minutes (0 = off, `None` = end of episode).
+pub const SLEEP_CHOICES: [(&str, Option<u32>); 6] = [
+    ("Off", Some(0)),
+    ("End of this episode", None),
+    ("15 minutes", Some(15)),
+    ("30 minutes", Some(30)),
+    ("60 minutes", Some(60)),
+    ("90 minutes", Some(90)),
+];
 pub const SPEEDS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
 pub const LANE_TOP: usize = 0;
@@ -97,9 +118,10 @@ pub mod ctl {
     pub const SPEED: usize = 9;
     pub const STATS: usize = 10;
     pub const ADJUST: usize = 11;
-    pub const PIP: usize = 12;
-    pub const FULLSCREEN: usize = 13;
-    pub const COUNT: usize = 14;
+    pub const SLEEP: usize = 12;
+    pub const PIP: usize = 13;
+    pub const FULLSCREEN: usize = 14;
+    pub const COUNT: usize = 15;
     /// Android is always fullscreen and has no picture-in-picture window:
     /// the row stops before PIP.
     pub const SHOWN: usize = if cfg!(target_os = "android") {
@@ -118,6 +140,18 @@ pub enum Panel {
     Sources,
     /// Aspect ratio, zoom, subtitle size / position / delay, audio delay.
     Adjust,
+    /// Sleep timer choices.
+    Sleep,
+}
+
+/// The sleep timer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sleep {
+    Off,
+    /// Pause when this episode (or film) ends instead of playing the next.
+    EndOfEpisode,
+    /// Seconds of playback left.
+    After(f64),
 }
 
 /// Aspect ratio choices: label, mpv `video-aspect-override`.
@@ -482,6 +516,15 @@ pub struct Session {
     next_dismissed: bool,
     /// Seconds left before auto-play, while the next-episode card shows.
     next_countdown: Option<f64>,
+    pub sleep: Sleep,
+    /// The sleep timer ran out: video paused, screen dimmed until any input.
+    pub slept: bool,
+    /// Episodes started by auto-play in a row with no input.
+    auto_played: u32,
+    /// "Are you still watching?" is showing (video paused).
+    pub still_watching: bool,
+    /// Focused button on it: 0 Continue, 1 Stop.
+    pub still_focus: usize,
 }
 
 impl Session {
@@ -542,6 +585,11 @@ impl Session {
             mock_duration,
             next_dismissed: false,
             next_countdown: None,
+            sleep: Sleep::Off,
+            slept: false,
+            auto_played: 0,
+            still_watching: false,
+            still_focus: 0,
         };
         s.focus.focus_at(LANE_CONTROLS, ctl::PLAY);
         s.refresh_lanes();
@@ -772,6 +820,48 @@ impl Session {
                 })
                 .collect(),
             Panel::Adjust => self.adjust.rows(),
+            Panel::Sleep => {
+                let cur = self.sleep_choice();
+                SLEEP_CHOICES
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (label, _))| {
+                        let detail = match self.sleep {
+                            Sleep::After(left) if i == cur => {
+                                format!("{} min left", (left / 60.0).ceil().max(1.0))
+                            }
+                            _ => String::new(),
+                        };
+                        ((*label).to_owned(), detail, i == cur)
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    /// Index in [`SLEEP_CHOICES`] of the running timer.
+    fn sleep_choice(&self) -> usize {
+        match self.sleep {
+            Sleep::Off => 0,
+            Sleep::EndOfEpisode => 1,
+            Sleep::After(left) => {
+                // The choice whose length is the closest at or above what is left.
+                SLEEP_CHOICES
+                    .iter()
+                    .position(|c| {
+                        c.1.is_some_and(|m| m > 0 && f64::from(m) * 60.0 >= left - 0.5)
+                    })
+                    .unwrap_or(SLEEP_CHOICES.len() - 1)
+            }
+        }
+    }
+
+    /// Short label for the sleep timer ("Sleep 24 min", "Sleep: end of episode").
+    pub fn sleep_label(&self) -> String {
+        match self.sleep {
+            Sleep::Off => String::new(),
+            Sleep::EndOfEpisode => "End of episode".to_owned(),
+            Sleep::After(left) => format!("{} min", (left / 60.0).ceil().max(1.0)),
         }
     }
 
@@ -780,7 +870,7 @@ impl Session {
         if self.focus.len(LANE_TOP) != top {
             self.focus.set_len(LANE_TOP, top);
         }
-        let prompt = if self.next_card_visible() {
+        let prompt = if self.still_watching || self.next_card_visible() {
             2
         } else if self.skip_intro_visible() {
             1
@@ -802,10 +892,25 @@ impl Session {
         self.focus_active = false;
     }
 
+    /// Any input from the person: they are still there. Resets the
+    /// auto-play count and lifts the sleep dim. Returns true if the dim was
+    /// lifted (the input is used up by that).
+    fn user_input(&mut self) -> bool {
+        self.auto_played = 0;
+        if self.slept {
+            self.slept = false;
+            self.wake();
+            self.focus_control(ctl::PLAY);
+            return true;
+        }
+        false
+    }
+
     // ---- input -----------------------------------------------------------
 
     /// The pointer moved over the video.
     pub fn activity(&mut self) {
+        self.user_input();
         self.wake();
     }
 
@@ -827,6 +932,26 @@ impl Session {
             cmd
         };
         let mut fx = Vec::new();
+        if self.user_input() {
+            return (true, fx);
+        }
+        if self.still_watching {
+            self.wake();
+            self.focus.focus_at(LANE_PROMPT, self.still_focus);
+            self.focus_active = true;
+            match cmd {
+                Command::Left | Command::Prev => self.still_focus = 0,
+                Command::Right | Command::Next => self.still_focus = 1,
+                Command::PlayPause => self.still_answer(0, &mut fx),
+                Command::Activate => self.still_answer(self.still_focus, &mut fx),
+                Command::Back => self.still_answer(1, &mut fx),
+                _ => {}
+            }
+            if self.still_watching {
+                self.focus.focus_at(LANE_PROMPT, self.still_focus);
+            }
+            return (true, fx);
+        }
         let was_visible = self.overlay;
         if cmd != Command::Back {
             self.wake();
@@ -990,18 +1115,37 @@ impl Session {
 
     /// Pointer over a control: focus it.
     pub fn hover(&mut self, lane: usize, col: usize) {
+        self.user_input();
         self.wake();
+        if self.still_watching {
+            if lane == LANE_PROMPT {
+                self.still_focus = col.min(1);
+            }
+            self.focus.focus_at(LANE_PROMPT, self.still_focus);
+            self.focus_active = true;
+            return;
+        }
         self.focus.focus_at(lane, col);
         self.focus_active = true;
     }
 
     pub fn hover_panel(&mut self, item: usize) {
+        self.user_input();
         self.wake();
         self.panel_focus.focus_at(item, 0);
     }
 
     pub fn click(&mut self, lane: usize, col: usize) -> Vec<Effect> {
         let mut fx = Vec::new();
+        if self.user_input() {
+            return fx;
+        }
+        if self.still_watching {
+            if lane == LANE_PROMPT {
+                self.still_answer(col.min(1), &mut fx);
+            }
+            return fx;
+        }
         self.hover(lane, col);
         if self.panel != Panel::None {
             // A click outside the panel closes it first.
@@ -1017,6 +1161,9 @@ impl Session {
 
     pub fn click_panel(&mut self, item: usize) -> Vec<Effect> {
         let mut fx = Vec::new();
+        if self.user_input() || self.still_watching {
+            return fx;
+        }
         self.wake();
         if self.panel == Panel::Adjust {
             self.panel_focus.focus_at(item, 0);
@@ -1030,6 +1177,9 @@ impl Session {
     /// The ‹ / › arrows on an adjustments row.
     pub fn step_panel(&mut self, item: usize, dir: i32) -> Vec<Effect> {
         let mut fx = Vec::new();
+        if self.user_input() || self.still_watching {
+            return fx;
+        }
         self.wake();
         if self.panel == Panel::Adjust {
             self.panel_focus.focus_at(item, 0);
@@ -1106,6 +1256,9 @@ impl Session {
     /// Click on the bare video: close a panel, else play / pause.
     pub fn surface_click(&mut self) -> Vec<Effect> {
         let mut fx = Vec::new();
+        if self.user_input() || self.still_watching {
+            return fx;
+        }
         self.wake();
         if self.panel != Panel::None {
             self.close_panel();
@@ -1116,6 +1269,9 @@ impl Session {
     }
 
     pub fn surface_double_click(&mut self) -> Vec<Effect> {
+        if self.user_input() || self.still_watching {
+            return Vec::new();
+        }
         if self.pip {
             let mut fx = Vec::new();
             self.toggle_pip(&mut fx);
@@ -1125,7 +1281,15 @@ impl Session {
         vec![Effect::SetFullscreen(self.fullscreen)]
     }
 
+    /// The seek bar (mouse): user input.
     pub fn seek_to(&mut self, t: f64) -> Vec<Effect> {
+        if self.user_input() || self.still_watching {
+            return Vec::new();
+        }
+        self.seek(t)
+    }
+
+    fn seek(&mut self, t: f64) -> Vec<Effect> {
         self.wake();
         self.position = t.clamp(0.0, self.duration.max(0.0));
         self.seek_hold = SEEK_HOLD;
@@ -1136,6 +1300,9 @@ impl Session {
     /// Mouse wheel over the video, in logical pixels (positive = up). A
     /// wheel notch is one volume step; touchpad scrolling adds up.
     pub fn wheel(&mut self, delta: f64) -> Vec<Effect> {
+        if self.user_input() || self.still_watching {
+            return Vec::new();
+        }
         const NOTCH: f64 = 30.0;
         const SMOOTH: f64 = 60.0;
         let steps = if delta.abs() >= NOTCH {
@@ -1157,6 +1324,7 @@ impl Session {
     }
 
     pub fn set_volume(&mut self, v: f64) -> Vec<Effect> {
+        self.auto_played = 0;
         self.wake();
         self.volume = v.clamp(0.0, 100.0);
         let mut fx = vec![Effect::SetVolume(self.volume)];
@@ -1168,6 +1336,7 @@ impl Session {
     }
 
     pub fn set_scrubbing(&mut self, on: bool) {
+        self.user_input();
         self.wake();
         self.scrubbing = on;
     }
@@ -1250,7 +1419,7 @@ impl Session {
                 && self.seek_hold <= 0.0
             {
                 self.auto_skipped.push(start);
-                fx.extend(self.seek_to(to));
+                fx.extend(self.seek(to));
             }
         }
 
@@ -1261,14 +1430,111 @@ impl Session {
                 *c -= dt * SPEEDS[self.speed];
             }
             let out_of_time = self.opts.autoplay_next && *c <= 0.0;
-            if out_of_time || self.remaining() <= 0.3 || eof {
-                self.skip_episode(1, &mut fx);
+            if (out_of_time || self.remaining() <= 0.3 || eof) && !self.still_watching {
+                self.auto_advance(&mut fx);
             }
         } else {
             self.next_countdown = None;
+            // A film (or the last episode) ended: the end-of-episode timer
+            // has done its job.
+            if self.sleep == Sleep::EndOfEpisode && self.real && (eof || self.remaining() <= 0.3) {
+                self.fall_asleep(&mut fx);
+            }
+        }
+
+        // Sleep timer: counts real time while the video plays.
+        if !self.paused
+            && let Sleep::After(left) = self.sleep
+        {
+            let left = left - dt;
+            self.sleep = Sleep::After(left);
+            if left <= 0.0 {
+                self.fall_asleep(&mut fx);
+            }
+        }
+        if self.slept || self.still_watching {
+            self.overlay = self.still_watching;
+            if self.slept {
+                self.focus_active = false;
+            }
         }
         self.refresh_lanes();
         fx
+    }
+
+    /// The next episode is due to start by itself: unless the sleep timer
+    /// says stop, or nobody has touched anything for a while.
+    fn auto_advance(&mut self, fx: &mut Vec<Effect>) {
+        if self.sleep == Sleep::EndOfEpisode {
+            self.fall_asleep(fx);
+            return;
+        }
+        if self.auto_played >= STILL_WATCHING_AFTER {
+            if !self.paused {
+                self.toggle_pause(fx);
+            }
+            if self.panel != Panel::None {
+                self.close_panel();
+            }
+            self.still_watching = true;
+            self.still_focus = 0;
+            self.wake();
+            self.refresh_lanes();
+            self.focus.focus_at(LANE_PROMPT, 0);
+            self.focus_active = true;
+            return;
+        }
+        let count = self.auto_played + 1;
+        self.skip_episode(1, fx);
+        // skip_episode is also used by the buttons; keep this one counted.
+        self.auto_played = count;
+    }
+
+    /// Answer "Are you still watching?": 0 continue, 1 stop.
+    fn still_answer(&mut self, choice: usize, fx: &mut Vec<Effect>) {
+        self.still_watching = false;
+        self.auto_played = 0;
+        self.focus_active = false;
+        self.refresh_lanes();
+        if choice == 0 {
+            if self.next_episode().is_some() {
+                self.skip_episode(1, fx);
+            } else if self.paused {
+                self.toggle_pause(fx);
+            }
+        } else {
+            fx.push(Effect::Leave);
+        }
+    }
+
+    /// The sleep timer ran out: pause and dim the screen.
+    fn fall_asleep(&mut self, fx: &mut Vec<Effect>) {
+        self.sleep = Sleep::Off;
+        if !self.paused {
+            self.toggle_pause(fx);
+        }
+        if self.panel != Panel::None {
+            self.close_panel();
+        }
+        self.slept = true;
+        self.hide();
+    }
+
+    /// Pick a sleep timer choice (index in [`SLEEP_CHOICES`]).
+    fn set_sleep(&mut self, item: usize) {
+        let Some((label, mins)) = SLEEP_CHOICES.get(item) else {
+            return;
+        };
+        self.sleep = match mins {
+            None => Sleep::EndOfEpisode,
+            Some(0) => Sleep::Off,
+            Some(m) => Sleep::After(f64::from(*m) * 60.0),
+        };
+        self.flash(match self.sleep {
+            Sleep::Off => "Sleep timer off".to_owned(),
+            Sleep::EndOfEpisode => "Sleep timer: end of this episode".to_owned(),
+            Sleep::After(_) => format!("Sleep timer: {label}"),
+        });
     }
 
     // ---- actions -------------------------------------------------------------
@@ -1278,7 +1544,9 @@ impl Session {
             (LANE_TOP, 1) => self.toggle_panel(Panel::Sources),
             (LANE_TOP, _) => fx.push(Effect::Leave),
             (LANE_PROMPT, col) => {
-                if self.next_card_visible() {
+                if self.still_watching {
+                    self.still_answer(col.min(1), fx);
+                } else if self.next_card_visible() {
                     if col == 0 {
                         self.skip_episode(1, fx);
                     } else {
@@ -1301,6 +1569,7 @@ impl Session {
             (_, ctl::SPEED) => self.toggle_panel(Panel::Speed),
             (_, ctl::STATS) => self.stats = !self.stats,
             (_, ctl::ADJUST) => self.toggle_panel(Panel::Adjust),
+            (_, ctl::SLEEP) => self.toggle_panel(Panel::Sleep),
             (_, ctl::PIP) => self.toggle_pip(fx),
             (_, ctl::FULLSCREEN) => {
                 if self.pip {
@@ -1425,6 +1694,7 @@ impl Session {
                 self.speed = item;
                 fx.push(Effect::SetSpeed(SPEEDS[item]));
             }
+            Panel::Sleep if item < SLEEP_CHOICES.len() => self.set_sleep(item),
             _ => return,
         }
         self.close_panel();
@@ -1844,6 +2114,72 @@ mod tests {
         assert_eq!(s.tick(3.0, at(1493.0)), vec![Effect::PlayEpisode(1)]);
         assert_eq!(s.episode, Some(1));
         assert_eq!(s.duration, 0.0, "the new video starts fresh");
+    }
+
+    #[test]
+    fn still_watching_after_three_auto_played_episodes() {
+        let mut s = Session::new("Show".into(), String::new(), eps(12), Some(0), 0.0);
+        s.live = true;
+        s.new_video();
+        for n in 1..=3 {
+            assert_eq!(s.tick(0.5, at(1499.9)), vec![Effect::PlayEpisode(n)]);
+        }
+        // The fourth auto-play asks first.
+        assert_eq!(s.tick(0.5, at(1499.9)), vec![Effect::SetPaused(true)]);
+        assert!(s.still_watching);
+        assert!(
+            s.tick(0.5, at(1499.9)).is_empty(),
+            "no auto-play while asking"
+        );
+        cmd(&mut s, Command::Right);
+        assert_eq!(s.still_focus, 1);
+        cmd(&mut s, Command::Left);
+        assert_eq!(cmd(&mut s, Command::Activate), vec![Effect::PlayEpisode(4)]);
+        assert!(!s.still_watching);
+        // Any input resets the count.
+        s.tick(0.5, at(1499.9));
+        s.tick(0.5, at(1499.9));
+        cmd(&mut s, Command::Stats);
+        for n in 7..=9 {
+            assert_eq!(s.tick(0.5, at(1499.9)), vec![Effect::PlayEpisode(n)]);
+        }
+        assert!(!s.still_watching);
+    }
+
+    #[test]
+    fn still_watching_stop_leaves() {
+        let mut s = Session::new("Show".into(), String::new(), eps(8), Some(0), 0.0);
+        s.live = true;
+        s.new_video();
+        for _ in 0..4 {
+            s.tick(0.5, at(1499.9));
+        }
+        assert!(s.still_watching);
+        assert_eq!(cmd(&mut s, Command::Back), vec![Effect::Leave]);
+    }
+
+    #[test]
+    fn sleep_timer_pauses_and_dims_until_any_key() {
+        let mut s = live();
+        s.set_sleep(2); // 15 minutes
+        assert!(s.tick(899.0, at(100.0)).is_empty());
+        assert_eq!(s.tick(2.0, at(100.0)), vec![Effect::SetPaused(true)]);
+        assert!(s.slept && !s.overlay);
+        assert_eq!(s.sleep, Sleep::Off);
+        assert!(
+            cmd(&mut s, Command::Right).is_empty(),
+            "first key only wakes"
+        );
+        assert!(!s.slept && s.paused);
+    }
+
+    #[test]
+    fn sleep_at_end_of_episode_stops_auto_play() {
+        let mut s = live();
+        s.set_sleep(1);
+        assert_eq!(s.tick(0.5, at(1499.9)), vec![Effect::SetPaused(true)]);
+        assert!(s.slept);
+        assert_eq!(s.episode, Some(0));
     }
 
     #[test]

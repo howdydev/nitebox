@@ -98,7 +98,11 @@ export struct PlayerView {
     volume-flash: bool,     // show the volume indicator briefly
     notice: string,         // short notice over the video ("Night mode on")
     notice-flash: bool,
-    panel: int,             // 0 none, 1 audio, 2 subtitles, 3 speed, 4 sources, 5 adjust
+    panel: int,             // 0 none, 1 audio, 2 subtitles, 3 speed, 4 sources, 5 adjust, 6 sleep
+    sleep-label: string,    // running sleep timer ("24 min", "End of episode"), "" when off
+    slept: bool,            // sleep timer ran out: dim the screen
+    still-watching: bool,   // "Are you still watching?" showing
+    still-title: string,    // the episode that would play next
     panel-title: string,
     panel-items: [PanelItem],
     subtitle-label: string,

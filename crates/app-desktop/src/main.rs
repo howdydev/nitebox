@@ -3605,6 +3605,7 @@ impl App {
             Panel::Speed => "Playback speed",
             Panel::Sources => "Sources",
             Panel::Adjust => "Picture & subtitles",
+            Panel::Sleep => "Sleep timer",
         };
         let panel_items: Vec<PanelItem> = s
             .panel_items()
@@ -3661,7 +3662,7 @@ impl App {
             speed: session::SPEEDS[s.speed] as f32,
             show_skip_intro: skip.is_some(),
             skip_label: skip.map_or("", |b| b.1).into(),
-            show_next_card: s.next_card_visible(),
+            show_next_card: s.next_card_visible() && !s.still_watching,
             next_title: next_title.into(),
             next_line: next_line.into(),
             next_art,
@@ -3678,7 +3679,17 @@ impl App {
                 Panel::Speed => 3,
                 Panel::Sources => 4,
                 Panel::Adjust => 5,
+                Panel::Sleep => 6,
             },
+            sleep_label: s.sleep_label().into(),
+            slept: s.slept,
+            still_watching: s.still_watching,
+            still_title: s
+                .next_episode()
+                .map_or(String::new(), |e| {
+                    format!("Next: S{} · E{} · {}", e.season, e.number, e.title)
+                })
+                .into(),
             pip: s.pip,
             window_buttons: !cfg!(target_os = "android"),
             volume_flash: s.volume_flash > 0.0,

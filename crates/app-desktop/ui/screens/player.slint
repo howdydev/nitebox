@@ -9,10 +9,10 @@ import { SeekBar, VolumeSlider, TrackPanel, NextEpisodeCard, StatsCard, Fmt } fr
 //
 // Focus lanes (player scope), top to bottom:
 //   0  back, sources (when there is a list)
-//   1  skip intro | [play now, cancel] (only while one is showing)
+//   1  skip intro | [play now, cancel] | [continue, stop] (only while one is showing)
 //   2  seek bar
 //   3  prev, -10, play/pause, +10, next, mute, volume, subtitles, audio,
-//      speed, stats, adjust, picture-in-picture, fullscreen
+//      speed, stats, adjust, sleep timer, picture-in-picture, fullscreen
 // In picture-in-picture only a mini overlay shows (play, expand, close).
 // Open panels use the separate "panel" scope (one lane per item).
 export component PlayerScreen inherits Rectangle {
@@ -347,17 +347,24 @@ export component PlayerScreen inherits Rectangle {
                     hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 11); }
                     clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 11); }
                 }
-                if root.view.window-buttons: IconButton {
-                    icon: "pip";
+                IconButton {
+                    icon: "moon";
+                    active: root.view.panel == 6 || root.view.sleep-label != "";
                     focused: root.f(root.lane-controls, 12);
                     hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 12); }
                     clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 12); }
                 }
                 if root.view.window-buttons: IconButton {
-                    icon: root.view.fullscreen ? "windowed" : "fullscreen";
+                    icon: "pip";
                     focused: root.f(root.lane-controls, 13);
                     hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 13); }
                     clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 13); }
+                }
+                if root.view.window-buttons: IconButton {
+                    icon: root.view.fullscreen ? "windowed" : "fullscreen";
+                    focused: root.f(root.lane-controls, 14);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 14); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 14); }
                 }
             }
         }
@@ -409,9 +416,9 @@ export component PlayerScreen inherits Rectangle {
                 icon: "expand";
                 diameter: mini.btn;
                 icon-size: mini.btn * 0.5;
-                focused: root.f(root.lane-controls, 12);
-                hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 12); }
-                clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 12); }
+                focused: root.f(root.lane-controls, 13);
+                hovered => { FocusState.hover(FocusScopeId.player, root.lane-controls, 13); }
+                clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 13); }
             }
             IconButton {
                 icon: "close";
@@ -563,5 +570,89 @@ export component PlayerScreen inherits Rectangle {
         open: root.view.panel != 0;
         title: root.view.panel-title;
         items: root.view.panel-items;
+    }
+
+    // Sleep timer ran out: the video is paused and the screen dims. Any key,
+    // click or pointer movement lifts it (the session handles that).
+    if root.view.slept: Rectangle {
+        background: #000000e6;
+        TouchArea {
+            mouse-cursor: none;
+            pointer-event(e) => { if (e.kind == PointerEventKind.move) { PlayerBridge.activity(); } }
+            clicked => { PlayerBridge.surface-clicked(); }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: Space.sm;
+            Icon {
+                x: (parent.width - self.width) / 2;
+                name: "moon";
+                size: Sizes.icon * 1.4;
+                color: Palette.text-dim;
+            }
+            Text {
+                text: "Sleep timer ended";
+                horizontal-alignment: center;
+                font-size: Type.title;
+                font-weight: Type.semibold;
+                color: Palette.text-dim;
+            }
+            Text {
+                text: "Press any key to wake up";
+                horizontal-alignment: center;
+                font-size: Type.label;
+                color: Palette.text-dim;
+            }
+        }
+    }
+
+    // "Are you still watching?": the video is paused before the next
+    // episode. Continue / Stop sit in the prompt lane (cols 0 / 1).
+    if root.view.still-watching: Rectangle {
+        background: #000000bf;
+        TouchArea {
+            pointer-event(e) => { if (e.kind == PointerEventKind.move) { PlayerBridge.activity(); } }
+        }
+        VerticalLayout {
+            x: Space.page;
+            width: root.width - Space.page * 2;
+            alignment: center;
+            spacing: Space.lg;
+            Text {
+                text: "Are you still watching?";
+                horizontal-alignment: center;
+                font-size: Type.title * 1.4;
+                font-weight: Type.bold;
+                color: Palette.text;
+            }
+            Text {
+                text: root.view.still-title;
+                visible: root.view.still-title != "";
+                horizontal-alignment: center;
+                font-size: Type.body;
+                color: Palette.text-dim;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: Space.md;
+                padding-top: Space.md;
+                Button {
+                    text: "Continue";
+                    icon: "play";
+                    kind: "primary";
+                    focused: root.f(root.lane-prompt, 0);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-prompt, 0); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-prompt, 0); }
+                }
+                Button {
+                    text: "Stop";
+                    kind: "secondary";
+                    focused: root.f(root.lane-prompt, 1);
+                    hovered => { FocusState.hover(FocusScopeId.player, root.lane-prompt, 1); }
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-prompt, 1); }
+                }
+            }
+        }
     }
 }
