@@ -4491,6 +4491,9 @@ fn set_awake(on: bool) {
         // always the UI thread.
         unsafe { SetThreadExecutionState(flags) };
     }
+    // Android TV / Fire TV: the window's keep-screen-on flag.
+    #[cfg(target_os = "android")]
+    android::exo::keep_screen_on(on);
     tracing::debug!(on, "keep screen awake");
 }
 

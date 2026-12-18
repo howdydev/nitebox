@@ -467,4 +467,18 @@ public final class NiteboxExo {
             android.util.Log.w("Nitebox", "night mode", t);
         }
     }
+
+    /** Keep the TV from dimming or starting its screensaver (both players). */
+    public static void setKeepScreenOn(boolean on) {
+        post(() -> {
+            if (sActivity == null) {
+                return;
+            }
+            if (on) {
+                sActivity.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                sActivity.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        });
+    }
 }

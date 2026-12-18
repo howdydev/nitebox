@@ -430,6 +430,11 @@ pub mod exo {
     pub fn cue_log() -> String {
         get_string("cueLog")
     }
+    /// Keep the screen on (no dimming or screensaver) while playing,
+    /// with either player.
+    pub fn keep_screen_on(on: bool) {
+        call("setKeepScreenOn", "(Z)V", &[JValue::Bool(on as u8)]);
+    }
     /// Night mode: a compressor on ExoPlayer's audio session.
     pub fn set_night(on: bool) {
         call("setNight", "(Z)V", &[JValue::Bool(on as u8)]);
