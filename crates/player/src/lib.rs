@@ -87,15 +87,14 @@ impl Player {
             #[cfg(target_os = "android")]
             init.set_option("ytdl", "no")?;
             // TV chips are weak at 4K: cheap scalers, no HDR peak detection,
-            // and hardware decoding with no copy. "mediacodec" hands each
-            // decoded frame to the GPU as-is (mpv's AImageReader interop,
-            // the zero-copy path mpv-android's GPU output uses);
-            // "mediacodec-copy", which copied every 4K frame through system
-            // memory and made it stutter, is only the fallback.
+            // hardware decoding. mediacodec-copy like mpv-android's default:
+            // the zero-copy "mediacodec" (AImageReader) showed green bars on
+            // the right and bottom on the Google TV Streamer (decoder padding
+            // not cropped). Speed comes from the native video layer instead.
             #[cfg(target_os = "android")]
             {
                 init.set_option("profile", "fast")?;
-                init.set_option("hwdec", "mediacodec,mediacodec-copy")?;
+                init.set_option("hwdec", "mediacodec-copy")?;
                 init.set_option("hdr-compute-peak", "no")?;
                 init.set_option("vd-lavc-dr", "yes")?;
                 // For the native video layer (app-android), where mpv draws
