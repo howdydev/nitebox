@@ -32,7 +32,8 @@ component Dots {
         height: root.dot;
         border-radius: root.dot / 2;
         background: Palette.accent;
-        opacity: 0.25 + 0.75 * max(0, sin((animation-tick() / 1ms / 1200 - i * 0.18) * 360deg));
+        // Lite mode: still dots (animation-tick redraws the window every frame).
+        opacity: Theme.lite ? 0.7 : 0.25 + 0.75 * max(0, sin((animation-tick() / 1ms / 1200 - i * 0.18) * 360deg));
     }
 }
 
@@ -48,7 +49,7 @@ component KeyCap {
         transform-scale: root.focused ? FocusRing.control-scale : (touch.pressed ? 0.95 : 1.0);
         drop-shadow-blur: root.focused ? Elevation.e2-blur : 0;
         drop-shadow-offset-y: root.focused ? Elevation.e2-y : 0;
-        drop-shadow-color: Elevation.e2-color;
+        drop-shadow-color: root.focused ? Elevation.e2-color : transparent;
         animate background { duration: Motion.instant; }
         animate transform-scale { duration: Motion.fast; easing: Motion.emphasized; }
 
@@ -275,7 +276,7 @@ export component SearchScreen inherits Rectangle {
                                 width: max(2px, 3px * Theme.s);
                                 height: Type.title * 1.15;
                                 background: Palette.accent;
-                                opacity: mod(animation-tick() / 1ms, 1060) < 560 ? 1 : 0;
+                                opacity: Theme.lite || mod(animation-tick() / 1ms, 1060) < 560 ? 1 : 0;
                             }
                         }
                         Rectangle { horizontal-stretch: 1; }

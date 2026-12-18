@@ -49,3 +49,14 @@ url = "2.5"
 # still compiles fast and debugs well.
 [profile.dev.package."*"]
 opt-level = 2
+
+# The UI (Slint) compiles into app-desktop itself: every binding, layout and
+# animation runs as this crate's code. Unoptimised, it made `cargo run` feel
+# laggy, so optimise it a little even in debug builds.
+[profile.dev.package.app-desktop]
+opt-level = 1
+
+# Release: cross-crate inlining between the UI code and Slint's runtime.
+[profile.release]
+lto = "thin"
+

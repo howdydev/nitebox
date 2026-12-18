@@ -10,6 +10,10 @@ export global Theme {
     // Uniform scale factor. 1.0 at 1080p; floored so text stays legible in
     // small windows (1024x640 -> 0.6).
     out property <float> s: max(0.6, min(1.5, min(self.window-width / 1920px, self.window-height / 1080px)));
+    // Light effects for weak GPUs (set from Rust: always on Android TV,
+    // NITEBOX_LITE=1 elsewhere). No blurred shadows, no shimmer or other
+    // animation that redraws every frame on its own, shorter crossfades.
+    in-out property <bool> lite: false;
 }
 
 // Dark palette matched to the Nitebox logo: charcoal neutrals, warm off-white
@@ -105,14 +109,18 @@ export global Radius {
 
 // Elevation levels as drop-shadow parameters.
 export global Elevation {
-    out property <color> e1-color: #00000066;
-    out property <length> e1-blur: 12px * Theme.s;
+    // Shadows are cached as textures by the renderer, so a still shadow is
+    // cheap, but every change to its blur, colour, size or the background of
+    // its element re-renders the blur. Never animate these. A transparent
+    // colour skips the shadow entirely (no texture, no draw).
+    out property <color> e1-color: Theme.lite ? transparent : #00000066;
+    out property <length> e1-blur: Theme.lite ? 0px : 12px * Theme.s;
     out property <length> e1-y: 4px * Theme.s;
-    out property <color> e2-color: #00000088;
-    out property <length> e2-blur: 28px * Theme.s;
+    out property <color> e2-color: Theme.lite ? transparent : #00000088;
+    out property <length> e2-blur: Theme.lite ? 0px : 28px * Theme.s;
     out property <length> e2-y: 10px * Theme.s;
-    out property <color> e3-color: #000000b0;
-    out property <length> e3-blur: 48px * Theme.s;
+    out property <color> e3-color: Theme.lite ? transparent : #000000b0;
+    out property <length> e3-blur: Theme.lite ? 0px : 48px * Theme.s;
     out property <length> e3-y: 18px * Theme.s;
 }
 
@@ -124,8 +132,9 @@ export global FocusRing {
     out property <float> card-scale: 1.07;
     out property <float> control-scale: 1.06;
     // Warm ember glow around focused accent elements and cards.
-    out property <color> glow: #ff7a1a66;
-    out property <color> card-glow: #ff7a1a4d;
+    // Used as shadow colours: none in lite mode.
+    out property <color> glow: Theme.lite ? transparent : #ff7a1a66;
+    out property <color> card-glow: Theme.lite ? transparent : #ff7a1a4d;
     out property <color> halo: #ff8c1a40;
     out property <length> halo-width: max(2px, 6px * Theme.s);
 }
@@ -135,8 +144,11 @@ export global Motion {
     out property <duration> instant: 90ms;
     out property <duration> fast: 160ms;
     out property <duration> base: 240ms;
-    out property <duration> slow: 380ms;
-    out property <duration> crossfade: 650ms;
+    // Row and page scrolling: short enough that held keys never feel behind.
+    out property <duration> slow: 300ms;
+    // Full-screen backdrops blending: every frame of it redraws the whole
+    // window, so keep it brief (briefer still on weak GPUs).
+    out property <duration> crossfade: Theme.lite ? 220ms : 420ms;
     out property <duration> overlay: 420ms;
     // One sweep of the skeleton shimmer; loaded images fade in over `reveal`.
     out property <duration> shimmer: 1600ms;

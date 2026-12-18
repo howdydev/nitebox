@@ -329,8 +329,8 @@ export component SettingsScreen inherits Rectangle {
             y: (root.height - self.height) / 2;
             border-radius: Radius.lg;
             background: Palette.raised;
-            drop-shadow-blur: 40px * Theme.s;
-            drop-shadow-color: #00000099;
+            drop-shadow-blur: Theme.lite ? 0px : 40px * Theme.s;
+            drop-shadow-color: Theme.lite ? transparent : #00000099;
 
             content := VerticalLayout {
                 padding: Space.xl;

@@ -69,9 +69,10 @@ component PersonCard {
         border-radius: self.width / 2;
         background: Palette.surface-hi;
         transform-scale: root.focused ? FocusRing.card-scale : 1.0;
-        drop-shadow-blur: root.focused ? Elevation.e3-blur : Elevation.e1-blur;
-        drop-shadow-offset-y: root.focused ? Elevation.e3-y : Elevation.e1-y;
-        drop-shadow-color: root.focused ? FocusRing.card-glow : Elevation.e1-color;
+        // Only the focused photo casts a shadow (see CardFrame).
+        drop-shadow-blur: root.focused ? Elevation.e3-blur : 0px;
+        drop-shadow-offset-y: Elevation.e3-y;
+        drop-shadow-color: root.focused ? FocusRing.card-glow : transparent;
         animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
         Rectangle {
             border-radius: parent.border-radius;

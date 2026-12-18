@@ -1,4 +1,4 @@
-import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion, Elevation } from "../theme/tokens.slint";
+import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion, Elevation, Theme } from "../theme/tokens.slint";
 import { CardData, FocusState } from "../theme/types.slint";
 import { FocusRingFrame } from "focus-ring.slint";
 import { Icon } from "icons.slint";
@@ -47,10 +47,13 @@ component CardFrame {
         animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
         border-radius: root.radius;
         background: Palette.surface;
-        drop-shadow-blur: root.focused ? Elevation.e3-blur : Elevation.e1-blur;
+        // Only the focused card casts a shadow: a blurred shadow under every
+        // card cost a texture draw per card on every frame, and on the dark
+        // page it was barely visible. Not animated: an animated blur is
+        // re-rendered on every frame of the animation.
+        drop-shadow-blur: root.focused ? Elevation.e3-blur : 0px;
         drop-shadow-offset-y: Elevation.e1-y;
-        drop-shadow-color: root.focused ? FocusRing.card-glow : Elevation.e1-color;
-        animate drop-shadow-blur, drop-shadow-offset-y { duration: Motion.base; easing: Motion.standard; }
+        drop-shadow-color: root.focused ? FocusRing.card-glow : transparent;
 
         Rectangle {
             width: parent.width;
@@ -71,18 +74,26 @@ component CardFrame {
                 animate opacity { duration: Motion.reveal; easing: Motion.standard; }
             }
             @children
-            // Dim unfocused cards slightly so the focused one pops.
-            Rectangle {
-                background: #000000;
-                opacity: root.focused ? 0 : 0.12;
-                animate opacity { duration: Motion.base; }
-            }
-            // Hairline edge so dark art doesn't melt into the background.
-            Rectangle {
-                border-radius: root.radius;
-                border-width: 1px;
-                border-color: root.focused ? #ffffff40 : #ffffff14;
-            }
+        }
+        // The rounded clip above is drawn once into a cached layer; anything
+        // that changes inside it re-renders that layer. So the focus dim and
+        // the edge live outside it, with their own rounded corners, and a
+        // focus change only redraws these two plain rectangles.
+        // Dim unfocused cards slightly so the focused one pops.
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: root.radius;
+            background: root.focused ? #00000000 : #0000001f;
+            animate background { duration: Motion.base; }
+        }
+        // Hairline edge so dark art doesn't melt into the background.
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: root.radius;
+            border-width: 1px;
+            border-color: root.focused ? #ffffff40 : #ffffff14;
         }
 
         FocusRingFrame {
@@ -141,8 +152,8 @@ component CardFrame {
             background: more.has-hover ? Palette.text : Palette.base.with-alpha(0.9);
             border-width: max(1px, 2px * (Sizes.poster-w / 216px));
             border-color: more.has-hover ? Palette.text : #ffffff80;
-            drop-shadow-blur: 8px;
-            drop-shadow-color: #00000080;
+            drop-shadow-blur: Theme.lite ? 0px : 8px;
+            drop-shadow-color: Theme.lite ? transparent : #00000080;
             opacity: root.pointer-over ? 1 : 0;
             transform-scale: more.has-hover ? 1.1 : 1;
             animate opacity, background, border-color, transform-scale { duration: Motion.fast; easing: Motion.standard; }

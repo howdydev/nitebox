@@ -23,7 +23,8 @@ export component LoadingDots {
         height: root.dot;
         border-radius: root.dot / 2;
         background: Palette.text-dim;
-        opacity: 0.25 + 0.75 * max(0, sin((animation-tick() / 1ms / 1200 - i * 0.18) * 360deg));
+        // Lite mode: still dots (animation-tick redraws the window every frame).
+        opacity: Theme.lite ? 0.7 : 0.25 + 0.75 * max(0, sin((animation-tick() / 1ms / 1200 - i * 0.18) * 360deg));
     }
 }
 

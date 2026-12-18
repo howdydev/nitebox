@@ -9,7 +9,8 @@ import { Palette, Radius, Sizes, Space, Type, Motion, Theme } from "../theme/tok
 // soft highlight sweeping left to right.
 export component Skeleton inherits Rectangle {
     in property <length> radius: Radius.sm;
-    property <float> t: mod(animation-tick() / Motion.shimmer, 1.0);
+    // Lite mode: a still block (the shimmer redraws the window every frame).
+    property <float> t: Theme.lite ? 0.25 : mod(animation-tick() / Motion.shimmer, 1.0);
     property <length> band: max(160px, 420px * Theme.s);
     border-radius: self.radius;
     background: Palette.skeleton;
@@ -21,6 +22,7 @@ export component Skeleton inherits Rectangle {
     Rectangle {
         // Sweep in window space-ish terms: the band crosses each block at a
         // pace that doesn't depend on the block's width.
+        visible: !Theme.lite;
         x: -root.band + (root.width + root.band * 2) * root.t;
         width: root.band;
         background: @linear-gradient(90deg, #00000000 0%, Palette.skeleton-glint 50%, #00000000 100%);

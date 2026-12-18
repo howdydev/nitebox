@@ -3540,6 +3540,11 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _core = mp_core::Core::new();
     let services = Services::open();
     let ui = AppWindow::new()?;
+    // Light effects (no blurred shadows, no always-animating shimmer) on
+    // weak GPUs: always on Android TV, opt-in elsewhere with NITEBOX_LITE=1.
+    ui.global::<Theme>().set_lite(
+        cfg!(target_os = "android") || std::env::var("NITEBOX_LITE").is_ok_and(|v| v == "1"),
+    );
     let player = Player::new()?;
     // mpv writes its own log here (rewritten each launch); a stream that
     // never starts is explained from it.

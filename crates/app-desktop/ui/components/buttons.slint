@@ -33,7 +33,8 @@ export component Button {
         animate background { duration: Motion.fast; easing: Motion.standard; }
         drop-shadow-blur: root.focused ? Elevation.e2-blur : 0;
         drop-shadow-offset-y: root.focused ? Elevation.e2-y : 0;
-        drop-shadow-color: root.primary ? FocusRing.glow : Elevation.e1-color;
+        // Transparent when unfocused, so no shadow is drawn at all.
+        drop-shadow-color: !root.focused ? transparent : root.primary ? FocusRing.glow : Elevation.e1-color;
 
         row := HorizontalLayout {
             padding-left: root.icon != "" && root.text != "" ? Space.lg : Space.xl;
@@ -99,7 +100,7 @@ export component IconButton {
         background: root.focused ? Palette.text : (touch.has-hover ? #ffffff33 : (root.glass ? #ffffff1a : transparent));
         animate background { duration: Motion.fast; easing: Motion.standard; }
         drop-shadow-blur: root.focused ? Elevation.e1-blur : 0;
-        drop-shadow-color: Elevation.e1-color;
+        drop-shadow-color: root.focused ? Elevation.e1-color : transparent;
 
         Icon {
             x: (parent.width - self.width) / 2;
