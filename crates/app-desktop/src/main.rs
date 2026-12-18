@@ -1326,6 +1326,9 @@ impl App {
             autoplay_next: p.autoplay_next,
             countdown: f64::from(p.autoplay_countdown_secs),
             night_mode: p.night_mode,
+            sub_size_pct: settings_page::sub_size_pct(
+                self.services.settings().subtitles.style.font_size,
+            ),
         }
     }
 

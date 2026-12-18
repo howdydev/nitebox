@@ -172,7 +172,9 @@ pub const ZOOMS: [(&str, &str, &str, &str); 5] = [
     ("Zoom 125%", "0", "yes", "0.3219"),
 ];
 /// Subtitle size, relative to the size set in Settings (mpv `sub-scale`).
-pub const SUB_SCALES: [f64; 6] = [0.7, 0.85, 1.0, 1.15, 1.3, 1.5];
+pub const SUB_SCALES: [f64; 12] = [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0];
+/// The SUB_SCALES entry for 1.0 (the size set in Settings).
+pub const SUB_SCALE_DEFAULT: usize = 6;
 /// Subtitle height, mpv `sub-pos` (100 = bottom).
 pub const SUB_POSITIONS: [(&str, u32); 5] = [
     ("Bottom", 100),
@@ -209,6 +211,9 @@ pub struct Adjust {
     pub audio_delay: f64,
     /// Night mode (a saved preference, so Reset leaves it alone).
     pub night: bool,
+    /// The subtitle size set in Settings, in percent: the panel shows the
+    /// size as Settings does (that size times the in-player scale).
+    pub sub_base: u32,
 }
 
 impl Default for Adjust {
@@ -216,11 +221,12 @@ impl Default for Adjust {
         Self {
             aspect: 0,
             zoom: 0,
-            sub_scale: 2,
+            sub_scale: SUB_SCALE_DEFAULT,
             sub_pos: 0,
             sub_delay: 0.0,
             audio_delay: 0.0,
             night: false,
+            sub_base: 100,
         }
     }
 }
@@ -262,6 +268,7 @@ impl Adjust {
             adj::RESET => {
                 *self = Self {
                     night: self.night,
+                    sub_base: self.sub_base,
                     ..Self::default()
                 }
             }
@@ -292,7 +299,10 @@ impl Adjust {
             ),
             (
                 "Subtitle size".into(),
-                format!("{}%", (SUB_SCALES[self.sub_scale] * 100.0).round()),
+                format!(
+                    "{}%",
+                    (SUB_SCALES[self.sub_scale] * f64::from(self.sub_base)).round()
+                ),
                 self.sub_scale != d.sub_scale,
             ),
             (
@@ -338,6 +348,8 @@ pub struct Options {
     pub autoplay_next: bool,
     pub countdown: f64,
     pub night_mode: bool,
+    /// Settings > Subtitles > Size, in percent.
+    pub sub_size_pct: u32,
 }
 
 impl Default for Options {
@@ -350,6 +362,7 @@ impl Default for Options {
             autoplay_next: true,
             countdown: NEXT_COUNTDOWN,
             night_mode: false,
+            sub_size_pct: 100,
         }
     }
 }
@@ -602,6 +615,7 @@ impl Session {
     pub fn set_options(&mut self, opts: Options) {
         self.opts = opts;
         self.adjust.night = opts.night_mode;
+        self.adjust.sub_base = opts.sub_size_pct;
     }
 
     pub fn has_episodes(&self) -> bool {

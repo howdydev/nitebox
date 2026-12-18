@@ -369,7 +369,19 @@ const SUB_BACKS: &[(&str, SubtitleBorder, &str)] = &[
 ];
 /// Subtitle lift from the bottom (mpv `sub-margin-y`).
 const SUB_MARGINS: &[(u32, &str)] = &[(34, "Bottom"), (70, "Raised"), (120, "High")];
-const SUB_SIZES: &[(u32, &str)] = &[(36, "Small"), (46, "Medium"), (56, "Large"), (68, "Huge")];
+/// Subtitle sizes in percent of the default (mpv sub-font-size 46 = 100%),
+/// the same scale the player's Adjust panel shows.
+const SUB_SIZE_PCTS: &[u32] = &[40, 50, 60, 70, 80, 90, 100, 115, 130, 150, 175, 200];
+const SUB_SIZE_BASE: f64 = 46.0;
+
+fn sub_font_size(pct: u32) -> u32 {
+    (SUB_SIZE_BASE * f64::from(pct) / 100.0).round() as u32
+}
+
+/// Settings' subtitle size in percent, from the saved mpv font size.
+pub fn sub_size_pct(font_size: u32) -> u32 {
+    SUB_SIZE_PCTS[nearest(SUB_SIZE_PCTS.iter().map(|p| sub_font_size(*p)), font_size)]
+}
 /// Which [`SUB_BACKS`] entry the saved style is.
 fn sub_back(s: &Settings) -> usize {
     let st = &s.subtitles.style;
@@ -1213,8 +1225,13 @@ impl SettingsPage {
                 choice("Subtitle language", name, "")
             }
             RowId::SubSize => {
-                let i = nearest(SUB_SIZES.iter().map(|x| x.0), s.subtitles.style.font_size);
-                choice("Size", SUB_SIZES[i].1, "")
+                let pct = sub_size_pct(s.subtitles.style.font_size);
+                let label = if pct == 100 {
+                    "100% (default)".to_owned()
+                } else {
+                    format!("{pct}%")
+                };
+                choice("Size", &label, "")
             }
             RowId::SubStyle => choice("Background", SUB_BACKS[sub_back(s)].0, ""),
             RowId::SubPosition => {
@@ -2333,8 +2350,11 @@ impl SettingsPage {
                 s.languages.subtitles.truncate(3);
             }
             RowId::SubSize => {
-                let i = nearest(SUB_SIZES.iter().map(|x| x.0), s.subtitles.style.font_size);
-                s.subtitles.style.font_size = SUB_SIZES[wrap(i, dir, SUB_SIZES.len())].0;
+                let pct = sub_size_pct(s.subtitles.style.font_size);
+                let i = SUB_SIZE_PCTS.iter().position(|p| *p == pct).unwrap_or(6);
+                // Clamp at the ends (wrapping from 200% to 40% is a jolt).
+                let j = (i as i32 + dir).clamp(0, SUB_SIZE_PCTS.len() as i32 - 1) as usize;
+                s.subtitles.style.font_size = sub_font_size(SUB_SIZE_PCTS[j]);
             }
             RowId::SubStyle => {
                 let (_, border, color) = SUB_BACKS[wrap(sub_back(s), dir, SUB_BACKS.len())];
@@ -3419,8 +3439,8 @@ mod tests {
         assert!(!p.settings.torrent.enabled);
         row(&mut p, RowId::SubSize);
         p.command(Command::Right);
-        assert_eq!(p.settings.subtitles.style.font_size, 56);
-        assert_eq!(p.views()[p.focus].value, "Large");
+        assert_eq!(p.settings.subtitles.style.font_size, 53);
+        assert_eq!(p.views()[p.focus].value, "115%");
         row(&mut p, RowId::SubLanguage);
         p.command(Command::Right);
         assert_eq!(p.settings.languages.subtitles, vec!["es", "en"]);
