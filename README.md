@@ -4,6 +4,8 @@ Nitebox is a fast, open-source media center for Windows, written in Rust,
 with its own libmpv-based player. It has a TV-style interface that works
 just as well with a mouse and keyboard, a remote or a gamepad.
 
+**Website: [nitebox.app](https://nitebox.app)**
+
 ![Nitebox home screen](docs/screenshots/home.png)
 
 ![Nitebox title page with episodes](docs/screenshots/detail.png)
@@ -19,6 +21,11 @@ just as well with a mouse and keyboard, a remote or a gamepad.
 - Optional Trakt sync, OpenSubtitles, and TMDB / OMDb / MDBList / Fanart.tv
   metadata with your own free keys.
 - In-app updates from GitHub Releases. No telemetry.
+
+## How it's made
+
+Nitebox is built with heavy help from Claude (AI). Every release is tested
+by hand on Windows and Android TV before it ships.
 
 ## Disclaimer
 
