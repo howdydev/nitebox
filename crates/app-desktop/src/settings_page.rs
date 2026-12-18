@@ -439,6 +439,28 @@ pub enum CloudStep {
     Manage,
     /// Showing a code for a TV to type.
     LinkTv,
+    /// Forgot password: the emailed 6-digit code.
+    ResetCode,
+    /// Forgot password: the new password.
+    ResetPassword,
+    /// Forgot password: the new password again.
+    ResetConfirm,
+    /// No recovery key: confirm erasing the synced data.
+    ConfirmFresh,
+}
+
+/// The extra buttons of a cloud sign-in step (beside the entry's own
+/// submit button). Dialogs with buttons show no automatic Cancel, so it's
+/// listed here.
+fn cloud_buttons(step: CloudStep) -> Vec<String> {
+    let b = |l: &[&str]| -> Vec<String> { l.iter().map(|s| (*s).to_owned()).collect() };
+    match step {
+        CloudStep::Password => b(&["Forgot password?", "Cancel"]),
+        CloudStep::ResetCode => b(&["Send a new code", "Cancel"]),
+        CloudStep::Recovery => b(&["I don't have it", "Cancel"]),
+        CloudStep::ConfirmFresh => b(&["Erase and start fresh", "Back"]),
+        _ => Vec::new(),
+    }
 }
 
 /// What an About dialog is about.
@@ -533,6 +555,8 @@ pub struct SettingsPage {
     /// Typed during cloud sign-in, until it finishes.
     cloud_email: String,
     cloud_password: String,
+    /// The emailed reset code, kept while the new password is typed.
+    cloud_reset_code: String,
     /// Signed-in accounts and their user names, if known.
     pub signed_in: HashMap<Target, Option<String>>,
     pub focus: usize,
@@ -580,6 +604,7 @@ impl SettingsPage {
             account: Default::default(),
             cloud_email: String::new(),
             cloud_password: String::new(),
+            cloud_reset_code: String::new(),
             signed_in,
             focus: 0,
             dialog: None,
@@ -1311,7 +1336,13 @@ impl SettingsPage {
     }
 
     fn dialog_command(&mut self, cmd: Command) -> Vec<Action> {
-        let n = self.dialog.as_ref().map_or(0, |d| d.buttons.len());
+        // Beside a text field the buttons are for the mouse; keys and the
+        // remote stay with the field (Enter submits it).
+        let n = self
+            .dialog
+            .as_ref()
+            .filter(|d| !d.key_entry)
+            .map_or(0, |d| d.buttons.len());
         if n > 0 {
             let d = self.dialog.as_mut().expect("dialog");
             match cmd {
@@ -1347,6 +1378,7 @@ impl SettingsPage {
         self.trakt_setup = false;
         if d.cloud.is_some() {
             self.cloud_password.clear();
+            self.cloud_reset_code.clear();
         }
         if matches!(
             d.cloud,
@@ -1356,6 +1388,10 @@ impl SettingsPage {
                     | CloudStep::ConfirmPassword
                     | CloudStep::Recovery
                     | CloudStep::LinkTv
+                    | CloudStep::ResetCode
+                    | CloudStep::ResetPassword
+                    | CloudStep::ResetConfirm
+                    | CloudStep::ConfirmFresh
             )
         ) {
             return vec![Action::CloudAccount(crate::cloud::Request::Cancel)];
@@ -1375,6 +1411,39 @@ impl SettingsPage {
         let Some(d) = self.dialog.as_ref() else {
             return Vec::new();
         };
+        if let Some(step) = d.cloud
+            && step != CloudStep::Manage
+        {
+            use crate::cloud::Request as C;
+            if d.busy {
+                return Vec::new();
+            }
+            return match (step, button) {
+                (CloudStep::Password, 0) => {
+                    let email = self.cloud_email.clone();
+                    self.cloud_busy(&format!("Sending a reset code to {email}…"));
+                    vec![Action::CloudAccount(C::ResetStart { email })]
+                }
+                (CloudStep::ResetCode, 0) => {
+                    let email = self.cloud_email.clone();
+                    self.cloud_busy(&format!("Sending a new code to {email}…"));
+                    vec![Action::CloudAccount(C::ResetStart { email })]
+                }
+                (CloudStep::Recovery, 0) => {
+                    self.cloud_confirm_fresh();
+                    Vec::new()
+                }
+                (CloudStep::ConfirmFresh, 0) => {
+                    self.cloud_busy("Erasing synced data and starting fresh…");
+                    vec![Action::CloudAccount(C::StartFresh)]
+                }
+                (CloudStep::ConfirmFresh, _) => {
+                    self.cloud_need_recovery();
+                    Vec::new()
+                }
+                _ => self.cancel_dialog(),
+            };
+        }
         if d.cloud == Some(CloudStep::Manage) {
             use crate::cloud::Request as C;
             return match button {
@@ -1508,12 +1577,57 @@ impl SettingsPage {
                     }
                 }
                 CloudStep::Recovery => C::Recovery(text),
-                CloudStep::ShowRecovery | CloudStep::Manage | CloudStep::LinkTv => {
+                CloudStep::ResetCode => {
+                    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                        d.error = true;
+                        d.body = "The code is the 6 digits from the email".into();
+                        return Vec::new();
+                    }
+                    self.cloud_reset_code = digits;
+                    self.cloud_reset_password_dialog(String::new());
+                    return Vec::new();
+                }
+                CloudStep::ResetPassword => {
+                    if short {
+                        d.error = true;
+                        d.body = "Use at least 8 characters".into();
+                        return Vec::new();
+                    }
+                    self.cloud_password = password;
+                    self.dialog = Some(Dialog {
+                        cloud: Some(CloudStep::ResetConfirm),
+                        title: "Choose a new password".into(),
+                        body: "Type the new password again.".into(),
+                        key_entry: true,
+                        ..Default::default()
+                    });
+                    return Vec::new();
+                }
+                CloudStep::ResetConfirm => {
+                    if password != self.cloud_password {
+                        self.cloud_password.clear();
+                        self.cloud_reset_password_dialog(
+                            "The passwords don't match. Type a new password".into(),
+                        );
+                        return Vec::new();
+                    }
+                    d.body = "Setting your new password…".into();
+                    C::ResetFinish {
+                        email: self.cloud_email.clone(),
+                        code: self.cloud_reset_code.clone(),
+                        password: crate::cloud::Secret(password),
+                    }
+                }
+                CloudStep::ShowRecovery
+                | CloudStep::Manage
+                | CloudStep::LinkTv
+                | CloudStep::ConfirmFresh => {
                     return Vec::new();
                 }
             };
             d.busy = true;
             d.error = false;
+            d.buttons.clear();
             return vec![Action::CloudAccount(req)];
         }
         if d.link_entry {
@@ -2125,6 +2239,84 @@ impl SettingsPage {
             },
             error: !error.is_empty(),
             key_entry: true,
+            buttons: cloud_buttons(CloudStep::Password),
+            ..Default::default()
+        });
+    }
+
+    /// Forgot password: ask for the emailed code.
+    fn cloud_reset_code_dialog(&mut self, error: String) {
+        self.cloud_reset_code.clear();
+        self.cloud_password.clear();
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::ResetCode),
+            title: "Reset your password".into(),
+            body: if error.is_empty() {
+                format!(
+                    "If {} has an account, we've emailed it a 6-digit code (from no-reply@nitebox.app; check spam too). Type it here. It expires in 10 minutes.",
+                    self.cloud_email
+                )
+            } else {
+                error.clone()
+            },
+            error: !error.is_empty(),
+            key_entry: true,
+            plain_entry: true,
+            buttons: cloud_buttons(CloudStep::ResetCode),
+            ..Default::default()
+        });
+    }
+
+    fn cloud_reset_password_dialog(&mut self, error: String) {
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::ResetPassword),
+            title: "Choose a new password".into(),
+            body: if error.is_empty() {
+                "At least 8 characters. Your synced data is end-to-end encrypted with your password, so after the reset you'll need your recovery key to get it back. Without it you can start fresh from this device.".into()
+            } else {
+                error.clone()
+            },
+            error: !error.is_empty(),
+            key_entry: true,
+            ..Default::default()
+        });
+    }
+
+    /// The reset code was emailed.
+    pub fn cloud_reset_code_sent(&mut self) {
+        self.cloud_reset_code_dialog(String::new());
+    }
+
+    /// The reset code was wrong or expired.
+    pub fn cloud_reset_bad_code(&mut self, message: String) {
+        self.cloud_reset_code_dialog(message);
+    }
+
+    /// No recovery key: explain what starting fresh does.
+    fn cloud_confirm_fresh(&mut self) {
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::ConfirmFresh),
+            title: "Start fresh?".into(),
+            body: "Without the recovery key, nobody can decrypt your synced data, including us. Starting fresh erases it from the server and uploads this device's library, progress, settings and add-ons instead. Anything that was only on other devices stays on those devices until they sign in again. You'll get a new recovery key.".into(),
+            buttons: cloud_buttons(CloudStep::ConfirmFresh),
+            ..Default::default()
+        });
+    }
+
+    /// Started fresh: show the new recovery key once.
+    pub fn cloud_started_fresh(
+        &mut self,
+        key: String,
+        account: mp_core::settings::account::Account,
+    ) {
+        self.account = account;
+        self.cloud_password.clear();
+        self.cloud_reset_code.clear();
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::ShowRecovery),
+            title: "Save your new recovery key".into(),
+            body: "You're signed in and this device's data is syncing again. Copy this key into a password manager or write it down. You need it if you ever reset your password again.".into(),
+            code: key,
             ..Default::default()
         });
     }
@@ -2154,9 +2346,10 @@ impl SettingsPage {
         self.dialog = Some(Dialog {
             cloud: Some(CloudStep::Recovery),
             title: "Enter your recovery key".into(),
-            body: "Your password was reset, so it can't unlock your synced data. Type the recovery key you saved when you created the account.".into(),
+            body: "Your password was reset, so it can't unlock your synced data. Type the recovery key you saved when you created the account. Lost it? Choose \"I don't have it\" to start fresh from this device.".into(),
             key_entry: true,
             plain_entry: true,
+            buttons: cloud_buttons(CloudStep::Recovery),
             ..Default::default()
         });
     }
@@ -2243,11 +2436,21 @@ impl SettingsPage {
     pub fn cloud_failed(&mut self, message: String) {
         match self.dialog.as_ref().and_then(|d| d.cloud) {
             Some(CloudStep::Email) => self.cloud_email_dialog(message),
-            Some(CloudStep::Password | CloudStep::ConfirmPassword | CloudStep::Recovery) => {
+            Some(
+                step @ (CloudStep::Password
+                | CloudStep::ConfirmPassword
+                | CloudStep::Recovery
+                | CloudStep::ResetCode
+                | CloudStep::ResetPassword
+                | CloudStep::ResetConfirm
+                | CloudStep::ConfirmFresh),
+            ) => {
                 let d = self.dialog.as_mut().expect("dialog");
                 d.busy = false;
                 d.error = true;
                 d.body = message;
+                d.buttons = cloud_buttons(step);
+                d.button = 0;
             }
             Some(_) => {
                 self.dialog = Some(Dialog {
@@ -2746,6 +2949,52 @@ mod tests {
         assert!(p.command(Command::Activate).1.is_empty());
         let d = p.dialog.clone().expect("sign-in dialog");
         assert_eq!(d.cloud, Some(CloudStep::Email));
+    }
+
+    #[test]
+    fn forgot_password_flow() {
+        use crate::cloud::Request as C;
+        let mut p = page();
+        row(&mut p, RowId::NiteboxAccount);
+        p.command(Command::Activate);
+        assert!(p.submit_key("me@example.com").is_empty());
+        assert_eq!(p.dialog.as_ref().unwrap().cloud, Some(CloudStep::Password));
+        assert_eq!(
+            p.press(0),
+            vec![Action::CloudAccount(C::ResetStart {
+                email: "me@example.com".into()
+            })]
+        );
+        p.cloud_reset_code_sent();
+        assert_eq!(p.dialog.as_ref().unwrap().cloud, Some(CloudStep::ResetCode));
+        assert!(p.submit_key("12345").is_empty());
+        assert!(p.dialog.as_ref().unwrap().error);
+        assert!(p.submit_key("123 456").is_empty());
+        assert!(p.submit_key("short").is_empty());
+        assert_eq!(
+            p.dialog.as_ref().unwrap().cloud,
+            Some(CloudStep::ResetPassword)
+        );
+        assert!(p.submit_key("new password").is_empty());
+        assert_eq!(
+            p.dialog.as_ref().unwrap().cloud,
+            Some(CloudStep::ResetConfirm)
+        );
+        assert_eq!(
+            p.submit_key("new password"),
+            vec![Action::CloudAccount(C::ResetFinish {
+                email: "me@example.com".into(),
+                code: "123456".into(),
+                password: crate::cloud::Secret("new password".into()),
+            })]
+        );
+        p.cloud_need_recovery();
+        assert!(p.press(0).is_empty());
+        assert_eq!(
+            p.dialog.as_ref().unwrap().cloud,
+            Some(CloudStep::ConfirmFresh)
+        );
+        assert_eq!(p.press(0), vec![Action::CloudAccount(C::StartFresh)]);
     }
 
     #[test]

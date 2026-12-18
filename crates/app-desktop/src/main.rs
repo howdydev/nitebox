@@ -1040,8 +1040,10 @@ impl App {
                 p.addons = Self::addon_views();
             }
         }
-        if matches!(ev, E::Synced(_) | E::SignedIn | E::ShowRecovery(..))
-            && self.session.is_none()
+        if matches!(
+            ev,
+            E::Synced(_) | E::SignedIn | E::ShowRecovery(..) | E::StartedFresh(_)
+        ) && self.session.is_none()
             && let Some(tx) = &self.requests
         {
             // The library may have changed.
@@ -1064,6 +1066,15 @@ impl App {
                 p.cloud_need_recovery();
             }
             E::ShowRecovery(key, created) => p.cloud_show_recovery(key, created, account),
+            E::StartedFresh(key) => p.cloud_started_fresh(key, account),
+            E::ResetCodeSent => {
+                ui.set_settings_key(SharedString::new());
+                p.cloud_reset_code_sent();
+            }
+            E::ResetBadCode(msg) => {
+                ui.set_settings_key(SharedString::new());
+                p.cloud_reset_bad_code(msg);
+            }
             E::SignedIn => p.cloud_signed_in(account),
             E::Synced(msg) => p.cloud_synced(msg),
             E::SignedOut => p.cloud_signed_out(account),
@@ -1217,6 +1228,7 @@ impl App {
                 match step {
                     S::Password => "Sign in",
                     S::ConfirmPassword => "Create account",
+                    S::ResetConfirm => "Set password",
                     _ => "Continue",
                 }
             } else {

@@ -48,7 +48,9 @@ fn server_message(status: &u16, code: &str) -> String {
         "wrong_password" => "Wrong password".into(),
         "locked" => "Too many wrong passwords. Try again in 15 minutes".into(),
         "email_taken" => "That email already has an account".into(),
-        "wrong_or_expired_code" => "Wrong or expired code".into(),
+        "wrong_or_expired_code" => {
+            "Wrong or expired code. Check the email, or ask for a new code".into()
+        }
         "no_such_code" => "The code expired. Make a new one".into(),
         "wait_before_resending" => "Wait a few seconds before asking for another code".into(),
         "too_many_codes" => "Too many codes asked for. Try again in an hour".into(),
@@ -65,6 +67,11 @@ impl Error {
     /// The server no longer accepts this device's token.
     pub fn is_unauthorized(&self) -> bool {
         matches!(self, Error::Server(401, c) if c == "unauthorized")
+    }
+
+    /// A password reset code that is wrong, expired or used up.
+    pub fn is_wrong_code(&self) -> bool {
+        matches!(self, Error::Server(401, c) if c == "wrong_or_expired_code")
     }
 
     /// Signing in to an email with no account.

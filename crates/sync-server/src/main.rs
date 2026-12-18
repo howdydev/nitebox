@@ -12,9 +12,10 @@
 //! Configuration (environment):
 //! - `DATABASE_URL` (required): Postgres.
 //! - `PORT` (default 8080).
-//! - `RESEND_API_KEY` and `MAIL_FROM` (optional): send password reset codes by
-//!   email through Resend. Without them, codes are written to the log
-//!   (for testing only).
+//! - `RESEND_API_KEY` (optional): send password reset codes by email through
+//!   Resend. Without it, codes are written to the log (for testing only).
+//! - `MAIL_FROM` (optional, default `Nitebox <no-reply@nitebox.app>`): the
+//!   sender; its domain must be verified in Resend.
 //! - `TMDB_API_KEY` (optional): turns on the built-in Nitebox catalog
 //!   (`/tmdb/...`, see `tmdb.rs`).
 //!

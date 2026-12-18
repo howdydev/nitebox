@@ -24,6 +24,8 @@
 //! - `PUT /v1/blobs/{kind}` with `If-Match: "<version>"` (`"0"` to create):
 //!   200 `{version}`, or 412 if another device wrote first (fetch, merge,
 //!   retry).
+//! - `DELETE /v1/blobs/{kind}`: 204 (also if there was none). Used to start
+//!   fresh after a password reset without the recovery key.
 //! - `GET /v1/devices`, `DELETE /v1/devices/{id}`.
 //! - `GET /v1/account`, `GET /v1/account/export`, `DELETE /v1/account`.
 
@@ -67,7 +69,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/link/approve", post(link_approve))
         .route("/v1/link/poll", post(link_poll))
         .route("/v1/auth/logout", post(logout))
-        .route("/v1/blobs/{kind}", get(get_blob).put(put_blob))
+        .route(
+            "/v1/blobs/{kind}",
+            get(get_blob).put(put_blob).delete(delete_blob),
+        )
         .route("/v1/devices", get(list_devices))
         .route("/v1/devices/{id}", delete(remove_device))
         .route("/v1/account", get(account_info).delete(delete_account))
@@ -758,6 +763,20 @@ async fn get_blob(
         data,
     )
         .into_response())
+}
+
+async fn delete_blob(
+    State(st): State<AppState>,
+    me: Authed,
+    Path(kind): Path<String>,
+) -> ApiResult<StatusCode> {
+    check_kind(&kind)?;
+    sqlx::query("DELETE FROM blobs WHERE user_id = $1 AND kind = $2")
+        .bind(me.user)
+        .bind(&kind)
+        .execute(&st.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn put_blob(

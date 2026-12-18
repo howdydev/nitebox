@@ -473,10 +473,12 @@ export component SettingsScreen inherits Rectangle {
                         color: Palette.text-mute;
                         vertical-alignment: center;
                     }
+                    // Beside a text field, the field's own button is the
+                    // primary one and the field keeps the focus.
                     for label[i] in root.dialog.buttons: Button {
                         text: label;
-                        kind: i == 0 ? "primary" : "secondary";
-                        focused: i == root.dialog.button;
+                        kind: i == 0 && !root.dialog.key-entry ? "primary" : "secondary";
+                        focused: i == root.dialog.button && !root.dialog.key-entry;
                         clicked => { SettingsBridge.dialog-button(i); }
                     }
                     if root.dialog.key-entry && !root.dialog.busy: Button {

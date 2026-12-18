@@ -16,7 +16,7 @@ Environment:
 | `DATABASE_URL` | Postgres connection string (required). Tables are created on start. |
 | `PORT` | Listen port, default 8080. |
 | `RESEND_API_KEY` | Optional. Sends password reset codes through Resend. Without it codes go to the log (testing only). |
-| `MAIL_FROM` | Optional sender, e.g. `Nitebox <login@example.com>` (a domain verified in Resend). |
+| `MAIL_FROM` | Optional sender (default `Nitebox <no-reply@nitebox.app>`). Self-hosters set one on a domain they verified in Resend. |
 
 Docker, from the repository root:
 

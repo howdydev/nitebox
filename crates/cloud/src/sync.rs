@@ -118,6 +118,22 @@ pub async fn new_recovery_key(client: &Client, key: &AccountKey) -> Result<Recov
     Err(Error::Busy)
 }
 
+/// Blobs holding synced data (everything but the wrapped keys).
+pub const DATA_BLOBS: &[&str] = &[LIBRARY, "settings", "addons", "secrets"];
+
+/// After a password reset without the recovery key: erase the synced data
+/// (nothing can decrypt it any more) and set up a new account key and
+/// recovery key. The device then uploads its own data on the next sync.
+pub async fn start_fresh(client: &Client, pw: &PasswordKeys) -> Result<(AccountKey, RecoveryKey)> {
+    for kind in DATA_BLOBS {
+        client.delete_blob(kind).await?;
+    }
+    let key = AccountKey::generate();
+    let recovery = new_recovery_key(client, &key).await?;
+    save_password_key(client, &key, pw).await?;
+    Ok((key, recovery))
+}
+
 /// The account key from the `keys` blob and a typed recovery key.
 pub fn unlock(keys_blob: &[u8], typed: &str) -> Result<AccountKey> {
     let r = RecoveryKey::parse(typed).ok_or(Error::WrongRecoveryKey)?;

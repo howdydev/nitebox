@@ -264,6 +264,16 @@ impl Client {
         Ok(Blob::Data { version, bytes })
     }
 
+    /// Remove a blob (fine if there was none).
+    pub async fn delete_blob(&self, kind: &str) -> Result<()> {
+        let res = self
+            .req(Method::DELETE, &format!("/v1/blobs/{kind}"))
+            .send()
+            .await?;
+        Self::check(res).await?;
+        Ok(())
+    }
+
     /// Store `bytes` if the server still has `expected` (0: nothing yet).
     pub async fn put_blob(&self, kind: &str, expected: i64, bytes: Vec<u8>) -> Result<Put> {
         let res = self

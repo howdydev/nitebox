@@ -5,6 +5,11 @@
 //! account after the password is typed again, and shows a recovery key to
 //! save). The password unlocks the encryption key on other devices; the
 //! recovery key is only needed after a password reset.
+//! Forgot password: a 6-digit code is emailed, then a new password is set.
+//! That signs out every device and the new password can't open the old
+//! encryption key, so the recovery key unlocks the synced data; without
+//! it the user can start fresh (the synced data is erased and this
+//! device's library, settings and add-ons are uploaded again).
 //! Then the library syncs at start, after playback, every few minutes and
 //! on request.
 
@@ -12,7 +17,7 @@ use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
 use mp_cloud::sync::{
-    KeySetup, new_recovery_key, save_password_key, setup_keys, sync_library, unlock,
+    KeySetup, new_recovery_key, save_password_key, setup_keys, start_fresh, sync_library, unlock,
 };
 use mp_cloud::{AccountKey, Client, PasswordKeys};
 use mp_core::settings::account::AccountMode;
@@ -56,6 +61,19 @@ pub enum Request {
     },
     /// The recovery key (signing in on another device).
     Recovery(String),
+    /// Forgot password: email a reset code.
+    ResetStart {
+        email: String,
+    },
+    /// Set a new password with the emailed code.
+    ResetFinish {
+        email: String,
+        code: String,
+        password: Secret,
+    },
+    /// No recovery key after a reset: erase the synced data and upload
+    /// this device's again under a new key.
+    StartFresh,
     /// Sync now; `manual` reports the result.
     Sync {
         manual: bool,
@@ -83,6 +101,12 @@ pub enum Event {
     NeedRecovery,
     /// Show this recovery key once (`true`: the account was just created).
     ShowRecovery(String, bool),
+    /// Started fresh after a reset: show the new recovery key once.
+    StartedFresh(String),
+    /// The reset code was emailed.
+    ResetCodeSent,
+    /// The reset code was wrong or expired: ask for it again.
+    ResetBadCode(String),
     SignedIn,
     Synced(String),
     SignedOut,
@@ -248,6 +272,45 @@ impl Worker {
                     Err(e) => self.send(Event::Failed(e.to_string())),
                 }
             }
+            Request::ResetStart { email } => {
+                let email = email.trim().to_lowercase();
+                self.pending = Pending::default();
+                self.client = Client::new(&server_url(&self.services), None);
+                match self.client.reset_start(&email).await {
+                    Ok(()) => self.send(Event::ResetCodeSent),
+                    Err(e) => self.send(Event::Failed(e.to_string())),
+                }
+            }
+            Request::ResetFinish {
+                email,
+                code,
+                password,
+            } => self.reset_finish(email, code, password).await,
+            Request::StartFresh => {
+                let (Some((token, device)), Some(pw)) =
+                    (self.pending.token.clone(), self.pending.password.take())
+                else {
+                    return self.send(Event::Failed("Start again from Sign in".into()));
+                };
+                self.client.set_token(Some(token.clone()));
+                match start_fresh(&self.client, &pw).await {
+                    Ok((key, recovery)) => {
+                        // Nothing synced is left: the next sync uploads
+                        // everything on this device.
+                        let _ = std::fs::remove_file(base_file(&self.services));
+                        if let Err(e) = self.finish(token, device, key) {
+                            return self.send(Event::Failed(e));
+                        }
+                        self.pending = Pending::default();
+                        self.send(Event::StartedFresh(recovery.display()));
+                        self.sync(false).await;
+                    }
+                    Err(e) => {
+                        self.pending.password = Some(pw);
+                        self.send(Event::Failed(e.to_string()));
+                    }
+                }
+            }
             Request::Sync { manual } => self.sync(manual).await,
             Request::SyncSoon => {}
             Request::LinkTv => {
@@ -315,6 +378,30 @@ impl Worker {
             Err(e) if e.is_no_account() => return self.send(Event::NeedRegister),
             Err(e) => return self.send(Event::Failed(e.to_string())),
         };
+        self.signed_in(email, signed, pw).await;
+    }
+
+    /// Forgot password, last step: the emailed code and the new password.
+    async fn reset_finish(&mut self, email: String, code: String, password: Secret) {
+        let email = email.trim().to_lowercase();
+        self.pending = Pending::default();
+        self.client = Client::new(&server_url(&self.services), None);
+        let pw = PasswordKeys::derive(&email, &password.0);
+        match self
+            .client
+            .reset_finish(&email, code.trim(), &pw, &device_name())
+            .await
+        {
+            // The password-wrapped key is gone now, so this asks for the
+            // recovery key (or offers to start fresh).
+            Ok(signed) => self.signed_in(email, signed, pw).await,
+            Err(e) if e.is_wrong_code() => self.send(Event::ResetBadCode(e.to_string())),
+            Err(e) => self.send(Event::Failed(e.to_string())),
+        }
+    }
+
+    /// The server accepted the password (or reset): find the account key.
+    async fn signed_in(&mut self, email: String, signed: mp_cloud::SignIn, pw: PasswordKeys) {
         self.pending.email = Some(email);
         self.client.set_token(Some(signed.token.clone()));
         match setup_keys(&self.client, &pw).await {
