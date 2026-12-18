@@ -56,6 +56,60 @@ const TV_GENRES: &[&str] = &[
     "Western",
 ];
 
+/// Film series (keep in step with COLLECTIONS in the server's tmdb.rs).
+/// Cards in the "Collections" row have ids `nbcol:<label>` and open the
+/// `collection` catalog with the label as its genre.
+const COLLECTIONS: &[&str] = &[
+    "James Bond",
+    "Harry Potter",
+    "The Lord of the Rings",
+    "The Hobbit",
+    "Star Wars",
+    "The Avengers",
+    "Iron Man",
+    "Captain America",
+    "Thor",
+    "Guardians of the Galaxy",
+    "Spider-Man (MCU)",
+    "X-Men",
+    "The Dark Knight",
+    "Jurassic Park",
+    "Mission: Impossible",
+    "Fast & Furious",
+    "John Wick",
+    "The Matrix",
+    "Indiana Jones",
+    "Back to the Future",
+    "Pirates of the Caribbean",
+    "The Bourne films",
+    "The Hunger Games",
+    "Alien",
+    "Terminator",
+    "Rocky",
+    "Creed",
+    "Die Hard",
+    "The Godfather",
+    "Toy Story",
+    "Shrek",
+    "How to Train Your Dragon",
+    "Despicable Me",
+    "Kung Fu Panda",
+    "Mad Max",
+    "Planet of the Apes",
+    "Ocean's",
+    "Men in Black",
+    "The Conjuring",
+    "Dune",
+];
+/// The catalog that lists one collection's films in watch order.
+pub const COLLECTION_CATALOG: &str = "collection";
+const COLLECTION_PREFIX: &str = "nbcol:";
+
+/// The collection a card stands for, from its id.
+pub fn collection_of(id: &str) -> Option<&str> {
+    id.strip_prefix(COLLECTION_PREFIX).filter(|l| !l.is_empty())
+}
+
 fn enabled() -> bool {
     !matches!(
         std::env::var("NITEBOX_CATALOG").as_deref(),
@@ -89,6 +143,16 @@ fn manifest() -> Manifest {
             }
             catalogs.push(serde_json::json!({
                 "type": type_, "id": id, "name": name, "extra": extra,
+            }));
+        }
+        if type_ == "movie" {
+            catalogs.push(serde_json::json!({
+                "type": "movie", "id": "collections", "name": "Collections",
+                "extra": [{ "name": "skip" }],
+            }));
+            catalogs.push(serde_json::json!({
+                "type": "movie", "id": COLLECTION_CATALOG, "name": "Collection",
+                "extra": [{ "name": "genre", "options": COLLECTIONS, "isRequired": true }],
             }));
         }
         catalogs.push(serde_json::json!({
@@ -139,5 +203,22 @@ mod tests {
         mp_core::addons::validate_manifest(&m).unwrap();
         assert!(m.supports("meta", "series", Some("tt0903747")));
         assert!(!m.supports("stream", "movie", Some("tt0903747")));
+    }
+
+    #[test]
+    fn collection_cards() {
+        assert_eq!(collection_of("nbcol:James Bond"), Some("James Bond"));
+        assert_eq!(collection_of("nbcol:"), None);
+        assert_eq!(collection_of("tt0113189"), None);
+        // The films list is browsable (needs a genre) but never a Home row.
+        let m = manifest();
+        let c = m
+            .catalogs
+            .iter()
+            .find(|c| c.id == COLLECTION_CATALOG)
+            .unwrap();
+        let src = crate::catalog::CatalogSource::from_manifest(ID, "Nitebox", c).unwrap();
+        assert!(src.genre_required);
+        assert_eq!(src.genres.len(), COLLECTIONS.len());
     }
 }

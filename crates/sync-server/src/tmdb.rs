@@ -5,6 +5,10 @@
 //! - `GET /tmdb/manifest.json`
 //! - `GET /tmdb/catalog/{movie|series}/{trending|popular|top|search}[/{extra}].json`
 //!   (`extra`: `genre=…&skip=…&search=…`)
+//! - `GET /tmdb/catalog/movie/collections[/skip=…].json`: film series
+//!   ("James Bond", "Harry Potter"…) as cards with ids `nbcol:<label>`
+//! - `GET /tmdb/catalog/movie/collection/genre=<label>.json`: one series'
+//!   films in release order
 //! - `GET /tmdb/meta/{movie|series}/{tt…}.json` (series include every episode)
 //!
 //! Ids are IMDb ids (`tt…`), like Cinemeta, so stream add-ons keep working;
@@ -325,6 +329,17 @@ async fn manifest(State(s): State<AppState>) -> Response {
         catalogs.push(browse("trending", "Trending", false));
         catalogs.push(browse("popular", "Popular", true));
         catalogs.push(browse("top", "Top rated", true));
+        if m == "movie" {
+            let names: Vec<&str> = COLLECTIONS.iter().map(|(n, _)| *n).collect();
+            catalogs.push(json!({
+                "type": "movie", "id": "collections", "name": "Collections",
+                "extra": [{ "name": "skip" }],
+            }));
+            catalogs.push(json!({
+                "type": "movie", "id": "collection", "name": "Collection",
+                "extra": [{ "name": "genre", "options": names, "isRequired": true }],
+            }));
+        }
         catalogs.push(json!({
             "type": type_, "id": "search", "name": "Search",
             "extra": [{ "name": "search", "isRequired": true }],
@@ -442,6 +457,21 @@ async fn build_catalog(
         ),
         None => None,
     };
+    if m == "movie" && id == "collections" {
+        return if skip > 0 {
+            Ok(json!({ "metas": [] }))
+        } else {
+            build_collections(s).await
+        };
+    }
+    if m == "movie" && id == "collection" {
+        let label = get("genre").ok_or(Error::BadRequest)?;
+        return if skip > 0 {
+            Ok(json!({ "metas": [] }))
+        } else {
+            build_collection(s, &label).await
+        };
+    }
     let search = get("search");
     let key = format!(
         "catalog:{m}:{id}:{}:{}:{page}",
@@ -484,6 +514,194 @@ async fn build_catalog(
         let results = list["results"].as_array().cloned().unwrap_or_default();
         let metas: Vec<Value> = futures_util::stream::iter(results)
             .map(|r| preview(s, m, type_, r))
+            .buffered(8)
+            .filter_map(|p| async move { p })
+            .collect()
+            .await;
+        Ok(json!({ "metas": metas }))
+    })
+    .await
+}
+
+// ---------- collections ----------
+
+/// Film series offered as collections: label (also the `genre` option and
+/// the card id `nbcol:<label>`), TMDB collection search. Keep the labels
+/// in step with COLLECTIONS in the app's builtin.rs.
+pub const COLLECTIONS: &[(&str, &str)] = &[
+    ("James Bond", "James Bond Collection"),
+    ("Harry Potter", "Harry Potter Collection"),
+    ("The Lord of the Rings", "The Lord of the Rings Collection"),
+    ("The Hobbit", "The Hobbit Collection"),
+    ("Star Wars", "Star Wars Collection"),
+    ("The Avengers", "The Avengers Collection"),
+    ("Iron Man", "Iron Man Collection"),
+    ("Captain America", "Captain America Collection"),
+    ("Thor", "Thor Collection"),
+    (
+        "Guardians of the Galaxy",
+        "Guardians of the Galaxy Collection",
+    ),
+    ("Spider-Man (MCU)", "Spider-Man (Avengers) Collection"),
+    ("X-Men", "X-Men Collection"),
+    ("The Dark Knight", "The Dark Knight Collection"),
+    ("Jurassic Park", "Jurassic Park Collection"),
+    ("Mission: Impossible", "Mission: Impossible Collection"),
+    ("Fast & Furious", "The Fast and the Furious Collection"),
+    ("John Wick", "John Wick Collection"),
+    ("The Matrix", "The Matrix Collection"),
+    ("Indiana Jones", "Indiana Jones Collection"),
+    ("Back to the Future", "Back to the Future Collection"),
+    (
+        "Pirates of the Caribbean",
+        "Pirates of the Caribbean Collection",
+    ),
+    ("The Bourne films", "The Bourne Collection"),
+    ("The Hunger Games", "The Hunger Games Collection"),
+    ("Alien", "Alien Collection"),
+    ("Terminator", "The Terminator Collection"),
+    ("Rocky", "Rocky Collection"),
+    ("Creed", "Creed Collection"),
+    ("Die Hard", "Die Hard Collection"),
+    ("The Godfather", "The Godfather Collection"),
+    ("Toy Story", "Toy Story Collection"),
+    ("Shrek", "Shrek Collection"),
+    (
+        "How to Train Your Dragon",
+        "How to Train Your Dragon Collection",
+    ),
+    ("Despicable Me", "Despicable Me Collection"),
+    ("Kung Fu Panda", "Kung Fu Panda Collection"),
+    ("Mad Max", "Mad Max Collection"),
+    (
+        "Planet of the Apes",
+        "Planet of the Apes (Reboot) Collection",
+    ),
+    ("Ocean's", "Ocean's Collection"),
+    ("Men in Black", "Men in Black Collection"),
+    ("The Conjuring", "The Conjuring Collection"),
+    ("Dune", "Dune Collection"),
+];
+
+/// The TMDB collection for a label, with its details.
+async fn collection(s: &AppState, label: &str) -> Result<Value> {
+    let query = COLLECTIONS
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(label))
+        .map(|(_, q)| *q)
+        .ok_or(Error::NotFound)?;
+    let found = tmdb(
+        s,
+        "/search/collection",
+        &[("query", query), ("language", LANGUAGE)],
+        IDS_TTL,
+    )
+    .await?;
+    let results = found["results"].as_array().cloned().unwrap_or_default();
+    // Prefer an exact name match, else TMDB's best match.
+    let id = results
+        .iter()
+        .find(|r| {
+            r["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(query))
+        })
+        .or(results.first())
+        .and_then(|r| r["id"].as_u64())
+        .ok_or(Error::NotFound)?;
+    tmdb(
+        s,
+        &format!("/collection/{id}"),
+        &[("language", LANGUAGE)],
+        DETAILS_TTL,
+    )
+    .await
+}
+
+/// The films of a collection that are out, oldest first (watch order).
+fn released_parts(c: &Value) -> Vec<Value> {
+    let today = today();
+    let mut parts: Vec<Value> = c["parts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| {
+            p["release_date"]
+                .as_str()
+                .is_some_and(|d| d.len() >= 10 && d[..10] <= *today)
+        })
+        .collect();
+    parts.sort_by(|a, b| {
+        a["release_date"]
+            .as_str()
+            .unwrap_or_default()
+            .cmp(b["release_date"].as_str().unwrap_or_default())
+    });
+    parts
+}
+
+/// Today as `YYYY-MM-DD` (UTC).
+fn today() -> String {
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = now().div_euclid(DAY) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Every collection as a card. Cards open the `collection` catalog.
+async fn build_collections(s: &AppState) -> Result<Value> {
+    cached_output(s, "collections:v1", DETAILS_TTL, async {
+        let mut futs = Vec::new();
+        for (label, _) in COLLECTIONS {
+            futs.push(collection_card(s, label));
+        }
+        let cards: Vec<Value> = futures_util::future::join_all(futs)
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        if cards.is_empty() {
+            return Err(Error::Upstream);
+        }
+        Ok(json!({ "metas": cards }))
+    })
+    .await
+}
+
+/// A collection as a card (needs at least two films out).
+async fn collection_card(s: &AppState, label: &'static str) -> Option<Value> {
+    let c = collection(s, label).await.ok()?;
+    let n = released_parts(&c).len();
+    if n < 2 {
+        return None;
+    }
+    Some(json!({
+        "id": format!("nbcol:{label}"),
+        "type": "movie",
+        "name": label,
+        "poster": image(&c["poster_path"], "w342"),
+        "posterShape": "poster",
+        "background": image(&c["backdrop_path"], "w1280"),
+        "description": c["overview"].as_str().filter(|o| !o.is_empty()),
+        "releaseInfo": format!("{n} films"),
+    }))
+}
+
+/// One collection's films in watch order.
+async fn build_collection(s: &AppState, label: &str) -> Result<Value> {
+    let key = format!("collection:v1:{}", label.to_lowercase());
+    cached_output(s, &key, DETAILS_TTL, async {
+        let c = collection(s, label).await?;
+        let metas: Vec<Value> = futures_util::stream::iter(released_parts(&c))
+            .map(|p| preview(s, "movie", "movie", p))
             .buffered(8)
             .filter_map(|p| async move { p })
             .collect()
@@ -760,6 +978,28 @@ async fn episodes(s: &AppState, tmdb_id: u64, imdb: &str, d: &Value) -> Vec<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn today_is_a_date() {
+        let t = super::today();
+        assert_eq!(t.len(), 10);
+        assert!(t.as_str() > "2025-01-01");
+    }
+
+    #[test]
+    fn parts_are_released_and_in_order() {
+        let c = serde_json::json!({ "parts": [
+            { "id": 2, "release_date": "2008-11-14" },
+            { "id": 1, "release_date": "2006-11-14" },
+            { "id": 3, "release_date": "" },
+            { "id": 4, "release_date": "2999-01-01" },
+        ]});
+        let ids: Vec<u64> = super::released_parts(&c)
+            .iter()
+            .map(|p| p["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids, [1, 2]);
+    }
 
     #[test]
     fn extra_is_decoded() {

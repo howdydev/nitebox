@@ -484,6 +484,9 @@ impl App {
         let Some(it) = self.home.item(item).cloned() else {
             return;
         };
+        if url.is_none() && self.open_collection(ui, &it) {
+            return;
+        }
         // A series without a chosen episode: pick one on its page first.
         if url.is_none() && episode.is_none() && matches!(it.kind, catalog::Kind::Series { .. }) {
             self.open_detail(ui, item, None, None);
@@ -1519,6 +1522,9 @@ impl App {
         let Some(it) = self.home.item(item).cloned() else {
             return;
         };
+        if self.open_collection(ui, &it) {
+            return;
+        }
         let mut d = Detail::new(&it, episode, progress);
         self.detail_thumbs.clear();
         self.thumbs_requested.clear();
@@ -1584,6 +1590,33 @@ impl App {
     }
 
     // ---- Discover / See all -------------------------------------------------
+
+    /// A "Collections" card: show that film series in watch order (the
+    /// built-in catalog's `collection` list in Discover). False for any
+    /// other title.
+    fn open_collection(&mut self, ui: &AppWindow, it: &catalog::Item) -> bool {
+        let Some(label) = it
+            .source
+            .as_ref()
+            .and_then(|(_, id)| builtin::collection_of(id))
+            .map(str::to_owned)
+        else {
+            return false;
+        };
+        let src = self
+            .home
+            .sources
+            .iter()
+            .position(|s| s.addon_id == builtin::ID && s.id == builtin::COLLECTION_CATALOG);
+        if src.is_none() {
+            return false;
+        }
+        if self.discover.is_some() {
+            self.close_discover(ui);
+        }
+        self.open_discover(ui, src, Some(it.title.clone()), Some(label));
+        true
+    }
 
     fn open_discover(
         &mut self,
