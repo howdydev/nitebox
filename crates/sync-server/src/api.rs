@@ -28,6 +28,11 @@
 //!   fresh after a password reset without the recovery key.
 //! - `GET /v1/devices`, `DELETE /v1/devices/{id}`.
 //! - `GET /v1/account`, `GET /v1/account/export`, `DELETE /v1/account`.
+//!
+//! Crash reports (no account needed; only when the user presses Send):
+//! - `POST /v1/crash {text}`: 200 `{code}`, an 8-character code to read it
+//!   back with `GET /v1/crash/{code}` (plain text). Kept 30 days; at most
+//!   20 per client address per hour.
 
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, State};
 use axum::http::request::Parts;
@@ -77,6 +82,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/devices/{id}", delete(remove_device))
         .route("/v1/account", get(account_info).delete(delete_account))
         .route("/v1/account/export", get(export_account))
+        .route("/v1/crash", post(crash_send))
+        .route("/v1/crash/{code}", get(crash_get))
         .merge(crate::tmdb::router())
         .merge(crate::privacy::router())
         .layer(DefaultBodyLimit::max(MAX_BLOB + 1024))
@@ -947,4 +954,81 @@ mod tests {
             Some(3)
         );
     }
+}
+
+// ---------- crash reports ----------
+
+const CRASH_MAX: usize = 256 * 1024;
+const CRASH_KEEP: i64 = 30 * 24 * 3600;
+const CRASH_PER_HOUR: i64 = 20;
+/// No 0/O/1/I, so a code read off a TV is typed back right.
+const CRASH_ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+#[derive(Deserialize)]
+struct CrashSend {
+    text: String,
+}
+
+async fn crash_send(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CrashSend>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if req.text.trim().is_empty() || req.text.len() > CRASH_MAX {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "bad_report"));
+    }
+    let t = now();
+    sqlx::query("DELETE FROM crash_reports WHERE created_at < $1")
+        .bind(t - CRASH_KEEP)
+        .execute(&st.db)
+        .await?;
+    // Rate limit per address, counted from the reports themselves.
+    let ip = client_ip(&headers);
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM crash_reports WHERE created_at > $1 AND body LIKE $2",
+    )
+    .bind(t - 3600)
+    .bind(format!("From: {ip}\n%"))
+    .fetch_one(&st.db)
+    .await?;
+    if recent >= CRASH_PER_HOUR {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "too_many"));
+    }
+    let body = format!("From: {ip}\n{}", req.text);
+    for _ in 0..10 {
+        let code: String = (0..8)
+            .map(|_| CRASH_ALPHABET[rand::rng().random_range(0..CRASH_ALPHABET.len())] as char)
+            .collect();
+        let res = sqlx::query(
+            "INSERT INTO crash_reports (code, created_at, body) VALUES ($1, $2, $3)
+             ON CONFLICT (code) DO NOTHING",
+        )
+        .bind(&code)
+        .bind(t)
+        .bind(&body)
+        .execute(&st.db)
+        .await?;
+        if res.rows_affected() == 1 {
+            return Ok(Json(json!({ "code": code })));
+        }
+    }
+    Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "try_again"))
+}
+
+async fn crash_get(State(st): State<AppState>, Path(code): Path<String>) -> ApiResult<Response> {
+    let body: Option<String> =
+        sqlx::query_scalar("SELECT body FROM crash_reports WHERE code = $1 AND created_at > $2")
+            .bind(code.trim().to_ascii_uppercase())
+            .bind(now() - CRASH_KEEP)
+            .fetch_optional(&st.db)
+            .await?;
+    let Some(body) = body else {
+        return Err(ApiError(StatusCode::NOT_FOUND, "not_found"));
+    };
+    // The sender's address stays on the server.
+    let text = body
+        .split_once('\n')
+        .map_or(body.as_str(), |(_, t)| t)
+        .to_owned();
+    Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response())
 }

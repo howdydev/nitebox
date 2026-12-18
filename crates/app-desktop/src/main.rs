@@ -613,7 +613,7 @@ impl App {
         page.update = self.update_status.clone();
         page.crash_count = crash::count(&self.crash_dir);
         page.crash_new = self.crash_new.len();
-        page.crash_text = crash_summary(&self.crash_new);
+        page.crash_text = crash_text(&self.crash_dir, &self.crash_new);
         page.persistent = svc.accounts_persistent;
         page.account = svc.account();
         page.torrent_compiled_in = mp_core::torrent::TorrentEngine::is_compiled_in();
@@ -782,6 +782,12 @@ impl App {
                 let _ = std::fs::create_dir_all(&self.crash_dir);
                 open_folder(&self.crash_dir);
             }
+            C::Send => {
+                if let Some(r) = crash::latest(&self.crash_dir) {
+                    crash::send(r.text);
+                }
+                return;
+            }
             C::Dismiss => {
                 crash::mark_seen(&self.crash_new);
                 self.crash_new.clear();
@@ -792,7 +798,7 @@ impl App {
         }
         if let Some(p) = self.settings.as_mut() {
             p.crash_new = self.crash_new.len();
-            p.crash_text = crash_summary(&self.crash_new);
+            p.crash_text = crash_text(&self.crash_dir, &self.crash_new);
             p.crash_count = crash::count(&self.crash_dir);
         }
         if let Some(ui) = self.ui() {
@@ -906,7 +912,9 @@ impl App {
             p.select_section(about);
             p.sidebar = false;
             match dialog {
-                settings_page::AboutDialog::Crash => p.show_crash_dialog(),
+                settings_page::AboutDialog::Crash | settings_page::AboutDialog::CrashSent => {
+                    p.show_crash_dialog()
+                }
                 settings_page::AboutDialog::Update => p.show_update_dialog(),
             }
         }
@@ -2969,6 +2977,14 @@ impl App {
     }
 
     fn tick(&mut self) {
+        if let Some(r) = crash::take_send_result()
+            && let Some(p) = self.settings.as_mut()
+        {
+            p.crash_sent(r);
+            if let Some(ui) = self.ui() {
+                self.render_settings(&ui);
+            }
+        }
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
@@ -3527,6 +3543,8 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Panics and native crashes write a report (see crash.rs).
     let crash_dir = crash::dir_in(&mp_settings::Paths::from_env().data_dir);
     crash::install(crash_dir.clone());
+    #[cfg(target_os = "android")]
+    android::collect_native_crash(&crash_dir);
 
     // The video is drawn with OpenGL, so require Slint's OpenGL renderer.
     // (On Android the platform is set up by `android_main` instead: Skia on
@@ -4453,6 +4471,27 @@ impl Prefs {
 /// How long a stream may take to report a duration before the player
 /// explains why it hasn't started.
 /// The start of the newest crash report, for a TV to show on screen.
+/// What the crash dialog shows: on Android the newest report (seen or not,
+/// as the TV has no folder to open), elsewhere a summary of the new ones.
+fn crash_text(dir: &std::path::Path, new: &[crash::Report]) -> String {
+    if cfg!(target_os = "android") {
+        let Some(r) = crash::latest(dir) else {
+            return String::new();
+        };
+        let mut t = r.text;
+        if t.len() > 1200 {
+            let mut cut = 1200;
+            while !t.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            t.truncate(cut);
+            t.push_str("\n...");
+        }
+        return t;
+    }
+    crash_summary(new)
+}
+
 fn crash_summary(reports: &[crash::Report]) -> String {
     let Some(r) = reports.last() else {
         return String::new();

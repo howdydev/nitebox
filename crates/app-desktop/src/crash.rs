@@ -282,3 +282,85 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The newest report, seen or not.
+pub fn latest(dir: &Path) -> Option<Report> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("crash-") && n.ends_with(".txt"))
+        })
+        .collect();
+    // crash-<unix time>-<pid>: newest has the biggest time.
+    paths.sort_by_key(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.split('-').nth(1))
+            .and_then(|t| t.parse::<u64>().ok())
+            .unwrap_or(0)
+    });
+    let path = paths.pop()?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    Some(Report { path, text })
+}
+
+/// Save a report written elsewhere (Android: a native crash found in the
+/// system log on the next start).
+pub fn save(kind: &str, body: &str) -> Option<PathBuf> {
+    write_report(&format!("{}\n{body}", header(kind)))
+}
+
+static SEND_RESULT: std::sync::Mutex<Option<Result<String, String>>> = std::sync::Mutex::new(None);
+
+/// Send a report to the Nitebox server, in the background. Only when the
+/// user presses Send. The result (a short code to read it back) comes from
+/// [`take_send_result`].
+pub fn send(text: String) {
+    std::thread::spawn(move || {
+        let r = send_blocking(&text);
+        *SEND_RESULT.lock().unwrap() = Some(r);
+    });
+}
+
+pub fn take_send_result() -> Option<Result<String, String>> {
+    SEND_RESULT.lock().unwrap().take()
+}
+
+fn send_blocking(text: &str) -> Result<String, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let body = serde_json::json!({ "text": text });
+        let mut last = String::new();
+        for base in [mp_cloud::DEFAULT_SERVER, mp_cloud::FALLBACK_SERVER] {
+            match http
+                .post(format!("{base}/v1/crash"))
+                .json(&body)
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => {
+                    let v: serde_json::Value = r.json().await.map_err(|e| e.to_string())?;
+                    return v["code"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| "no code in the answer".to_string());
+                }
+                Ok(r) => return Err(format!("the server said {}", r.status())),
+                Err(e) => last = e.to_string(),
+            }
+        }
+        Err(last)
+    })
+}

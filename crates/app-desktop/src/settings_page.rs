@@ -473,6 +473,8 @@ fn cloud_buttons(step: CloudStep) -> Vec<String> {
 pub enum AboutDialog {
     Update,
     Crash,
+    /// Android: sending a crash report, then its code.
+    CrashSent,
 }
 
 /// A sign-in or device dialog.
@@ -543,6 +545,8 @@ pub enum CrashAction {
     /// Open a prefilled GitHub issue for the newest report.
     Report,
     OpenFolder,
+    /// Android: send the newest report to the Nitebox server for a code.
+    Send,
     /// Don't offer the new reports again.
     Dismiss,
 }
@@ -1023,6 +1027,15 @@ impl SettingsPage {
                             self.crash_new
                         ),
                     )
+                } else if ANDROID {
+                    if self.crash_count > 0 {
+                        (
+                            "View",
+                            "Shows the newest report. Nothing is sent unless you choose to".into(),
+                        )
+                    } else {
+                        ("None", "Reports stay on this TV unless you send one".into())
+                    }
                 } else if self.crash_count > 0 {
                     (
                         "Open folder",
@@ -1424,7 +1437,7 @@ impl SettingsPage {
         ) {
             return vec![Action::CloudAccount(crate::cloud::Request::Cancel)];
         }
-        if d.about == Some(AboutDialog::Crash) {
+        if matches!(d.about, Some(AboutDialog::Crash | AboutDialog::CrashSent)) {
             return vec![Action::Crash(CrashAction::Dismiss)];
         }
         if d.target.is_some() && (d.busy || !d.code.is_empty()) {
@@ -1517,7 +1530,19 @@ impl SettingsPage {
                     vec![Action::Update(UpdateAction::Install)]
                 }
                 (AboutDialog::Update, 1) => vec![Action::Update(UpdateAction::OpenPage)],
-                (AboutDialog::Crash, _) if ANDROID => vec![Action::Crash(CrashAction::Dismiss)],
+                (AboutDialog::Crash, 0) if ANDROID && !self.crash_text.is_empty() => {
+                    self.dialog = Some(Dialog {
+                        about: Some(AboutDialog::CrashSent),
+                        title: "Sending crash report".into(),
+                        body: "Sending it to the Nitebox server...".into(),
+                        buttons: vec!["Close".into()],
+                        ..Default::default()
+                    });
+                    vec![Action::Crash(CrashAction::Send)]
+                }
+                (AboutDialog::Crash | AboutDialog::CrashSent, _) if ANDROID => {
+                    vec![Action::Crash(CrashAction::Dismiss)]
+                }
                 (AboutDialog::Crash, 0) => vec![
                     Action::Crash(CrashAction::Report),
                     Action::Crash(CrashAction::Dismiss),
@@ -1739,15 +1764,51 @@ impl SettingsPage {
         });
     }
 
+    /// Android: the answer to Send (a code to read the report back).
+    pub fn crash_sent(&mut self, result: Result<String, String>) {
+        if !matches!(&self.dialog, Some(d) if d.about == Some(AboutDialog::CrashSent)) {
+            return;
+        }
+        let (title, body) = match result {
+            Ok(code) => (
+                "Crash report sent".to_string(),
+                format!("Pass on this code so the report can be read:\n\n{code}"),
+            ),
+            Err(e) => (
+                "Couldn't send it".to_string(),
+                format!("Sending failed: {e}"),
+            ),
+        };
+        self.dialog = Some(Dialog {
+            about: Some(AboutDialog::CrashSent),
+            title,
+            body,
+            buttons: vec!["Done".into()],
+            ..Default::default()
+        });
+    }
+
     /// Offer to report new crash reports.
     pub fn show_crash_dialog(&mut self) {
         if ANDROID {
-            // No browser or file manager on a TV: show the report itself.
+            // No browser or file manager on a TV: show the newest report
+            // itself, and offer to send it for a short code.
+            let (body, buttons) = if self.crash_text.is_empty() {
+                ("No crash reports.".to_string(), vec!["Close".into()])
+            } else {
+                (
+                    format!(
+                        "Send uploads this report to the Nitebox server and shows a short code you can pass on. Nothing is sent otherwise.\n\n{}",
+                        self.crash_text
+                    ),
+                    vec!["Send".into(), "Close".into()],
+                )
+            };
             self.dialog = Some(Dialog {
                 about: Some(AboutDialog::Crash),
-                title: "Nitebox closed unexpectedly".into(),
-                body: self.crash_text.clone(),
-                buttons: vec!["Dismiss".into()],
+                title: "Crash report".into(),
+                body,
+                buttons,
                 ..Default::default()
             });
             return;
@@ -1806,7 +1867,7 @@ impl SettingsPage {
                 }
             }
             RowId::CrashReports => {
-                if self.crash_new > 0 {
+                if self.crash_new > 0 || (ANDROID && self.crash_count > 0) {
                     self.show_crash_dialog();
                     Vec::new()
                 } else {

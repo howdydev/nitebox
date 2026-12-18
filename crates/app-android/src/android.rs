@@ -34,6 +34,11 @@ fn android_main(app: slint::android::AndroidApp) {
         unsafe {
             std::env::set_var("MP_HOME", &dir);
             std::env::set_var("MP_DATA_DIR", dir.join("data"));
+            // Fontconfig (mpv's subtitle/OSD fonts) rescans every font on
+            // each launch without a writable cache folder, which held up
+            // the first video for seconds.
+            std::env::set_var("HOME", &dir);
+            std::env::set_var("XDG_CACHE_HOME", dir.join("cache"));
         }
     }
 
@@ -124,13 +129,15 @@ mod video_layer {
     static ACTIVE: AtomicBool = AtomicBool::new(false);
 
     fn attach(p: &mp_core::player::Player, wid: i64) {
-        // Same steps as mpv-android's BaseMPVView.surfaceCreated: wid,
-        // force-window=yes (draw into the surface even with no video
-        // frame yet), then the vo.
+        // As mpv-android's BaseMPVView.surfaceCreated: wid, then
+        // force-window=yes (draw into the surface even with no video frame
+        // yet). mpv-android's vo is already gpu at that point; ours is
+        // libmpv until now, so switch it before force-window, which would
+        // otherwise try to open a libmpv window.
         let r = p
             .set_string("wid", &wid.to_string())
-            .and_then(|_| p.set_string("force-window", "yes"))
-            .and_then(|_| p.set_string("vo", "gpu"));
+            .and_then(|_| p.set_string("vo", "gpu"))
+            .and_then(|_| p.set_string("force-window", "yes"));
         match r {
             Ok(()) => ACTIVE.store(true, Ordering::Release),
             Err(e) => {
@@ -193,3 +200,43 @@ mod video_layer {
     }
 }
 pub use video_layer::{active as video_layer_active, set_player as set_video_player};
+
+/// Native crashes (a segfault in libmpv, a driver...) end the process
+/// before Rust can write a report, but Android logs them to the system
+/// log's crash buffer, which this app can read for its own processes. On
+/// start, save anything new there as a crash report, with the end of the
+/// app's own log for context.
+pub fn collect_native_crash(dir: &std::path::Path) {
+    let run = |args: &[&str]| {
+        std::process::Command::new("logcat")
+            .args(args)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    let crash = run(&["-d", "-b", "crash", "-v", "epoch"]);
+    let ours: Vec<&str> = crash
+        .lines()
+        .filter(|l| !l.starts_with("---------"))
+        .collect();
+    let Some(last) = ours.last() else { return };
+    // Lines start with "<epoch seconds>.<ms>": remember the newest one seen.
+    let stamp = last
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let seen_file = dir.join("native-seen");
+    if std::fs::read_to_string(&seen_file).ok().as_deref() == Some(stamp.as_str()) {
+        return;
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(&seen_file, &stamp);
+    let log = run(&["-d", "-v", "epoch", "-t", "300"]);
+    let body = format!(
+        "Native crash (from Android's crash log):\n{}\n\nApp log before it:\n{}",
+        ours.join("\n"),
+        log
+    );
+    crate::crash::save("native", &body);
+}
