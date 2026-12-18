@@ -375,6 +375,9 @@ impl JobCtx {
             .candidates(streams, &RankingConfig::default())
             .await;
         crate::local::local_first(&mut list, |c| &c.addon_id);
+        // Sources clearly in another audio language are tried last.
+        let audio = self.services.settings().languages.audio;
+        list.sort_by_key(|c| crate::langs::is_other(&crate::langs::of_stream(&c.stream), &audio));
         // Season packs: the file must be this episode.
         let wanted = video.season.zip(video.episode);
         for c in &mut list {

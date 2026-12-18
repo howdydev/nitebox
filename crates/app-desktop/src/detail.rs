@@ -51,6 +51,9 @@ pub enum Chip {
     Cached,
     /// Sources of one add-on (index into the add-on names).
     Addon(usize),
+    /// On: also show sources in languages other than the user's audio
+    /// languages (hidden by default).
+    AllLanguages,
 }
 
 const QUALITIES: [&str; 4] = ["4K", "1080p", "720p", "SD"];
@@ -128,6 +131,9 @@ pub struct StreamInfo {
     pub route: String,
     pub cached: bool,
     pub last_used: bool,
+    /// Clearly in none of the user's audio languages (hidden unless
+    /// "All languages" is on).
+    pub other_language: bool,
 }
 
 impl StreamInfo {
@@ -223,6 +229,8 @@ pub struct Detail {
     pub chips_on: Vec<Chip>,
     /// Add-on names, for `Chip::Addon`.
     pub chip_addons: Vec<String>,
+    /// How many sources are hidden for being in another language.
+    lang_hidden: usize,
     /// Keyboard focus is on chip `i` (instead of a source row).
     pub picker_chip: Option<usize>,
     /// The picker was opened for an episode of a series: once its sources
@@ -284,6 +292,7 @@ impl Detail {
             chips: Vec::new(),
             chips_on: Vec::new(),
             chip_addons: Vec::new(),
+            lang_hidden: 0,
             picker_chip: None,
             auto_pick: false,
             just_played: None,
@@ -440,6 +449,7 @@ impl Detail {
             Chip::Av1 => video("AV1"),
             Chip::Cached => r.info.cached,
             Chip::Addon(i) => self.chip_addons.get(i).is_some_and(|a| *a == r.addon),
+            Chip::AllLanguages => true,
         }
     }
 
@@ -476,16 +486,27 @@ impl Detail {
                 m > 0 && (m < n || matches!(c, Chip::Quality(_)))
             })
             .collect();
+        // Other-language sources are hidden, unless that would hide all.
+        let other = self
+            .streams
+            .iter()
+            .filter(|r| r.info.other_language)
+            .count();
+        self.lang_hidden = if other < n { other } else { 0 };
+        if self.lang_hidden > 0 {
+            self.chips.push(Chip::AllLanguages);
+        }
         self.chips_on.retain(|c| self.chips.contains(c));
         self.picker_chip = None;
     }
 
     fn apply_filters(&mut self) {
+        let hide_langs = self.lang_hidden > 0 && !self.chips_on.contains(&Chip::AllLanguages);
         self.visible = (0..self.streams.len())
             .filter(|&i| {
-                self.chips_on
-                    .iter()
-                    .all(|&c| self.chip_matches(c, &self.streams[i]))
+                let r = &self.streams[i];
+                !(hide_langs && r.info.other_language)
+                    && self.chips_on.iter().all(|&c| self.chip_matches(c, r))
             })
             .collect();
         self.picker_sel = 0;
@@ -519,6 +540,7 @@ impl Detail {
             Chip::Av1 => "AV1".into(),
             Chip::Cached => "Cached".into(),
             Chip::Addon(i) => self.chip_addons.get(i).cloned().unwrap_or_default(),
+            Chip::AllLanguages => format!("All languages (+{})", self.lang_hidden),
         }
     }
 
@@ -983,6 +1005,7 @@ pub fn sample_streams(item: u32, episode: Option<(u32, u32)>) -> Vec<StreamRow> 
                 route: "Sample".into(),
                 cached: i % 2 == 0,
                 last_used: false,
+                other_language: false,
             };
             StreamRow {
                 addon: addons[(seed + i) % 2].to_owned(),

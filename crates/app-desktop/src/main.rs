@@ -21,6 +21,7 @@ mod focus;
 mod gamepad;
 mod home;
 mod input;
+mod langs;
 mod links;
 mod local;
 mod menu;
