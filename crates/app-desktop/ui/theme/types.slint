@@ -64,6 +64,12 @@ export struct StatLine {
 // Everything the player overlay shows. Rust pushes a fresh copy on each tick.
 export struct PlayerView {
     subtitle-text: string,  // ExoPlayer cues (mpv draws its own)
+    subtitle-size: float,   // fractions of the window height
+    subtitle-color: color,
+    subtitle-outline: color,
+    subtitle-outline-width: float,
+    subtitle-box: bool,
+    subtitle-lift: float,
     title: string,
     episode-line: string,
     has-episodes: bool,

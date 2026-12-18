@@ -7,6 +7,7 @@
 package dev.slint.android;
 
 import android.app.Activity;
+import android.media.audiofx.DynamicsProcessing;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -61,6 +62,13 @@ public final class NiteboxExo {
     static String[] sAudioLangs = new String[0];
     static String[] sTextLangs = new String[0];
     static boolean sTextOff = false;
+    // Cue changes since the last cueLog(): "presentationUs\ttext" lines,
+    // newlines in the text as \u0001. The app times them (subtitle delay).
+    static final StringBuilder sCueLog = new StringBuilder();
+    // Night mode: compress loud scenes on the player's audio session.
+    static boolean sNight = false;
+    static int sSession = C.AUDIO_SESSION_ID_UNSET;
+    static DynamicsProcessing sDrc;
 
     /** Called by SlintAndroidJavaHelper once the video layer exists. */
     static void attach(Activity activity, SurfaceView view) {
@@ -112,6 +120,16 @@ public final class NiteboxExo {
                     b.append(c.text);
                 }
                 sCues = b.toString();
+                synchronized (sCueLog) {
+                    sCueLog.append(group.presentationTimeUs).append('\t')
+                            .append(sCues.replace('\n', '\u0001').replace('\t', ' ')).append('\n');
+                }
+            }
+
+            @Override
+            public void onAudioSessionIdChanged(int id) {
+                sSession = id;
+                applyNight();
             }
 
             @Override
@@ -188,14 +206,23 @@ public final class NiteboxExo {
                 } else {
                     id = i + 1;
                 }
-                boolean external = f.id != null && f.id.startsWith("nbsub:");
+                // Merged sources prefix ids ("1:nbsub:2"): find our tag.
+                int external = 0;
+                int at = f.id != null ? f.id.indexOf("nbsub:") : -1;
+                if (at >= 0) {
+                    try {
+                        external = Integer.parseInt(f.id.substring(at + 6)) + 1;
+                    } catch (NumberFormatException e) {
+                        external = 1;
+                    }
+                }
                 b.append(kind).append('\t').append(id)
                         .append('\t').append(clean(f.label))
                         .append('\t').append(clean(f.language))
                         .append('\t').append(clean(f.codecs != null ? f.codecs : f.sampleMimeType))
                         .append('\t').append(f.channelCount > 0 ? f.channelCount : 0)
                         .append('\t').append(group.isTrackSelected(i) && !(type == C.TRACK_TYPE_TEXT && sTextOff) ? 1 : 0)
-                        .append('\t').append(external ? 1 : 0)
+                        .append('\t').append(external)
                         .append('\t').append((f.selectionFlags & C.SELECTION_FLAG_DEFAULT) != 0 ? 1 : 0)
                         .append('\t').append((f.selectionFlags & C.SELECTION_FLAG_FORCED) != 0 ? 1 : 0)
                         .append('\n');
@@ -288,6 +315,11 @@ public final class NiteboxExo {
         post(() -> {
             sCues = "";
             sState = "";
+            if (sDrc != null) {
+                sDrc.release();
+                sDrc = null;
+            }
+            sSession = C.AUDIO_SESSION_ID_UNSET;
             if (sPlayer != null) {
                 sPlayer.release();
                 sPlayer = null;
@@ -390,5 +422,49 @@ public final class NiteboxExo {
 
     public static String decoder() {
         return sDecoder;
+    }
+
+    /** Cue changes since the last call (see sCueLog). */
+    public static String cueLog() {
+        synchronized (sCueLog) {
+            String out = sCueLog.toString();
+            sCueLog.setLength(0);
+            return out;
+        }
+    }
+
+    public static void setNight(boolean on) {
+        post(() -> {
+            sNight = on;
+            applyNight();
+        });
+    }
+
+    /** Main thread: (re)attach or drop the night mode compressor. */
+    private static void applyNight() {
+        if (sDrc != null) {
+            sDrc.release();
+            sDrc = null;
+        }
+        if (!sNight || sSession == C.AUDIO_SESSION_ID_UNSET || sSession == 0) {
+            return;
+        }
+        try {
+            int channels = 8;
+            DynamicsProcessing.Config cfg = new DynamicsProcessing.Config.Builder(
+                    DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, channels,
+                    false, 0, true, 1, false, 0, true).build();
+            DynamicsProcessing drc = new DynamicsProcessing(0, sSession, cfg);
+            // One full-range band: 4:1 above -30 dB, then lift the result
+            // so quiet dialogue gets louder; the limiter catches peaks.
+            drc.setMbcBandAllChannelsTo(0, new DynamicsProcessing.MbcBand(
+                    true, 20000f, 5f, 200f, 4f, -30f, 6f, -90f, 1f, 0f, 9f));
+            drc.setLimiterAllChannelsTo(new DynamicsProcessing.Limiter(
+                    true, true, 0, 1f, 60f, 10f, -2f, 0f));
+            drc.setEnabled(true);
+            sDrc = drc;
+        } catch (Throwable t) {
+            android.util.Log.w("Nitebox", "night mode", t);
+        }
     }
 }

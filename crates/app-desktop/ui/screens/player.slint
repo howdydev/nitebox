@@ -69,20 +69,31 @@ export component PlayerScreen inherits Rectangle {
         }
     }
 
-    // ExoPlayer subtitles (mpv draws its own into the video).
-    if root.view.subtitle-text != "": Text {
+    // ExoPlayer subtitles, styled like mpv's (mpv draws its own).
+    if root.view.subtitle-text != "": Rectangle {
+        property <length> lift: max(root.height * root.view.subtitle-lift, root.shown ? bottom.preferred-height : 0px);
         x: (parent.width - self.width) / 2;
-        y: parent.height - self.height - (root.shown ? bottom.preferred-height : parent.height * 0.07);
-        width: parent.width * 0.8;
-        text: root.view.subtitle-text;
-        font-size: Type.body-lg * 1.2;
-        font-weight: 600;
-        color: #ffffff;
-        stroke: #000000;
-        stroke-width: 3px;
-        stroke-style: outside;
-        horizontal-alignment: center;
-        wrap: word-wrap;
+        y: parent.height - self.height - self.lift;
+        property <length> pad-x: root.view.subtitle-box ? root.height * 0.01 : 0px;
+        property <length> pad-y: root.view.subtitle-box ? root.height * 0.005 : 0px;
+        width: min(sub-text.preferred-width, root.width * 0.85) + 2 * self.pad-x;
+        height: sub-text.preferred-height + 2 * self.pad-y;
+        border-radius: root.view.subtitle-box ? 4px : 0px;
+        background: root.view.subtitle-box ? root.view.subtitle-outline : transparent;
+        sub-text := Text {
+            x: parent.pad-x;
+            y: parent.pad-y;
+            width: parent.width - 2 * parent.pad-x;
+            text: root.view.subtitle-text;
+            font-size: root.height * root.view.subtitle-size;
+            font-weight: 600;
+            color: root.view.subtitle-color;
+            stroke: root.view.subtitle-box ? transparent : root.view.subtitle-outline;
+            stroke-width: root.view.subtitle-box ? 0px : root.height * root.view.subtitle-outline-width;
+            stroke-style: outside;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
     }
 
     // Prompts live outside the overlay so they show even when it is hidden.

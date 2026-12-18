@@ -4,12 +4,34 @@
 //!
 //! Same calls as `mp_player::Player`, so the app drives either one. mpv
 //! property names are mapped for ExoPlayer where it has an equivalent;
-//! the rest (subtitle styling, picture adjustments) only apply to mpv.
+//! the rest (picture adjustments) only apply to mpv. ExoPlayer's
+//! subtitles are drawn by the app (subcues.rs) with the same sub-* look,
+//! delay and night mode (a compressor on its audio session).
 
 #[cfg(target_os = "android")]
 use std::cell::Cell;
 
 use mp_core::player::{LoadOptions, Player, Result, TrackInfo};
+
+use crate::subcues::Look;
+#[cfg(target_os = "android")]
+use crate::subcues::Timeline;
+#[cfg(target_os = "android")]
+use std::sync::{Arc, Mutex};
+
+/// App-drawn subtitle state (ExoPlayer).
+#[cfg(target_os = "android")]
+#[derive(Default)]
+struct Subs {
+    /// mpv sub-* values set by the app: the look.
+    props: std::collections::HashMap<String, String>,
+    /// Seconds, positive = later.
+    delay: f64,
+    /// Cue changes ExoPlayer has shown so far (embedded subtitles).
+    live: Timeline,
+    /// External subtitle files in the order added, once downloaded.
+    external: Arc<Mutex<Vec<Option<Timeline>>>>,
+}
 
 pub struct Engine {
     pub mpv: Player,
@@ -23,6 +45,8 @@ pub struct Engine {
     /// mpv `sid=auto` (subtitles on by default) or `no`.
     #[cfg(target_os = "android")]
     subs_auto: Cell<bool>,
+    #[cfg(target_os = "android")]
+    subs: std::cell::RefCell<Subs>,
 }
 
 impl Engine {
@@ -37,6 +61,8 @@ impl Engine {
             muted: Cell::new(false),
             #[cfg(target_os = "android")]
             subs_auto: Cell::new(true),
+            #[cfg(target_os = "android")]
+            subs: Default::default(),
         }
     }
 
@@ -77,9 +103,60 @@ impl Engine {
     pub fn subtitle_text(&self) -> String {
         #[cfg(target_os = "android")]
         if self.exo.get() {
-            return crate::android::exo::cues();
+            return self.exo_subtitle_text();
         }
         String::new()
+    }
+
+    #[cfg(target_os = "android")]
+    fn exo_subtitle_text(&self) -> String {
+        use crate::android::exo;
+        let mut s = self.subs.borrow_mut();
+        for line in exo::cue_log().lines() {
+            if let Some((t, text)) = line.split_once('\t')
+                && let Ok(us) = t.parse::<f64>()
+            {
+                s.live.push(us / 1e6, text.replace('\u{1}', "\n"));
+            }
+        }
+        let Some(pos) = self.property_f64("time-pos") else {
+            return String::new();
+        };
+        let at = pos - s.delay;
+        // The selected subtitle track, if it is one of our files.
+        let tracks = exo::tracks();
+        let selected = tracks.lines().find_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.len() >= 10 && f[0] == "sub" && f[6] == "1")
+                .then(|| f[7].parse::<usize>().unwrap_or(0))
+        });
+        match selected {
+            // Subtitles off.
+            None => String::new(),
+            // Our file, parsed: timed here, so both delay directions work.
+            Some(n) if n > 0 => {
+                let ext = s.external.lock().unwrap();
+                match ext.get(n - 1) {
+                    Some(Some(tl)) => tl.at(at).to_owned(),
+                    _ => exo::cues(),
+                }
+            }
+            // Embedded: a later delay replays what ExoPlayer showed; it
+            // can't show cues before their time.
+            _ if s.delay > 0.0 && !s.live.is_empty() => s.live.at(at).to_owned(),
+            _ => exo::cues(),
+        }
+    }
+
+    /// How app-drawn subtitles look (Settings > Subtitles, Adjust panel).
+    pub fn subtitle_look(&self) -> Look {
+        #[cfg(target_os = "android")]
+        {
+            let s = self.subs.borrow();
+            return Look::from_props(|k| s.props.get(k).cloned());
+        }
+        #[cfg(not(target_os = "android"))]
+        Look::from_props(|_| None)
     }
 
     pub fn load_with(&self, url: &str, opts: &LoadOptions) -> Result<()> {
@@ -92,6 +169,11 @@ impl Engine {
                 .filter(|s| !s.ends_with('%'))
                 .and_then(|s| s.parse::<f64>().ok())
                 .unwrap_or(0.0);
+            {
+                let mut s = self.subs.borrow_mut();
+                s.live.clear();
+                s.external.lock().unwrap().clear();
+            }
             crate::android::exo::load(url, &opts.http_headers, start, self.subs_auto.get());
             return Ok(());
         }
@@ -104,6 +186,14 @@ impl Engine {
             // Languages and default subtitles apply to both engines.
             match name {
                 "sid" => self.subs_auto.set(value != "no"),
+                "af" => crate::android::exo::set_night(!value.is_empty()),
+                "sub-delay" => self.subs.borrow_mut().delay = value.parse().unwrap_or(0.0),
+                n if n.starts_with("sub-") => {
+                    self.subs
+                        .borrow_mut()
+                        .props
+                        .insert(n.to_owned(), value.to_owned());
+                }
                 "alang" | "slang" => {
                     let (a, s) = LANGS.with(|l| {
                         let mut l = l.borrow_mut();
@@ -195,6 +285,24 @@ impl Engine {
         #[cfg(target_os = "android")]
         if self.exo.get() {
             crate::android::exo::add_subtitle(url, title, lang);
+            // Also fetch and parse it here, to time it with the delay.
+            let external = self.subs.borrow().external.clone();
+            let index = {
+                let mut ext = external.lock().unwrap();
+                ext.push(None);
+                ext.len() - 1
+            };
+            let url = url.to_owned();
+            std::thread::spawn(move || {
+                if let Some(text) = fetch_text(&url) {
+                    let tl = Timeline::from_file(&text);
+                    if !tl.is_empty()
+                        && let Some(slot) = external.lock().unwrap().get_mut(index)
+                    {
+                        *slot = Some(tl);
+                    }
+                }
+            });
             return Ok(());
         }
         self.mpv.add_subtitle(url, title, lang)
@@ -286,6 +394,30 @@ thread_local! {
     static LANGS: std::cell::RefCell<(String, String)> = Default::default();
 }
 
+/// A subtitle file's text: a URL or a local path.
+#[cfg(target_os = "android")]
+fn fetch_text(url: &str) -> Option<String> {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        let path = url.strip_prefix("file://").unwrap_or(url);
+        return std::fs::read(path)
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).into_owned());
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    rt.block_on(async {
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .ok()?;
+        let resp = http.get(url).send().await.ok()?.error_for_status().ok()?;
+        let bytes = resp.bytes().await.ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    })
+}
+
 #[cfg(target_os = "android")]
 fn field(state: &str, i: usize) -> Option<&str> {
     state.split('\t').nth(i).filter(|_| !state.is_empty())
@@ -315,7 +447,7 @@ fn parse_tracks(text: &str) -> Vec<TrackInfo> {
                 codec: opt(f[4]),
                 channels: f[5].parse().ok().filter(|c| *c > 0),
                 selected: f[6] == "1",
-                external: f[7] == "1",
+                external: f[7] != "0",
                 default: f[8] == "1",
                 forced: f[9] == "1",
             })

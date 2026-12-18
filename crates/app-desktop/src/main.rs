@@ -35,6 +35,7 @@ mod session;
 mod settings_page;
 mod skipfind;
 mod sources;
+mod subcues;
 mod update;
 
 // The Android build (crates/app-android) uses this file as its crate root.
@@ -3608,6 +3609,9 @@ impl App {
         let (next_remaining, next_seconds) = s.next_countdown();
         let skip = s.skip_button();
 
+        let subtitle_text = self.player.subtitle_text();
+        let look = self.player.subtitle_look();
+        let rgba = |(r, g, b, a): (u8, u8, u8, u8)| slint::Color::from_argb_u8(a, r, g, b);
         ui.set_player(PlayerView {
             title: s.title.clone().into(),
             episode_line: episode_line.into(),
@@ -3658,7 +3662,13 @@ impl App {
                 .into(),
             status: s.status.clone().unwrap_or_default().into(),
             status_error: s.status_error,
-            subtitle_text: self.player.subtitle_text().into(),
+            subtitle_text: subtitle_text.into(),
+            subtitle_size: look.size,
+            subtitle_color: rgba(look.color),
+            subtitle_outline: rgba(look.outline),
+            subtitle_outline_width: look.outline_width,
+            subtitle_box: look.boxed,
+            subtitle_lift: look.lift,
         });
 
         if s.panel != Panel::None {

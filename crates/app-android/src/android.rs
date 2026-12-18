@@ -425,6 +425,15 @@ pub mod exo {
     pub fn cues() -> String {
         get_string("cues")
     }
+    /// Cue changes since the last call: "presentation µs\ttext" lines,
+    /// with newlines in the text as \u{1}.
+    pub fn cue_log() -> String {
+        get_string("cueLog")
+    }
+    /// Night mode: a compressor on ExoPlayer's audio session.
+    pub fn set_night(on: bool) {
+        call("setNight", "(Z)V", &[JValue::Bool(on as u8)]);
+    }
     pub fn error() -> String {
         get_string("error")
     }
