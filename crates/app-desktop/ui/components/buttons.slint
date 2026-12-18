@@ -18,7 +18,8 @@ export component Button {
 
     property <bool> primary: self.kind == "primary";
     height: self.button-height;
-    min-width: self.button-height * 2;
+    // Never narrower than the label, so a crowded row can't squash it.
+    min-width: max(self.button-height * 2, row.min-width);
 
     body := Rectangle {
         border-radius: self.height / 2;
@@ -34,7 +35,7 @@ export component Button {
         drop-shadow-offset-y: root.focused ? Elevation.e2-y : 0;
         drop-shadow-color: root.primary ? FocusRing.glow : Elevation.e1-color;
 
-        HorizontalLayout {
+        row := HorizontalLayout {
             padding-left: root.icon != "" && root.text != "" ? Space.lg : Space.xl;
             padding-right: Space.xl;
             spacing: Space.sm;
@@ -49,6 +50,7 @@ export component Button {
             }
             Text {
                 text: root.text;
+                min-width: self.preferred-width;
                 font-family: Type.family-text;
                 font-size: Type.label;
                 font-weight: Type.semibold;

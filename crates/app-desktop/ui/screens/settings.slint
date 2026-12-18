@@ -464,6 +464,17 @@ export component SettingsScreen inherits Rectangle {
                         }
                     }
                 }
+                // Many choices (cloud sync's Manage): a column of full-width
+                // buttons, so long labels never crowd one row.
+                if root.dialog.buttons.length > 3: VerticalLayout {
+                    spacing: Space.sm;
+                    for label[i] in root.dialog.buttons: Button {
+                        text: label;
+                        kind: i == 0 ? "primary" : "secondary";
+                        focused: i == root.dialog.button;
+                        clicked => { SettingsBridge.dialog-button(i); }
+                    }
+                }
                 HorizontalLayout {
                     alignment: end;
                     spacing: Space.md;
@@ -475,11 +486,14 @@ export component SettingsScreen inherits Rectangle {
                     }
                     // Beside a text field, the field's own button is the
                     // primary one and the field keeps the focus.
-                    for label[i] in root.dialog.buttons: Button {
-                        text: label;
-                        kind: i == 0 && !root.dialog.key-entry ? "primary" : "secondary";
-                        focused: i == root.dialog.button && !root.dialog.key-entry;
-                        clicked => { SettingsBridge.dialog-button(i); }
+                    if root.dialog.buttons.length <= 3: HorizontalLayout {
+                        spacing: Space.md;
+                        for label[i] in root.dialog.buttons: Button {
+                            text: label;
+                            kind: i == 0 && !root.dialog.key-entry ? "primary" : "secondary";
+                            focused: i == root.dialog.button && !root.dialog.key-entry;
+                            clicked => { SettingsBridge.dialog-button(i); }
+                        }
                     }
                     if root.dialog.key-entry && !root.dialog.busy: Button {
                         text: root.dialog.submit-label;

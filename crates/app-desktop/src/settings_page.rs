@@ -1346,8 +1346,13 @@ impl SettingsPage {
         if n > 0 {
             let d = self.dialog.as_mut().expect("dialog");
             match cmd {
-                Command::Left | Command::Prev => d.button = d.button.saturating_sub(1),
-                Command::Right | Command::Next => d.button = (d.button + 1).min(n - 1),
+                // Left/Right for a row of buttons, Up/Down for a column.
+                Command::Left | Command::Up | Command::Prev => {
+                    d.button = d.button.saturating_sub(1)
+                }
+                Command::Right | Command::Down | Command::Next => {
+                    d.button = (d.button + 1).min(n - 1)
+                }
                 Command::Activate => {
                     let b = d.button;
                     return self.press(b);
