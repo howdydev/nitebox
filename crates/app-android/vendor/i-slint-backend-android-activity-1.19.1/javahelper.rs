@@ -189,6 +189,10 @@ bind_java_type! {
             sig = (surface: JObject) -> (),
             fn = callback_video_surface,
         },
+        pub static fn video_surface_size {
+            sig = (width: jint, height: jint) -> (),
+            fn = callback_video_surface_size,
+        },
         pub static fn update_selection {
             sig = (cursor_position: jint, anchor_position: jint) -> (),
             fn = callback_update_selection,
@@ -953,6 +957,27 @@ pub fn set_video_surface_hook(hook: VideoSurfaceHook) {
     {
         (VIDEO_SURFACE_HOOK.get().unwrap())(Some(raw));
     }
+}
+
+/// Nitebox: the native video layer's size in pixels (surfaceChanged).
+pub type VideoSurfaceSizeHook = Box<dyn Fn(i32, i32) + Send + Sync>;
+static VIDEO_SURFACE_SIZE_HOOK: std::sync::OnceLock<VideoSurfaceSizeHook> =
+    std::sync::OnceLock::new();
+
+pub fn set_video_surface_size_hook(hook: VideoSurfaceSizeHook) {
+    let _ = VIDEO_SURFACE_SIZE_HOOK.set(hook);
+}
+
+fn callback_video_surface_size<'local>(
+    _env: &mut Env<'local>,
+    _class: JClass<'local>,
+    width: jint,
+    height: jint,
+) -> Result<(), jni::errors::Error> {
+    if let Some(hook) = VIDEO_SURFACE_SIZE_HOOK.get() {
+        hook(width, height);
+    }
+    Ok(())
 }
 
 fn callback_video_surface<'local>(

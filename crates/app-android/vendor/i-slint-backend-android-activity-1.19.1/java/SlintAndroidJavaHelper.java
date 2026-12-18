@@ -510,6 +510,7 @@ public class SlintAndroidJavaHelper {
 
             @Override
             public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                videoSurfaceSize(width, height);
             }
 
             @Override
@@ -523,6 +524,8 @@ public class SlintAndroidJavaHelper {
     }
 
     public static native void videoSurface(Object surface);
+
+    public static native void videoSurfaceSize(int width, int height);
 
     private void attachInputView() {
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,

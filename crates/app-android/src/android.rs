@@ -124,8 +124,12 @@ mod video_layer {
     static ACTIVE: AtomicBool = AtomicBool::new(false);
 
     fn attach(p: &mp_core::player::Player, wid: i64) {
+        // Same steps as mpv-android's BaseMPVView.surfaceCreated: wid,
+        // force-window=yes (draw into the surface even with no video
+        // frame yet), then the vo.
         let r = p
             .set_string("wid", &wid.to_string())
+            .and_then(|_| p.set_string("force-window", "yes"))
             .and_then(|_| p.set_string("vo", "gpu"));
         match r {
             Ok(()) => ACTIVE.store(true, Ordering::Release),
@@ -139,9 +143,11 @@ mod video_layer {
     fn detach(p: &mp_core::player::Player) {
         ACTIVE.store(false, Ordering::Release);
         // Synchronous: mpv must stop using the surface before Android frees it.
+        // As mpv-android's surfaceDestroyed: vo=null, force-window=no, wid=0.
         if let Err(e) = p.set_string("vo", "null") {
             eprintln!("video layer detach: {e}");
         }
+        let _ = p.set_string("force-window", "no");
         let _ = p.set_string("wid", "0");
     }
 
@@ -156,8 +162,20 @@ mod video_layer {
         s.surface = surface;
     }
 
+    /// surfaceChanged: mpv sizes its output from this (android-surface-size,
+    /// as mpv-android does).
+    fn on_size(width: i32, height: i32) {
+        let s = STATE.lock().unwrap();
+        if let Some(p) = s.player.as_ref()
+            && let Err(e) = p.set_string("android-surface-size", &format!("{width}x{height}"))
+        {
+            eprintln!("android-surface-size: {e}");
+        }
+    }
+
     pub fn init() {
         i_slint_backend_android_activity::set_video_surface_hook(Box::new(on_surface));
+        i_slint_backend_android_activity::set_video_surface_size_hook(Box::new(on_size));
     }
 
     /// Hand the player over once it exists.
