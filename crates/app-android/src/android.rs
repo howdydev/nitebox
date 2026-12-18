@@ -124,19 +124,13 @@ mod video_layer {
     static ACTIVE: AtomicBool = AtomicBool::new(false);
 
     fn attach(p: &mp_core::player::Player, wid: i64) {
-        // On the layer mpv decodes with no copy, like mpv-android's "HW+"
-        // (MediaCodec frames into GL through AImageReader). The copy mode
-        // capped 4K at about 15 fps on the Streamer. (The GL render API
-        // path showed green padding bars with it, so that keeps the copy.)
         let r = p
             .set_string("wid", &wid.to_string())
-            .and_then(|_| p.set_string("hwdec", "mediacodec,mediacodec-copy"))
             .and_then(|_| p.set_string("vo", "gpu"));
         match r {
             Ok(()) => ACTIVE.store(true, Ordering::Release),
             Err(e) => {
                 eprintln!("video layer: {e}; using the GL render path");
-                let _ = p.set_string("hwdec", "mediacodec-copy");
                 let _ = p.set_string("vo", "libmpv");
             }
         }
@@ -149,7 +143,6 @@ mod video_layer {
             eprintln!("video layer detach: {e}");
         }
         let _ = p.set_string("wid", "0");
-        let _ = p.set_string("hwdec", "mediacodec-copy");
     }
 
     /// Called on Android's UI thread when the surface appears or goes away.
@@ -180,60 +173,5 @@ mod video_layer {
     pub fn active() -> bool {
         ACTIVE.load(Ordering::Acquire)
     }
-
-    /// Called a few times a second: tells Android the video's frame rate
-    /// (Surface.setFrameRate, Android 11+), so TVs set to match the content
-    /// frame rate switch the display to it (24p films on a 60 Hz display
-    /// judder and look like a low frame rate). Returns `active()`.
-    pub fn tick() -> bool {
-        static SENT: Mutex<Option<(i64, i64)>> = Mutex::new(None);
-        let s = STATE.lock().unwrap();
-        let (Some(wid), Some(p)) = (s.surface, s.player.as_ref()) else {
-            return active();
-        };
-        let fps = p.property_f64("container-fps").unwrap_or(0.0);
-        // Rounded to 0.001 fps for the comparison.
-        let key = (wid, (fps * 1000.0).round() as i64);
-        let mut sent = SENT.lock().unwrap();
-        if active() && *sent != Some(key) {
-            *sent = Some(key);
-            if let Err(e) = set_frame_rate(wid, fps as f32) {
-                eprintln!("Surface.setFrameRate({fps}): {e}");
-            }
-        }
-        active()
-    }
-
-    fn set_frame_rate(wid: i64, fps: f32) -> jni::errors::Result<()> {
-        use jni::objects::{JObject, JValue};
-        let ctx = ndk_context::android_context();
-        // SAFETY: the process's JavaVM; `wid` is a global reference to the
-        // layer's android.view.Surface, alive while it is in STATE (the
-        // caller holds the STATE lock).
-        let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast())? };
-        let mut env = vm.attach_current_thread()?;
-        let version = env
-            .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
-            .i()?;
-        if version < 30 {
-            return Ok(());
-        }
-        let surface = unsafe { JObject::from_raw(wid as jni::sys::jobject) };
-        // 0 fps = no preference (nothing playing); 1 = FIXED_SOURCE (video).
-        let r = env.call_method(
-            &surface,
-            "setFrameRate",
-            "(FI)V",
-            &[JValue::Float(fps.max(0.0)), JValue::Int(1)],
-        );
-        if r.is_err() {
-            let _ = env.exception_clear();
-        }
-        std::mem::forget(surface); // a global reference owned by the Java side
-        r.map(|_| ())
-    }
 }
-pub use video_layer::{set_player as set_video_player, tick as video_layer_tick};
-pub fn video_layer_active() -> bool {
-    video_layer::active()
-}
+pub use video_layer::{active as video_layer_active, set_player as set_video_player};
