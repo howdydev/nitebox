@@ -105,8 +105,10 @@ jobs:
           cp crates/app-android/target/apk/nitebox-release-armeabi-v7a.apk Nitebox-AndroidTV-32bit.apk
           cp crates/app-android/target/apk/nitebox-release-arm64-v8a.apk Nitebox-AndroidTV-64bit.apk
           notes="Newest Nitebox for Android TV, rebuilt from main. Not sure? Use 32-bit, it works on all Android TVs: https://github.com/howdydev/nitebox/releases/download/android-latest/Nitebox-AndroidTV-32bit.apk . 64-bit is a little faster on 64-bit devices (Shield, phones). The app updates itself after that."
+          # The tag always moves to this build (the in-app updater compares
+          # its commit), also when the release was deleted but the tag kept.
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/tags/android-latest"
           if gh release view android-latest >/dev/null 2>&1; then
-            git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/tags/android-latest"
             gh release edit android-latest --notes "$notes"
           else
             gh release create android-latest --prerelease --target "$GITHUB_SHA" \
