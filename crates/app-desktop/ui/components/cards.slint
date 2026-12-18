@@ -26,6 +26,8 @@ component CardFrame {
     in property <length> radius: Radius.md;
     // Mouse affordances shown while the pointer is over the focused card.
     in property <bool> play-hint;
+    // The card has a context menu: show the ⋯ button on hover.
+    in property <bool> has-menu: true;
     callback clicked();
     callback hovered();
     // Right-click or the "more" button: FocusState.menu-x/y is already set.
@@ -154,6 +156,7 @@ component CardFrame {
             border-color: more.has-hover ? Palette.text : #ffffff80;
             drop-shadow-blur: Theme.lite ? 0px : 8px;
             drop-shadow-color: Theme.lite ? transparent : #00000080;
+            visible: root.has-menu;
             opacity: root.pointer-over ? 1 : 0;
             transform-scale: more.has-hover ? 1.1 : 1;
             animate opacity, background, border-color, transform-scale { duration: Motion.fast; easing: Motion.standard; }
@@ -165,7 +168,7 @@ component CardFrame {
                 color: more.has-hover ? Palette.on-light : Palette.text;
             }
             more := TouchArea {
-                enabled: more-button.opacity > 0.01;
+                enabled: root.has-menu && more-button.opacity > 0.01;
                 mouse-cursor: pointer;
                 clicked => {
                     FocusState.menu-x = self.absolute-position.x;
@@ -185,6 +188,7 @@ export component PosterCard {
     callback hovered();
     callback context();
     callback double-clicked();
+    in property <bool> has-menu: true;
     out property <bool> pointer-over: frame.pointer-over;
     width: Sizes.poster-w;
     height: Sizes.poster-h;
@@ -194,6 +198,7 @@ export component PosterCard {
         height: root.height;
         focused: root.focused;
         art: root.data.art;
+        has-menu: root.has-menu;
         double-clicked => { root.double-clicked(); }
         clicked => { root.clicked(); }
         hovered => { root.hovered(); }
@@ -261,6 +266,7 @@ export component LandscapeCard {
     callback clicked();
     callback hovered();
     callback context();
+    in property <bool> has-menu: true;
     out property <bool> pointer-over: frame.pointer-over;
     width: Sizes.landscape-w;
     height: Sizes.landscape-h + Space.sm + caption.preferred-height;
@@ -272,6 +278,7 @@ export component LandscapeCard {
         focused: root.focused;
         art: root.data.art;
         play-hint: root.play-hint;
+        has-menu: root.has-menu;
         clicked => { root.clicked(); }
         hovered => { root.hovered(); }
         context => { root.context(); }

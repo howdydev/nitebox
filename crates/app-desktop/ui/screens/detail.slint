@@ -592,6 +592,7 @@ export component DetailScreen inherits Rectangle {
                     scope: FocusScopeId.detail;
                     lane: root.trailers-lane;
                     row-active: root.lane == root.trailers-lane;
+                    card-menu: false;
                     data: { title: "Trailers & teasers", landscape: true, items: root.view.trailers, posters-before: 0, landscapes-before: 0 };
                 }
             }
@@ -603,6 +604,7 @@ export component DetailScreen inherits Rectangle {
                     scope: FocusScopeId.detail;
                     lane: root.similar-lane;
                     row-active: root.lane == root.similar-lane;
+                    card-menu: false;
                     data: { title: "More like this", landscape: false, items: root.view.similar, posters-before: 0, landscapes-before: 0 };
                 }
             }

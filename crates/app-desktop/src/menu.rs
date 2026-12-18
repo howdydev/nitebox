@@ -21,6 +21,17 @@ pub enum MenuAction {
     Profile(usize),
     /// The profile menu: open Settings > Profiles.
     ManageProfiles,
+    /// Episode menu (title page): play it, the last-used source when it
+    /// matches.
+    EpisodePlay,
+    /// Episode menu: open the source picker for it.
+    EpisodeChooseSource,
+    /// Episode menu: mark it watched or unwatched.
+    EpisodeToggleWatched,
+    /// Episode menu: forget its resume point.
+    EpisodeRemoveProgress,
+    /// Episode menu: mark it and every episode before it watched.
+    EpisodeWatchedUpTo,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +135,67 @@ impl Menu {
         Self {
             item,
             episode,
+            title,
+            subtitle,
+            entries,
+            focus,
+            at_pointer,
+        }
+    }
+
+    /// The ⋯ menu of an episode card on a series page.
+    pub fn episode(
+        item: u32,
+        episode: (u32, u32),
+        title: String,
+        subtitle: String,
+        watched: bool,
+        has_progress: bool,
+        at_pointer: bool,
+    ) -> Self {
+        let (season, number) = episode;
+        let mut entries = vec![
+            MenuEntry {
+                action: MenuAction::EpisodePlay,
+                label: if has_progress {
+                    format!("Resume S{season} E{number}")
+                } else {
+                    format!("Play S{season} E{number}")
+                },
+                icon: "play",
+            },
+            MenuEntry {
+                action: MenuAction::EpisodeChooseSource,
+                label: "Choose source".into(),
+                icon: "sources",
+            },
+            MenuEntry {
+                action: MenuAction::EpisodeToggleWatched,
+                label: if watched {
+                    "Mark as unwatched"
+                } else {
+                    "Mark as watched"
+                }
+                .into(),
+                icon: "eye",
+            },
+        ];
+        if has_progress {
+            entries.push(MenuEntry {
+                action: MenuAction::EpisodeRemoveProgress,
+                label: "Remove progress".into(),
+                icon: "replay",
+            });
+        }
+        entries.push(MenuEntry {
+            action: MenuAction::EpisodeWatchedUpTo,
+            label: "Mark all up to here as watched".into(),
+            icon: "check",
+        });
+        let focus = FocusModel::new(vec![1; entries.len()]);
+        Self {
+            item,
+            episode: Some(episode),
             title,
             subtitle,
             entries,

@@ -419,6 +419,14 @@ impl App {
             }
             return;
         }
+        if scope == FocusScopeId::Detail {
+            if let Some(d) = self.detail.as_mut() {
+                let action = d.context(lane, col);
+                self.detail_action(&ui, action);
+                self.render_detail(&ui);
+            }
+            return;
+        }
         if scope == FocusScopeId::Discover && self.detail.is_none() {
             let id = self
                 .discover
@@ -1985,6 +1993,35 @@ impl App {
                     None => {}
                 }
             }
+            DetailAction::EpisodeMenu { index, at_pointer } => {
+                let Some(e) = d.episodes.get(index) else {
+                    return;
+                };
+                let ep = (e.season, e.number);
+                let title = if e.title.trim().is_empty() {
+                    format!("Episode {}", e.number)
+                } else {
+                    format!("{}. {}", e.number, e.title)
+                };
+                let series = self
+                    .home
+                    .item(item)
+                    .map(|i| i.title.clone())
+                    .unwrap_or_default();
+                let subtitle = format!("{series} · S{} E{}", e.season, e.number);
+                let watched = d.ep_watched.contains(&ep);
+                let has_progress = d.ep_progress.contains_key(&ep);
+                self.menu = Some(Menu::episode(
+                    item,
+                    ep,
+                    title,
+                    subtitle,
+                    watched,
+                    has_progress,
+                    at_pointer,
+                ));
+                self.render_menu(ui);
+            }
             DetailAction::OpenSimilar(n) => {
                 let Some(t) = d.extras.as_deref().and_then(|e| e.similar.get(n)).cloned() else {
                     return;
@@ -2767,9 +2804,69 @@ impl App {
                         }
                         self.render_settings(ui);
                     }
+                    MenuAction::EpisodePlay
+                    | MenuAction::EpisodeChooseSource
+                    | MenuAction::EpisodeToggleWatched
+                    | MenuAction::EpisodeRemoveProgress
+                    | MenuAction::EpisodeWatchedUpTo => {
+                        if let Some(ep) = m.episode {
+                            self.episode_menu_pick(ui, m.item, ep, action);
+                        }
+                    }
                 }
             }
         }
+    }
+
+    /// The episode ⋯ menu (title page) picked `action` for episode `ep`.
+    fn episode_menu_pick(&mut self, ui: &AppWindow, item: u32, ep: (u32, u32), action: MenuAction) {
+        let Some(d) = self.detail.as_mut().filter(|d| d.item == item) else {
+            return;
+        };
+        let Some(index) = d.episodes.iter().position(|e| (e.season, e.number) == ep) else {
+            return;
+        };
+        match action {
+            MenuAction::EpisodePlay => {
+                let a = d.play_episode_at(index);
+                self.detail_action(ui, a);
+            }
+            MenuAction::EpisodeChooseSource => {
+                let a = d.choose_source_at(index);
+                self.detail_action(ui, a);
+            }
+            MenuAction::EpisodeToggleWatched => {
+                let on = !d.ep_watched.contains(&ep);
+                let eps = vec![d.episodes[index].clone()];
+                self.set_episodes_watched(ui, eps, on);
+            }
+            MenuAction::EpisodeWatchedUpTo => {
+                let eps = d.episodes_up_to(index);
+                self.set_episodes_watched(ui, eps, true);
+            }
+            MenuAction::EpisodeRemoveProgress => {
+                let e = d.episodes[index].clone();
+                d.ep_progress.remove(&ep);
+                if let (Some(lib), Some((_, id))) =
+                    (self.services.library.as_ref(), d.source.clone())
+                {
+                    let video_id = e
+                        .video_id
+                        .clone()
+                        .unwrap_or_else(|| format!("{id}:{}:{}", e.season, e.number));
+                    if let Err(err) = lib.clear_progress(&id, &video_id) {
+                        tracing::warn!("remove progress {video_id}: {err}");
+                    }
+                    let _ = self.cloud.send(cloud::Request::SyncSoon);
+                    self.load_episode_state();
+                    if let Some(tx) = &self.requests {
+                        let _ = tx.send(Request::LoadHome);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.render_detail(ui);
     }
 
     /// Mark episodes of the open title watched or unwatched, in the library

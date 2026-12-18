@@ -20,6 +20,9 @@ export component ContentRow {
     in property <FocusScopeId> scope: FocusScopeId.home;
     // Hide the row title (the detail page draws its own heading).
     in property <bool> show-title: true;
+    // Cards have a context menu (the ⋯ button); off for trailers and
+    // similar titles on the detail page.
+    in property <bool> card-menu: true;
 
     property <int> focused-index: FocusState.active && FocusState.base-scope == root.scope && FocusState.base-lane == root.lane ? FocusState.base-col : -1;
     property <length> card-w: root.data.landscape ? Sizes.landscape-w : Sizes.poster-w;
@@ -149,6 +152,7 @@ export component ContentRow {
             if !root.data.landscape: PosterCard {
                 changed pointer-over => { if (self.pointer-over) { FocusState.hover-lane = root.lane; } }
                 data: item;
+                has-menu: root.card-menu;
                 focused: i == root.focused-index;
                 hovered => { FocusState.hover(root.scope, root.lane, i); }
                 clicked => { FocusState.activate(root.scope, root.lane, i); }
@@ -157,6 +161,7 @@ export component ContentRow {
             if root.data.landscape: LandscapeCard {
                 changed pointer-over => { if (self.pointer-over) { FocusState.hover-lane = root.lane; } }
                 data: item;
+                has-menu: root.card-menu;
                 focused: i == root.focused-index;
                 hovered => { FocusState.hover(root.scope, root.lane, i); }
                 clicked => { FocusState.activate(root.scope, root.lane, i); }

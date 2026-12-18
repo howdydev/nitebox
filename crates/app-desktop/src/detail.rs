@@ -188,6 +188,12 @@ pub enum DetailAction {
     PlayTrailer(usize),
     /// Open "More like this" title `n`.
     OpenSimilar(usize),
+    /// The ⋯ menu of episode `index` (into [`Detail::episodes`]): the card's
+    /// button or right-click (`at_pointer`), or the Menu key.
+    EpisodeMenu {
+        index: usize,
+        at_pointer: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -803,9 +809,91 @@ impl Detail {
             }
             Command::Activate => self.activate(),
             Command::PlayPause => self.play_pressed(),
+            Command::Menu => match self.focused_episode() {
+                Some(index) => DetailAction::EpisodeMenu {
+                    index,
+                    at_pointer: false,
+                },
+                None => return (false, DetailAction::None),
+            },
             _ => return (false, DetailAction::None),
         };
         (true, action)
+    }
+
+    /// Index into `episodes` of the focused episode card.
+    fn focused_episode(&self) -> Option<usize> {
+        let f = self.focus.focus()?;
+        if f.lane != LANE_EPISODES {
+            return None;
+        }
+        self.season_episodes().get(f.col).copied()
+    }
+
+    /// Right-click or the ⋯ button on a card of the page.
+    pub fn context(&mut self, lane: usize, col: usize) -> DetailAction {
+        if self.picker_open || lane != LANE_EPISODES {
+            return DetailAction::None;
+        }
+        self.hover(lane, col);
+        match self.focused_episode() {
+            Some(index) => DetailAction::EpisodeMenu {
+                index,
+                at_pointer: true,
+            },
+            None => DetailAction::None,
+        }
+    }
+
+    /// The episode menu's Play: like activating its card (the source used
+    /// last plays straight away when it matches).
+    pub fn play_episode_at(&mut self, index: usize) -> DetailAction {
+        if index >= self.episodes.len() {
+            return DetailAction::None;
+        }
+        let load = self.select(index);
+        self.open_picker();
+        if load {
+            DetailAction::LoadStreams
+        } else {
+            DetailAction::None
+        }
+    }
+
+    /// The episode menu's Choose source: the picker, never an automatic pick.
+    pub fn choose_source_at(&mut self, index: usize) -> DetailAction {
+        if index >= self.episodes.len() {
+            return DetailAction::None;
+        }
+        let load = self.select(index);
+        self.change_source();
+        if load {
+            DetailAction::LoadStreams
+        } else {
+            DetailAction::None
+        }
+    }
+
+    /// Episodes up to and including `index`, in watch order: earlier
+    /// seasons and this season's earlier episodes. Specials (season 0) only
+    /// count when the episode is itself a special.
+    pub fn episodes_up_to(&self, index: usize) -> Vec<DetailEpisode> {
+        let Some(e) = self.episodes.get(index) else {
+            return Vec::new();
+        };
+        let (season, number) = (e.season, e.number);
+        self.episodes
+            .iter()
+            .filter(|x| {
+                if season == 0 {
+                    x.season == 0 && x.number <= number
+                } else {
+                    x.season != 0
+                        && (x.season < season || (x.season == season && x.number <= number))
+                }
+            })
+            .cloned()
+            .collect()
     }
 
     fn go(&mut self, m: Move) -> DetailAction {
@@ -1095,6 +1183,41 @@ mod tests {
         );
         assert_eq!(d.focus.len(LANE_SEASONS), 4, "3 seasons + mark watched");
         assert_eq!(d.focus.len(LANE_EPISODES), 8);
+    }
+
+    #[test]
+    fn episode_menu_from_remote_and_mouse() {
+        let mut d = series();
+        assert_eq!(d.command(Command::Menu), (false, DetailAction::None));
+        d.focus.focus_at(LANE_EPISODES, 2);
+        let (handled, a) = d.command(Command::Menu);
+        assert!(handled);
+        let DetailAction::EpisodeMenu { index, at_pointer } = a else {
+            panic!("{a:?}");
+        };
+        assert!(!at_pointer);
+        assert_eq!((d.episodes[index].season, d.episodes[index].number), (2, 3));
+        assert!(matches!(
+            d.context(LANE_EPISODES, 0),
+            DetailAction::EpisodeMenu {
+                at_pointer: true,
+                ..
+            }
+        ));
+        assert_eq!(d.focused(), Focus::new(LANE_EPISODES, 0));
+        assert_eq!(d.context(LANE_SEASONS, 0), DetailAction::None);
+        // Everything up to S2 E3: all of season 1 and three of season 2.
+        let up = d.episodes_up_to(index);
+        let s1 = d.episodes.iter().filter(|e| e.season == 1).count();
+        assert_eq!(up.len(), s1 + 3);
+        assert!(
+            up.iter()
+                .all(|e| e.season == 1 || (e.season == 2 && e.number <= 3))
+        );
+        // Choose source opens the picker without an automatic pick.
+        d.choose_source_at(index);
+        assert!(d.picker_open);
+        assert_eq!(d.take_auto_pick(), None);
     }
 
     #[test]
