@@ -255,12 +255,20 @@ pub struct Updates {
     /// Look for a newer release when the app starts. Only asks GitHub
     /// for the latest release; nothing about the user is sent.
     pub check_on_start: bool,
+    /// Send crash reports to Sentry (only in builds with a Sentry key).
+    /// Off by default; the user turns it on.
+    pub send_crash_reports: bool,
+    /// When sending was turned on (unix seconds): only crashes after it
+    /// are sent, never older reports.
+    pub send_crash_reports_since: u64,
 }
 
 impl Default for Updates {
     fn default() -> Self {
         Self {
             check_on_start: true,
+            send_crash_reports: false,
+            send_crash_reports_since: 0,
         }
     }
 }

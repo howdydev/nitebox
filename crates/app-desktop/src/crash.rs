@@ -3,8 +3,9 @@
 //! A panic, and on Windows a native crash (in libmpv, a driver...), writes
 //! a report to `<data dir>/crashes`: a text file, plus a minidump for
 //! native crashes. The next start offers to report it. Nothing is sent
-//! anywhere: "Report" opens a prefilled GitHub issue in the browser, which
-//! the user reads and submits (or not) themselves.
+//! anywhere unless the user chooses: "Report" opens a prefilled GitHub
+//! issue in the browser, and Settings > About > Send crash reports (off by
+//! default) uploads new reports to Sentry on the next start (sentry.rs).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -182,9 +183,9 @@ fn encode(s: &str) -> String {
 mod native {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::Diagnostics::Debug::{
-        EXCEPTION_POINTERS, MINIDUMP_EXCEPTION_INFORMATION, MiniDumpWithIndirectlyReferencedMemory,
-        MiniDumpWithThreadInfo, MiniDumpWithUnloadedModules, MiniDumpWriteDump,
-        SetUnhandledExceptionFilter,
+        EXCEPTION_POINTERS, MINIDUMP_EXCEPTION_INFORMATION, MiniDumpNormal,
+        MiniDumpWithIndirectlyReferencedMemory, MiniDumpWithThreadInfo,
+        MiniDumpWithUnloadedModules, MiniDumpWriteDump, SetUnhandledExceptionFilter,
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
@@ -237,6 +238,29 @@ mod native {
                     std::ptr::null(),
                 ) != 0
             };
+        }
+        // A second, small dump (thread stacks and modules only) for Sentry,
+        // sent only if the user turned crash reports on (sentry.rs).
+        if crate::sentry::configured()
+            && let Ok(file) = std::fs::File::create(crate::sentry::dump_path(&stem))
+        {
+            let exception = MINIDUMP_EXCEPTION_INFORMATION {
+                ThreadId: unsafe { GetCurrentThreadId() },
+                ExceptionPointers: info as *mut EXCEPTION_POINTERS,
+                ClientPointers: 0,
+            };
+            // SAFETY: as above.
+            unsafe {
+                MiniDumpWriteDump(
+                    GetCurrentProcess(),
+                    GetCurrentProcessId(),
+                    file.as_raw_handle() as _,
+                    MiniDumpNormal,
+                    &exception,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                );
+            }
         }
         let mut text = super::header("native crash");
         text.push_str(&format!(

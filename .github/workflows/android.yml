@@ -64,6 +64,8 @@ jobs:
           MPV_ANDROID_DIR: ${{ runner.temp }}/mpv-android
           RELEASE_KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
           RELEASE_KEYSTORE_PASS: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASS }}
+          # Optional: lets users opt in to Sentry crash reports.
+          NITEBOX_SENTRY_DSN: ${{ secrets.NITEBOX_SENTRY_DSN }}
         run: |
           # NDK r27: newer NDK headers reject the unversioned clang target
           # bindgen uses for armv7 ("Unversioned target triples are not

@@ -18,6 +18,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Optional: lets users opt in to Sentry crash reports (src/sentry.rs).
+  NITEBOX_SENTRY_DSN: ${{ secrets.NITEBOX_SENTRY_DSN }}
 
 jobs:
   windows-zip:

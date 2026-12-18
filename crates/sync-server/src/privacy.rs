@@ -77,7 +77,7 @@ const PAGE: &str = r#"<!DOCTYPE html>
 <p>We don't use analytics, advertising or tracking, and we don't sell or share your data.</p>
 
 <h2>Things that don't go through us</h2>
-<p>Add-ons, debrid services, Trakt, subtitle sites and any other service you connect in Nitebox talk to your device directly, under their own privacy policies. App update checks go to GitHub. Crash reports stay on your device unless you choose to send one. If you press Send on a crash report, the server stores that report's text with your IP address (only to limit how many reports one address can send) for 30 days, and anyone with its 8-character code can read the text, but not the address.</p>
+<p>Add-ons, debrid services, Trakt, subtitle sites and any other service you connect in Nitebox talk to your device directly, under their own privacy policies. App update checks go to GitHub. Crash reports stay on your device unless you choose to send one. If you turn on Send crash reports, new crash details (no name, email or file names) go to Sentry. If you press Send on a crash report, the server stores that report's text with your IP address (only to limit how many reports one address can send) for 30 days, and anyone with its 8-character code can read the text, but not the address.</p>
 
 <h2>How long we keep it</h2>
 <p>Your account data stays until you delete your account. Signing out of a device removes that device from the list. Expired codes are cleared automatically.</p>
