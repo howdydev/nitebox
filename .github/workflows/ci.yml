@@ -3,6 +3,12 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      # Website and docs pushes don't change the app: skipping them keeps
+      # runners free for app builds.
+      - "site/**"
+      - "docs/**"
+      - "**.md"
   pull_request:
   workflow_dispatch:
 

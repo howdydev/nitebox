@@ -19,7 +19,13 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["v*"]  # path filters don't apply to tags, so releases still build
+    paths-ignore:
+      # Website and docs pushes don't change the app: skipping them keeps
+      # them from taking the queued APK slot (GitHub keeps one waiting run).
+      - "site/**"
+      - "docs/**"
+      - "**.md"
   pull_request:
     paths:
       - "crates/app-android/**"
