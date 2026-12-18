@@ -24,14 +24,17 @@ export function DownloadButtons({ className, align = "start" }: Props) {
         <Button asChild variant="outline" size="xl" className="rounded-xl">
           <a href={release.androidTv64}>
             <Tv />
-            Get it for Android TV
+            Android TV (64-bit)
           </a>
         </Button>
       </div>
       <p className="text-sm text-muted-foreground">
-        {release.version ? `Version ${release.version} · ` : ""}Free, no account needed · Windows 10 and 11 ·{" "}
-        <a href={release.androidTv32} className="underline-offset-4 hover:text-foreground hover:underline">
-          32-bit TV build
+        {release.version ? `Version ${release.version} · ` : ""}Free, no account needed · Windows 10 and 11
+      </p>
+      <p className="text-sm text-muted-foreground">
+        Fire TV Stick and older TVs:{" "}
+        <a href={release.androidTv32} className="text-foreground underline underline-offset-4 hover:text-primary">
+          get the 32-bit TV app
         </a>
       </p>
     </div>
