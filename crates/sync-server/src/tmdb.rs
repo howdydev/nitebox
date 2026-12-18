@@ -10,6 +10,8 @@
 //! - `GET /tmdb/catalog/movie/collection/genre=<label>.json`: one series'
 //!   films in release order
 //! - `GET /tmdb/meta/{movie|series}/{tt…}.json` (series include every episode)
+//! - `/tmdb/kids/…`: the same for kids profiles, family titles only (US
+//!   rating up to PG for films; Kids / Family / Animation genres)
 //!
 //! Ids are IMDb ids (`tt…`), like Cinemeta, so stream add-ons keep working;
 //! titles TMDB has no IMDb id for are left out.
@@ -79,6 +81,14 @@ pub fn router() -> Router<AppState> {
         .route("/tmdb/catalog/{type}/{file}", get(catalog))
         .route("/tmdb/catalog/{type}/{id}/{extra}", get(catalog_extra))
         .route("/tmdb/meta/{type}/{file}", get(meta))
+        // Kids profiles: family titles only (same meta).
+        .route("/tmdb/kids/manifest.json", get(kids_manifest))
+        .route("/tmdb/kids/catalog/{type}/{file}", get(kids_catalog))
+        .route(
+            "/tmdb/kids/catalog/{type}/{id}/{extra}",
+            get(kids_catalog_extra),
+        )
+        .route("/tmdb/kids/meta/{type}/{file}", get(meta))
 }
 
 /// Delete cache rows nobody asked for in a long time.
@@ -313,6 +323,14 @@ fn genre_name(m: &str, id: u64) -> Option<&'static str> {
 // ---------- manifest ----------
 
 async fn manifest(State(s): State<AppState>) -> Response {
+    build_manifest(&s, false)
+}
+
+async fn kids_manifest(State(s): State<AppState>) -> Response {
+    build_manifest(&s, true)
+}
+
+fn build_manifest(s: &AppState, kids: bool) -> Response {
     if s.tmdb.key.is_none() {
         return Error::NoKey.into_response();
     }
@@ -330,7 +348,11 @@ async fn manifest(State(s): State<AppState>) -> Response {
         catalogs.push(browse("popular", "Popular", true));
         catalogs.push(browse("top", "Top rated", true));
         if m == "movie" {
-            let names: Vec<&str> = COLLECTIONS.iter().map(|(n, _)| *n).collect();
+            let names: Vec<&str> = COLLECTIONS
+                .iter()
+                .map(|(n, _)| *n)
+                .filter(|n| !kids || KIDS_COLLECTIONS.contains(n))
+                .collect();
             catalogs.push(json!({
                 "type": "movie", "id": "collections", "name": "Collections",
                 "extra": [{ "name": "skip" }],
@@ -405,7 +427,30 @@ async fn catalog(
     let Some(id) = file.strip_suffix(".json") else {
         return Error::NotFound.into_response();
     };
-    respond(build_catalog(&s, &type_, id, &[]).await, LIST_TTL)
+    respond(build_catalog(&s, &type_, id, &[], false).await, LIST_TTL)
+}
+
+async fn kids_catalog(
+    State(s): State<AppState>,
+    Path((type_, file)): Path<(String, String)>,
+) -> Response {
+    let Some(id) = file.strip_suffix(".json") else {
+        return Error::NotFound.into_response();
+    };
+    respond(build_catalog(&s, &type_, id, &[], true).await, LIST_TTL)
+}
+
+async fn kids_catalog_extra(
+    State(s): State<AppState>,
+    Path((type_, id, extra)): Path<(String, String, String)>,
+) -> Response {
+    let Some(extra) = extra.strip_suffix(".json") else {
+        return Error::NotFound.into_response();
+    };
+    respond(
+        build_catalog(&s, &type_, &id, &parse_extra(extra), true).await,
+        LIST_TTL,
+    )
 }
 
 async fn catalog_extra(
@@ -416,7 +461,7 @@ async fn catalog_extra(
         return Error::NotFound.into_response();
     };
     respond(
-        build_catalog(&s, &type_, &id, &parse_extra(extra)).await,
+        build_catalog(&s, &type_, &id, &parse_extra(extra), false).await,
         LIST_TTL,
     )
 }
@@ -436,6 +481,7 @@ async fn build_catalog(
     type_: &str,
     id: &str,
     extra: &[(String, String)],
+    kids: bool,
 ) -> Result<Value> {
     let m = media(type_)?;
     let get = |k: &str| {
@@ -447,6 +493,28 @@ async fn build_catalog(
     };
     let skip: usize = get("skip").and_then(|v| v.parse().ok()).unwrap_or(0);
     let page = (skip / PAGE + 1).min(500).to_string();
+    if m == "movie" && id == "collections" {
+        return if skip > 0 {
+            Ok(json!({ "metas": [] }))
+        } else {
+            build_collections(s, kids).await
+        };
+    }
+    if m == "movie" && id == "collection" {
+        let label = get("genre").ok_or(Error::BadRequest)?;
+        if kids
+            && !KIDS_COLLECTIONS
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case(&label))
+        {
+            return Err(Error::NotFound);
+        }
+        return if skip > 0 {
+            Ok(json!({ "metas": [] }))
+        } else {
+            build_collection(s, &label).await
+        };
+    }
     let genre = match get("genre") {
         Some(g) => Some(
             genres_for(m)
@@ -457,31 +525,45 @@ async fn build_catalog(
         ),
         None => None,
     };
-    if m == "movie" && id == "collections" {
-        return if skip > 0 {
-            Ok(json!({ "metas": [] }))
-        } else {
-            build_collections(s).await
-        };
-    }
-    if m == "movie" && id == "collection" {
-        let label = get("genre").ok_or(Error::BadRequest)?;
-        return if skip > 0 {
-            Ok(json!({ "metas": [] }))
-        } else {
-            build_collection(s, &label).await
-        };
-    }
     let search = get("search");
     let key = format!(
-        "catalog:{m}:{id}:{}:{}:{page}",
+        "catalog{}:{m}:{id}:{}:{}:{page}",
+        if kids { "-kids" } else { "" },
         genre.as_deref().unwrap_or(""),
         search.as_deref().unwrap_or("").to_lowercase()
     );
     cached_output(s, &key, LIST_TTL, async {
         let path;
         let mut params: Vec<(&str, &str)> = vec![("language", LANGUAGE), ("page", &page)];
+        let kids_genres;
         match id {
+            "trending" | "popular" | "top" if kids => {
+                path = format!("/discover/{m}");
+                params.push(("include_adult", "false"));
+                params.push((
+                    "sort_by",
+                    if id == "top" {
+                        "vote_average.desc"
+                    } else {
+                        "popularity.desc"
+                    },
+                ));
+                params.push(("vote_count.gte", if id == "top" { "200" } else { "20" }));
+                kids_genres = match (&genre, m) {
+                    (Some(g), "tv") if g == "10762" || g == "10751" => g.clone(),
+                    (Some(g), "tv") => format!("{g},10751"),
+                    (Some(g), _) => g.clone(),
+                    (None, "tv") => "10762|10751".to_owned(),
+                    (None, _) => "10751|16".to_owned(),
+                };
+                params.push(("with_genres", &kids_genres));
+                if m == "movie" {
+                    params.push(("certification_country", "US"));
+                    params.push(("certification.lte", "PG"));
+                } else {
+                    params.push(("without_genres", TV_EXCLUDED));
+                }
+            }
             "trending" => path = format!("/trending/{m}/week"),
             "popular" | "top" => {
                 path = format!("/discover/{m}");
@@ -511,7 +593,10 @@ async fn build_catalog(
             _ => return Err(Error::NotFound),
         }
         let list = tmdb(s, &path, &params, LIST_TTL).await?;
-        let results = list["results"].as_array().cloned().unwrap_or_default();
+        let mut results = list["results"].as_array().cloned().unwrap_or_default();
+        if kids {
+            results.retain(|r| kids_title(m, r));
+        }
         let metas: Vec<Value> = futures_util::stream::iter(results)
             .map(|r| preview(s, m, type_, r))
             .buffered(8)
@@ -528,6 +613,29 @@ async fn build_catalog(
 /// Film series offered as collections: label (also the `genre` option and
 /// the card id `nbcol:<label>`), TMDB collection search. Keep the labels
 /// in step with COLLECTIONS in the app's builtin.rs.
+/// Collections a kids profile sees.
+const KIDS_COLLECTIONS: &[&str] = &[
+    "Toy Story",
+    "Shrek",
+    "How to Train Your Dragon",
+    "Despicable Me",
+    "Kung Fu Panda",
+];
+
+/// A family title: Kids, Family or Animation genre, and not adult.
+fn kids_title(m: &str, r: &Value) -> bool {
+    let family: &[u64] = if m == "tv" {
+        &[10762, 10751, 16]
+    } else {
+        &[10751, 16]
+    };
+    r["adult"].as_bool() != Some(true)
+        && r["genre_ids"].as_array().is_some_and(|g| {
+            g.iter()
+                .any(|x| x.as_u64().is_some_and(|i| family.contains(&i)))
+        })
+}
+
 pub const COLLECTIONS: &[(&str, &str)] = &[
     ("James Bond", "James Bond Collection"),
     ("Harry Potter", "Harry Potter Collection"),
@@ -657,10 +765,18 @@ fn today() -> String {
 }
 
 /// Every collection as a card. Cards open the `collection` catalog.
-async fn build_collections(s: &AppState) -> Result<Value> {
-    cached_output(s, "collections:v1", DETAILS_TTL, async {
+async fn build_collections(s: &AppState, kids: bool) -> Result<Value> {
+    let key = if kids {
+        "collections-kids:v1"
+    } else {
+        "collections:v1"
+    };
+    cached_output(s, key, DETAILS_TTL, async {
         let mut futs = Vec::new();
         for (label, _) in COLLECTIONS {
+            if kids && !KIDS_COLLECTIONS.contains(label) {
+                continue;
+            }
             futs.push(collection_card(s, label));
         }
         let cards: Vec<Value> = futures_util::future::join_all(futs)
@@ -978,6 +1094,17 @@ async fn episodes(s: &AppState, tmdb_id: u64, imdb: &str, d: &Value) -> Vec<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kids_collections_exist() {
+        for k in KIDS_COLLECTIONS {
+            assert!(COLLECTIONS.iter().any(|(n, _)| n == k), "{k}");
+        }
+        let family = serde_json::json!({ "genre_ids": [16, 35] });
+        let horror = serde_json::json!({ "genre_ids": [27] });
+        assert!(kids_title("movie", &family));
+        assert!(!kids_title("movie", &horror));
+    }
 
     #[test]
     fn today_is_a_date() {
