@@ -86,7 +86,7 @@ const PAGE: &str = r#"<!DOCTYPE html>
 <p>In Nitebox, open <strong>Settings &gt; Accounts &gt; Cloud sync</strong> and choose <strong>Delete my account</strong>. This deletes your email, devices and all synced data from the server straight away, and signs you out. Everything already on your devices stays there, in Guest mode. Database backups kept by our host may hold a copy for a short time until they roll over.</p>
 
 <h2>Your rights and contact</h2>
-<p>Under UK data protection law you can ask to see, correct or delete your data, or object to how it's used. Most of this you can do yourself in the app. For anything else, or a question about this page, <a href="https://github.com/howdydev/nitebox/issues">open an issue on GitHub</a> (don't post your email there; say you want to be contacted and we'll arrange it). If you're unhappy with the answer, you can complain to the <a href="https://ico.org.uk/make-a-complaint/">Information Commissioner's Office</a>.</p>
+<p>Under UK data protection law you can ask to see, correct or delete your data, or object to how it's used. Most of this you can do yourself in the app. For anything else, or a question about this page, email <a href="mailto:privacy@nitebox.app">privacy@nitebox.app</a>. If you're unhappy with the answer, you can complain to the <a href="https://ico.org.uk/make-a-complaint/">Information Commissioner's Office</a>.</p>
 
 <h2>Changes</h2>
 <p>If what we store changes, we'll update this page and the date at the top.</p>
