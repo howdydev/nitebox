@@ -5,7 +5,7 @@ name: Release build
 # Runs on version tags (v*) and on demand. A tag also publishes a GitHub
 # release with both files: the app's updater looks for the latest release
 # and its Nitebox-Setup-*.exe. The tag must match the workspace version
-# (Cargo.toml), e.g. v0.2.0 for version = "0.2.0".
+# (Cargo.toml), e.g. v0.3.0 for version = "0.3.0".
 on:
   push:
     tags: ['v*']
@@ -80,4 +80,11 @@ jobs:
           TAG: ${{ github.ref_name }}
           SETUP: ${{ steps.setup.outputs.setup }}
           ZIP: dist/${{ steps.pkg.outputs.name }}.zip
-        run: gh release create "$env:TAG" "$env:SETUP" "$env:ZIP" --title "Nitebox $env:TAG" --generate-notes --verify-tag
+        # Hand-written notes in docs/releases/<tag>.md if present, else GitHub's.
+        run: |
+          $notes = "docs/releases/$env:TAG.md"
+          if (Test-Path $notes) {
+            gh release create "$env:TAG" "$env:SETUP" "$env:ZIP" --title "Nitebox $env:TAG" --notes-file $notes --verify-tag
+          } else {
+            gh release create "$env:TAG" "$env:SETUP" "$env:ZIP" --title "Nitebox $env:TAG" --generate-notes --verify-tag
+          }
