@@ -14,7 +14,7 @@ export default function PrivacyPage() {
         <h1>Nitebox privacy</h1>
         <p className="text-sm text-muted-foreground">Last updated 18 December 2026</p>
 
-        <p>Nitebox is a free, open-source media app made by one developer in the UK as a hobby project. This page explains, in plain terms, what the optional Nitebox cloud sync service stores and how to delete it. The app&apos;s source code, including this server, is public on <a href="https://github.com/howdydev/nitebox">GitHub</a>, so you can check everything said here.</p>
+        <p>Nitebox is a free, open-source media app made by one developer as a hobby project. This page explains, in plain terms, what the optional Nitebox cloud sync service stores and how to delete it. The app&apos;s source code, including this server, is public on <a href="https://github.com/howdydev/nitebox">GitHub</a>, so you can check everything said here.</p>
 
         <h2>If you don&apos;t sign in</h2>
         <p>Guest mode is the default. In Guest mode Nitebox sends nothing to our server about you. Your library, watch progress, settings, add-ons and sign-ins stay on your device.</p>
@@ -52,7 +52,7 @@ export default function PrivacyPage() {
         <p>In Nitebox, open <strong>Settings &gt; Accounts &gt; Cloud sync</strong> and choose <strong>Delete my account</strong>. This deletes your email, devices and all synced data from the server straight away, and signs you out. Everything already on your devices stays there, in Guest mode. Database backups kept by our host may hold a copy for a short time until they roll over.</p>
 
         <h2>Your rights and contact</h2>
-        <p>Under UK data protection law you can ask to see, correct or delete your data, or object to how it&apos;s used. Most of this you can do yourself in the app. For anything else, or a question about this page, email <a href="mailto:privacy@nitebox.app">privacy@nitebox.app</a>. If you&apos;re unhappy with the answer, you can complain to the <a href="https://ico.org.uk/make-a-complaint/">Information Commissioner&apos;s Office</a>.</p>
+        <p>Under data protection laws such as the GDPR, you can ask to see, correct or delete your data, or object to how it&apos;s used. Most of this you can do yourself in the app. For anything else, or a question about this page, email <a href="mailto:privacy@nitebox.app">privacy@nitebox.app</a>. If you&apos;re unhappy with the answer, you can complain to your local data protection authority.</p>
 
         <h2>Changes</h2>
         <p>If what we store changes, we&apos;ll update this page and the date at the top.</p>
