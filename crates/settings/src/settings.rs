@@ -103,6 +103,8 @@ pub struct Profiles {
     pub list: Vec<Profile>,
     /// The profile in use on this device (not synced).
     pub active: String,
+    /// Ids of deleted profiles, so a sync doesn't bring them back.
+    pub removed: Vec<String>,
 }
 
 impl Default for Profiles {
@@ -110,6 +112,7 @@ impl Default for Profiles {
         Self {
             list: vec![Profile::default()],
             active: MAIN_PROFILE.into(),
+            removed: Vec::new(),
         }
     }
 }
@@ -151,16 +154,40 @@ impl Profiles {
         }
         let before = self.list.len();
         self.list.retain(|p| p.id != id);
+        if !self.removed.iter().any(|r| r == id) {
+            self.removed.push(id.to_owned());
+        }
         if self.active == id {
             self.active = MAIN_PROFILE.into();
         }
         self.list.len() != before
     }
 
+    /// Join two devices' lists: every profile either has, minus deleted
+    /// ones. Where both have a profile, `self`'s name and kids setting win.
+    pub fn join(&mut self, other: &Profiles) {
+        for r in &other.removed {
+            if !self.removed.contains(r) {
+                self.removed.push(r.clone());
+            }
+        }
+        for p in &other.list {
+            if !self.list.iter().any(|q| q.id == p.id) {
+                self.list.push(p.clone());
+            }
+        }
+        self.removed.retain(|r| r != MAIN_PROFILE);
+        let removed = self.removed.clone();
+        self.list.retain(|p| !removed.contains(&p.id));
+        self.fix();
+    }
+
     fn fix(&mut self) {
         let mut seen = std::collections::HashSet::new();
         self.list
             .retain(|p| valid_id(&p.id) && seen.insert(p.id.clone()));
+        self.removed.retain(|r| valid_id(r) && r != MAIN_PROFILE);
+        self.removed.truncate(200);
         let main = match self.list.iter().position(|p| p.id == MAIN_PROFILE) {
             Some(i) => self.list.remove(i),
             None => Profile::default(),
@@ -704,6 +731,20 @@ mod tests {
             p.add(&format!("P{i}"), false);
         }
         assert_eq!(p.list.len(), MAX_PROFILES);
+
+        // Joining keeps both sides' profiles but not deleted ones.
+        let mut a = Profiles::default();
+        let x = a.add("X", false).unwrap();
+        let mut b = Profiles::default();
+        let y = b.add("Y", true).unwrap();
+        let mut a2 = a.clone();
+        a2.join(&b);
+        assert_eq!(a2.list.len(), 3);
+        b.join(&a);
+        b.remove(&x);
+        a2.join(&b);
+        assert!(a2.list.iter().all(|p| p.id != x));
+        assert!(a2.list.iter().any(|p| p.id == y));
 
         let mut s = Settings::default();
         s.profiles.list = vec![Profile {

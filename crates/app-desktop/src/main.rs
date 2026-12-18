@@ -156,6 +156,8 @@ struct App {
     detail_back: Vec<DetailReturn>,
     /// The profile whose library is open.
     active_library: String,
+    /// Show "Who's watching?" once Home first loads.
+    ask_profile: bool,
     /// The context menu, over everything but the player.
     menu: Option<Menu>,
     /// Discover / See all, over the home screen (under the detail page).
@@ -2708,7 +2710,7 @@ impl App {
                             .list
                             .get(i)
                             .map(|p| p.id.clone());
-                        if let Some(id) = id {
+                        if let Some(id) = id.filter(|id| *id != self.active_library) {
                             self.switch_profile(ui, &id);
                         }
                     }
@@ -3336,6 +3338,14 @@ impl App {
                 ui.set_install_busy(false);
                 ui.set_install_message(SharedString::new());
                 self.home.set_catalog(ui, catalog, sources);
+                // First Home of this run: ask who's watching (with 2+ profiles).
+                if std::mem::take(&mut self.ask_profile)
+                    && self.session.is_none()
+                    && self.settings.is_none()
+                    && self.menu.is_none()
+                {
+                    self.open_profile_menu(ui);
+                }
             }
             Event::Browse { query, result, .. } => {
                 let ids = result.map(|metas| {
@@ -3856,6 +3866,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         extras_art: HashMap::new(),
         detail_back: Vec::new(),
         active_library: services.profile().id,
+        ask_profile: services.settings().profiles.list.len() > 1,
         menu: None,
         discover: None,
         discover_cards: discover_cards.clone(),
@@ -4180,6 +4191,23 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
+        // Picture-in-picture: controls go as soon as the pointer leaves.
+        #[cfg(not(target_os = "android"))]
+        {
+            use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+            let a = app.clone();
+            ui.window().on_winit_window_event(move |_, e| {
+                if matches!(e, WindowEvent::CursorLeft { .. })
+                    && let Ok(mut a) = a.try_borrow_mut()
+                {
+                    a.with_session(|s| {
+                        s.pointer_left();
+                        Vec::new()
+                    });
+                }
+                EventResult::Propagate
+            });
+        }
         let pb = ui.global::<PlayerBridge>();
         let a = app.clone();
         pb.on_activity(move || {

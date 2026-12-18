@@ -809,6 +809,15 @@ impl Session {
         self.wake();
     }
 
+    /// The pointer left the window. Picture-in-picture hides its controls
+    /// at once (they cover much of the small video); the full window keeps
+    /// the usual delay.
+    pub fn pointer_left(&mut self) {
+        if self.pip && self.panel == Panel::None && !self.scrubbing {
+            self.hide();
+        }
+    }
+
     /// Handle a command. Returns whether it was used, and the effects.
     pub fn command(&mut self, cmd: Command) -> (bool, Vec<Effect>) {
         // The pad's Menu / Start button is play / pause while watching.
@@ -1590,6 +1599,19 @@ mod tests {
             Some(Focus::new(LANE_SEEK, 0)),
             "focus left the vanished prompt"
         );
+    }
+
+    #[test]
+    fn pip_controls_hide_when_the_pointer_leaves() {
+        let mut s = Session::new("T".into(), String::new(), Vec::new(), None, 600.0);
+        s.activity();
+        s.pointer_left();
+        assert!(s.overlay, "full window keeps the delay");
+        s.command(Command::Pip);
+        s.activity();
+        assert!(s.overlay);
+        s.pointer_left();
+        assert!(!s.overlay);
     }
 
     #[test]
