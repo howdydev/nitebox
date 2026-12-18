@@ -842,6 +842,11 @@ impl SettingsPage {
             .into_iter()
             // No file browser to open on a TV.
             .filter(|(r, _)| !ANDROID || *r != RowId::DataFolder)
+            // Linux updates come from the package manager (Flatpak, AUR,
+            // .deb) or a new AppImage, not from the app.
+            .filter(|(r, _)| {
+                crate::update::SUPPORTED || !matches!(r, RowId::CheckUpdates | RowId::UpdateOnStart)
+            })
             // Builds without a Sentry key have nothing to send to.
             .filter(|(r, _)| *r != RowId::SendCrashReports || crate::sentry::configured())
             .collect(),

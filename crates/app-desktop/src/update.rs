@@ -78,6 +78,10 @@ pub enum Request {
     Install(Release),
 }
 
+/// Whether the app can update itself here. Linux builds are updated by the
+/// package manager (Flatpak, AUR, .deb) or by a new AppImage instead.
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "android"));
+
 pub fn spawn() -> (std_mpsc::Sender<Request>, std_mpsc::Receiver<Status>) {
     let (req_tx, req_rx) = std_mpsc::channel::<Request>();
     let (ev_tx, ev_rx) = std_mpsc::channel::<Status>();

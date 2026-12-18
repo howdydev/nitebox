@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Nitebox
+GenericName=Media Center
+Comment=Watch movies and shows from your add-ons
+Exec=nitebox
+Icon=app.nitebox.Nitebox
+Terminal=false
+Categories=AudioVideo;Video;Player;TV;
+Keywords=movies;shows;stream;player;mpv;
+StartupWMClass=app.nitebox.Nitebox
+StartupNotify=true

@@ -142,8 +142,18 @@ impl KeyringStore {
             .fold(Self::new(store, SERVICE), |s, l| s.with_legacy(*l)))
     }
 
+    /// Linux: the freedesktop Secret Service (GNOME Keyring, KWallet,
+    /// KeePassXC). Without one running, sign-ins last only for the session.
+    #[cfg(target_os = "linux")]
+    pub fn os() -> Result<Self, SecretError> {
+        let store = zbus_secret_service_keyring_store::Store::new().map_err(map_err)?;
+        Ok(LEGACY_SERVICES
+            .iter()
+            .fold(Self::new(store, SERVICE), |s, l| s.with_legacy(*l)))
+    }
+
     /// No OS store is wired up on this platform yet.
-    #[cfg(not(any(windows, target_os = "android")))]
+    #[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
     pub fn os() -> Result<Self, SecretError> {
         Err(SecretError::Unavailable(
             "no credential store for this platform".into(),

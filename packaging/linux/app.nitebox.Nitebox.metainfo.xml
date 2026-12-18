@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.nitebox.Nitebox</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Nitebox</name>
+  <summary>Watch movies and shows from your add-ons</summary>
+  <developer id="app.nitebox">
+    <name>Nitebox</name>
+  </developer>
+  <description>
+    <p>
+      Nitebox is a free media center with a fast built-in player. Install
+      add-ons to browse catalogs and find streams, then play them in a
+      TV-style interface that also works well with a mouse and keyboard.
+    </p>
+    <ul>
+      <li>Add-on catalogs, search and a source picker</li>
+      <li>Optional debrid and Trakt accounts</li>
+      <li>Skip intro, subtitles, resume and continue watching</li>
+      <li>Your own media folders in My files</li>
+    </ul>
+    <p>Nitebox ships with no content. What you watch comes from the add-ons you install.</p>
+  </description>
+  <launchable type="desktop-id">app.nitebox.Nitebox.desktop</launchable>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://nitebox.app/shots/home.webp</image>
+      <caption>Home</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://nitebox.app/shots/detail.webp</image>
+      <caption>Title page</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://nitebox.app/shots/sources.webp</image>
+      <caption>Source picker</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://nitebox.app/shots/player.webp</image>
+      <caption>Player</caption>
+    </screenshot>
+  </screenshots>
+  <url type="homepage">https://nitebox.app</url>
+  <url type="bugtracker">https://github.com/howdydev/nitebox/issues</url>
+  <url type="vcs-browser">https://github.com/howdydev/nitebox</url>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>gamepad</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <branding>
+    <color type="primary" scheme_preference="dark">#17181b</color>
+    <color type="primary" scheme_preference="light">#ff8c1a</color>
+  </branding>
+  <releases>
+    <release version="0.3.0" date="2026-12-18"/>
+  </releases>
+</component>

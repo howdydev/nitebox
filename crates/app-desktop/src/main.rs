@@ -3817,6 +3817,10 @@ impl App {
 
 // `pub(crate)`: the Android build (crates/app-android) includes this file as
 // a module and calls `main` from its `android_main`.
+/// Linux desktop file / Flatpak id.
+#[cfg(target_os = "linux")]
+const APP_ID: &str = "app.nitebox.Nitebox";
+
 pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -3838,10 +3842,24 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The video is drawn with OpenGL, so require Slint's OpenGL renderer.
     // (On Android the platform is set up by `android_main` instead: Skia on
     // OpenGL ES.)
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
     slint::BackendSelector::new()
         .renderer_name("femtovg".into())
         .require_opengl()
+        .select()?;
+    // Linux: name the window after the desktop file (app.nitebox.Nitebox) so
+    // docks and task bars show the Nitebox icon on Wayland and X11.
+    #[cfg(target_os = "linux")]
+    slint::BackendSelector::new()
+        .renderer_name("femtovg".into())
+        .require_opengl()
+        .with_winit_window_attributes_hook(|attrs| {
+            use slint::winit_030::winit::platform::{
+                wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11,
+            };
+            let attrs = WindowAttributesExtWayland::with_name(attrs, APP_ID, "nitebox");
+            WindowAttributesExtX11::with_name(attrs, APP_ID, "nitebox")
+        })
         .select()?;
 
     let _core = mp_core::Core::new();
@@ -4012,7 +4030,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
             a.notice = Some(Notice::Crash);
         }
         a.render_notice(&ui);
-        if services.settings().updates.check_on_start && !mock {
+        if update::SUPPORTED && services.settings().updates.check_on_start && !mock {
             let _ = a.updates.send(update::Request::Check { quiet: true });
         }
         // Opt-in: send new crash reports to Sentry (see sentry.rs).

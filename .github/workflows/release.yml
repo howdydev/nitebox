@@ -1,7 +1,7 @@
 name: Release build
 
-# Builds the Windows app and uploads a zip and an installer
-# (Nitebox-Setup-<version>.exe) as workflow artifacts.
+# Builds the Windows app (zip + Nitebox-Setup-<version>.exe) and the Linux
+# app (AppImage + .deb) and uploads them as workflow artifacts.
 # Runs on version tags (v*) and on demand. A tag also publishes a GitHub
 # release with both files: the app's updater looks for the latest release
 # and its Nitebox-Setup-*.exe. The tag must match the workspace version
@@ -90,3 +90,51 @@ jobs:
           } else {
             gh release create "$env:TAG" "$env:SETUP" "$env:ZIP" --title "Nitebox $env:TAG" --generate-notes --verify-tag
           }
+
+  linux:
+    name: Linux AppImage + deb
+    # Ubuntu 24.04: the .deb runs on Ubuntu 24.04+ / Debian 13+, the
+    # AppImage on most distros from 2024 on. Older ones use the Flatpak.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check tag matches workspace version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          v="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $v"; exit 1; }
+      - name: System libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            libmpv-dev libfontconfig1-dev libxkbcommon-dev libudev-dev \
+            pkg-config dpkg-dev file
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-linux
+      - run: cargo build --release -p app-desktop --locked
+      - name: Package
+        id: pkg
+        run: packaging/linux/build-linux.sh --skip-build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nitebox-Linux
+          path: |
+            ${{ steps.pkg.outputs.deb }}
+            ${{ steps.pkg.outputs.appimage }}
+          if-no-files-found: error
+          compression-level: 0
+      # The Windows job creates the release; wait for it, then attach.
+      - name: Attach to the version release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEB: ${{ steps.pkg.outputs.deb }}
+          APPIMAGE: ${{ steps.pkg.outputs.appimage }}
+        run: |
+          for i in $(seq 1 90); do
+            gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && break
+            sleep 30
+          done
+          gh release upload "$GITHUB_REF_NAME" "$DEB" "$APPIMAGE" --clobber
