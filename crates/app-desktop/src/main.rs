@@ -1927,7 +1927,8 @@ impl App {
         };
         let item = d.item;
         match action {
-            DetailAction::None => {}
+            // An episode whose sources were already in: play the last-used one.
+            DetailAction::None => self.auto_pick_source(ui),
             DetailAction::Close => self.close_detail(ui),
             DetailAction::Play { episode, stream } => {
                 let url = stream
