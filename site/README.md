@@ -25,8 +25,9 @@ npm run build   # static site in out/
 
 The privacy page mirrors `crates/sync-server/src/privacy.rs`; change both together.
 
-## Hosting (Cloudflare Pages)
+## Hosting (Cloudflare Workers static assets)
 
-Project settings: root directory `site`, build command `npm run build`,
-build output directory `out`, environment variable `NODE_VERSION=22`.
-Pushes to `main` that touch `site/` redeploy it.
+`wrangler.jsonc` serves `out/` as static assets (free, no Worker code).
+Cloudflare project settings: root directory `site`, build command
+`npm run build`, deploy command `npx wrangler deploy`. Pushes to `main`
+redeploy it. `public/_redirects` works the same as on Pages.

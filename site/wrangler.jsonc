@@ -1,0 +1,11 @@
+// Cloudflare Workers static assets: serves the `next build` export in out/.
+// No Worker code runs; static requests are free and unlimited.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nitebox",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./out",
+    "not_found_handling": "404-page"
+  }
+}
