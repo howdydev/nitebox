@@ -1959,7 +1959,10 @@ impl App {
                     .collect();
                 self.set_episodes_watched(ui, eps, on);
             }
-            DetailAction::LoadStreams => self.request_streams(),
+            DetailAction::LoadStreams => {
+                self.request_streams();
+                self.auto_pick_source(ui);
+            }
             DetailAction::PlayTrailer(n) => {
                 let Some(e) = d.extras.as_deref() else { return };
                 match extras::trailer_plan(e, n) {
@@ -1978,6 +1981,14 @@ impl App {
                     let _ = tx.send(Request::OpenSimilar(t));
                 }
             }
+        }
+    }
+
+    /// A series episode was picked: play the source used last for the
+    /// series straight away when its sources are in and one matches.
+    fn auto_pick_source(&mut self, ui: &AppWindow) {
+        if let Some(a) = self.detail.as_mut().and_then(|d| d.take_auto_pick()) {
+            self.detail_action(ui, a);
         }
     }
 
@@ -2046,6 +2057,7 @@ impl App {
                 let current = d.selected_episode().and_then(|e| e.video_id.clone());
                 if key == current {
                     d.set_streams(result);
+                    self.auto_pick_source(ui);
                 }
             }
             Event::Thumb { item, index, image } if item == d.item => {

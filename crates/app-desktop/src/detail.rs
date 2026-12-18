@@ -225,6 +225,9 @@ pub struct Detail {
     pub chip_addons: Vec<String>,
     /// Keyboard focus is on chip `i` (instead of a source row).
     pub picker_chip: Option<usize>,
+    /// The picker was opened for an episode of a series: once its sources
+    /// are in, play the one used last for this series (skip the picker).
+    auto_pick: bool,
     /// Bumped whenever `streams` changes, so the UI rebuilds rows only then.
     pub streams_version: u64,
     /// Watched episodes (season, number), from the library.
@@ -279,6 +282,7 @@ impl Detail {
             chips_on: Vec::new(),
             chip_addons: Vec::new(),
             picker_chip: None,
+            auto_pick: false,
             ep_watched: HashSet::new(),
             ep_progress: HashMap::new(),
             revealed: false,
@@ -562,10 +566,29 @@ impl Detail {
         self.picker_open = true;
         self.picker_sel = 0;
         self.picker_chip = None;
+        // Series: the next episode plays from the same source as last time
+        // when there is one (the player's Sources panel can still switch).
+        self.auto_pick = self.kind_series && self.selected.is_some();
     }
 
     pub fn close_picker(&mut self) {
         self.picker_open = false;
+        self.auto_pick = false;
+    }
+
+    /// Once the sources of an episode are in: play the source marked
+    /// "Last used" right away. `None` (the picker stays open) while
+    /// loading, or when no source matches the one used last.
+    pub fn take_auto_pick(&mut self) -> Option<DetailAction> {
+        if !self.auto_pick || !self.picker_open || self.streams_load == Load::Loading {
+            return None;
+        }
+        self.auto_pick = false;
+        let i = self.streams.iter().position(|r| r.info.last_used)?;
+        Some(DetailAction::Play {
+            episode: self.play_episode(),
+            stream: Some(i),
+        })
     }
 
     fn picker_command(&mut self, cmd: Command) -> DetailAction {
