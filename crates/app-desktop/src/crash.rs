@@ -276,37 +276,6 @@ mod native {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn issue_url_is_encoded_and_cut() {
-        let r = Report {
-            path: PathBuf::from("crash-1-2.txt"),
-            text: format!("Nitebox 0.1.0 crash report (panic)\n{}", "é".repeat(4000)),
-        };
-        let url = issue_url(&r);
-        assert!(url.starts_with(ISSUES_URL));
-        assert!(!url.contains(' '));
-        assert!(url.contains("title=Nitebox%200.1.0"));
-    }
-
-    #[test]
-    fn pending_skips_seen_reports() {
-        let dir = std::env::temp_dir().join(format!("nitebox-crash-test-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        std::fs::write(dir.join("crash-1-1.txt"), "a").unwrap();
-        std::fs::write(dir.join("crash-2-1.seen.txt"), "b").unwrap();
-        let p = pending(&dir);
-        assert_eq!(p.len(), 1);
-        mark_seen(&p);
-        assert!(pending(&dir).is_empty());
-        assert_eq!(count(&dir), 2);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
 /// The newest report, seen or not.
 pub fn latest(dir: &Path) -> Option<Report> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -335,6 +304,7 @@ pub fn latest(dir: &Path) -> Option<Report> {
 
 /// Save a report written elsewhere (Android: a native crash found in the
 /// system log on the next start).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn save(kind: &str, body: &str) -> Option<PathBuf> {
     write_report(&format!("{}\n{body}", header(kind)))
 }
@@ -387,4 +357,35 @@ fn send_blocking(text: &str) -> Result<String, String> {
         }
         Err(last)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issue_url_is_encoded_and_cut() {
+        let r = Report {
+            path: PathBuf::from("crash-1-2.txt"),
+            text: format!("Nitebox 0.1.0 crash report (panic)\n{}", "é".repeat(4000)),
+        };
+        let url = issue_url(&r);
+        assert!(url.starts_with(ISSUES_URL));
+        assert!(!url.contains(' '));
+        assert!(url.contains("title=Nitebox%200.1.0"));
+    }
+
+    #[test]
+    fn pending_skips_seen_reports() {
+        let dir = std::env::temp_dir().join(format!("nitebox-crash-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("crash-1-1.txt"), "a").unwrap();
+        std::fs::write(dir.join("crash-2-1.seen.txt"), "b").unwrap();
+        let p = pending(&dir);
+        assert_eq!(p.len(), 1);
+        mark_seen(&p);
+        assert!(pending(&dir).is_empty());
+        assert_eq!(count(&dir), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
