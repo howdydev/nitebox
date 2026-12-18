@@ -955,7 +955,7 @@ pub fn item_from_preview(id: u32, m: mp_core::addons::MetaPreview) -> Item {
         rating: m
             .imdb_rating
             .filter(|r| !r.is_empty())
-            .map(|r| format!("★ {r}"))
+            .map(|r| crate::glyphs::rating(&r))
             .unwrap_or_default(),
         runtime_min,
         genres: m.genres,

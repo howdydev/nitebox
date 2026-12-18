@@ -5,6 +5,9 @@
 // `Theme.s` is fed from the window size by AppWindow.
 
 export global Theme {
+    // Symbol characters (✓) can be drawn: off on Android TV, where some
+    // devices have no font for them.
+    in property <bool> symbols: true;
     in-out property <length> window-width: 1920px;
     in-out property <length> window-height: 1080px;
     // Uniform scale factor. 1.0 at 1080p; floored so text stays legible in

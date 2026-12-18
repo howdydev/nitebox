@@ -19,6 +19,7 @@ mod experimental;
 mod extras;
 mod focus;
 mod gamepad;
+mod glyphs;
 mod home;
 mod input;
 mod links;
@@ -2161,7 +2162,7 @@ impl App {
                         })
                         .into(),
                     badge: if watched {
-                        "✓ WATCHED".into()
+                        glyphs::safe("✓ WATCHED").as_ref().into()
                     } else if selected {
                         "SELECTED".into()
                     } else {
@@ -3660,7 +3661,7 @@ impl App {
         let (next_remaining, next_seconds) = s.next_countdown();
         let skip = s.skip_button();
 
-        let subtitle_text = self.player.subtitle_text();
+        let subtitle_text = glyphs::safe(&self.player.subtitle_text()).into_owned();
         let look = self.player.subtitle_look();
         let rgba = |(r, g, b, a): (u8, u8, u8, u8)| slint::Color::from_argb_u8(a, r, g, b);
         ui.set_player(PlayerView {
@@ -3784,6 +3785,9 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ui = AppWindow::new()?;
     // Light effects (no blurred shadows, no always-animating shimmer) on
     // weak GPUs: always on Android TV, opt-in elsewhere with NITEBOX_LITE=1.
+    // Some TVs have no font for symbols such as ✓ (see glyphs.rs).
+    ui.global::<Theme>()
+        .set_symbols(!cfg!(target_os = "android"));
     ui.global::<Theme>().set_lite(
         cfg!(target_os = "android") || std::env::var("NITEBOX_LITE").is_ok_and(|v| v == "1"),
     );
@@ -4518,7 +4522,7 @@ fn hit_subtitle(h: &mp_search::SearchHit) -> String {
         .imdb_rating
         .as_deref()
         .filter(|r| !r.is_empty())
-        .map(|r| format!("★ {r}"));
+        .map(glyphs::rating);
     [kind, year, rating]
         .into_iter()
         .flatten()
@@ -4558,27 +4562,30 @@ fn set_awake(on: bool) {
 fn stream_data(s: &detail::StreamRow) -> StreamData {
     let list = |v: &[String]| {
         ModelRc::new(VecModel::from(
-            v.iter().map(SharedString::from).collect::<Vec<_>>(),
+            v.iter()
+                .map(|t| SharedString::from(glyphs::safe(t).as_ref()))
+                .collect::<Vec<_>>(),
         ))
     };
     let i = &s.info;
     StreamData {
-        addon: s.addon.as_str().into(),
-        name: s.name.as_str().into(),
-        detail: s.detail.as_str().into(),
+        addon: glyphs::safe(&s.addon).as_ref().into(),
+        name: glyphs::safe(&s.name).as_ref().into(),
+        detail: glyphs::safe(&s.detail).as_ref().into(),
         badges: list(&s.badges),
         resolution: i.resolution.as_str().into(),
-        release: if i.release.is_empty() {
+        release: glyphs::safe(if i.release.is_empty() {
             s.detail.as_str()
         } else {
             i.release.as_str()
-        }
+        })
+        .as_ref()
         .into(),
         video: list(&i.video),
         audio: list(&i.audio),
         size: i.size.as_str().into(),
         seeders: i.seeders.map(|n| n.to_string()).unwrap_or_default().into(),
-        origin: i.origin.as_str().into(),
+        origin: glyphs::safe(&i.origin).as_ref().into(),
         route: i.route.as_str().into(),
         cached: i.cached,
         last_used: i.last_used,

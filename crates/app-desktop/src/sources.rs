@@ -184,7 +184,9 @@ pub enum Event {
     },
     /// No extras will come for this title (no providers enabled, or none
     /// had anything), so the detail page needn't wait for them.
-    EnrichNone { item: u32 },
+    EnrichNone {
+        item: u32,
+    },
     ExtraArt {
         item: u32,
         slot: ArtSlot,

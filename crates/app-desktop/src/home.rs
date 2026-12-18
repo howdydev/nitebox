@@ -569,7 +569,11 @@ impl Home {
         ui.set_home_state(if empty { 3 } else { 0 });
         ui.set_page_message(
             if empty && tab == TAB_WATCHLIST {
-                "Your watchlist is empty. Add titles from a poster's ⋯ menu or a title's page."
+                if cfg!(target_os = "android") {
+                    "Your watchlist is empty. Add titles from a poster's menu or a title's page."
+                } else {
+                    "Your watchlist is empty. Add titles from a poster's ⋯ menu or a title's page."
+                }
             } else if empty && tab == TAB_LIBRARY {
                 "Your library is empty. Add titles to your Watchlist from a poster's menu or a title's page, and what you start watching will show up here."
             } else if empty {

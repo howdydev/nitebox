@@ -530,7 +530,7 @@ export component DetailScreen inherits Rectangle {
                     if root.view.season-action != "": VerticalLayout {
                         alignment: center;
                         SeasonChip {
-                            text: "✓ " + root.view.season-action;
+                            text: (Theme.symbols ? "✓ " : "") + root.view.season-action;
                             focused: FocusState.is(FocusScopeId.detail, root.seasons-lane, root.view.seasons.length);
                             hovered => { FocusState.hover(FocusScopeId.detail, root.seasons-lane, root.view.seasons.length); }
                             clicked => { FocusState.activate(FocusScopeId.detail, root.seasons-lane, root.view.seasons.length); }
@@ -836,7 +836,7 @@ export component DetailScreen inherits Rectangle {
                     spacing: Space.xs;
                     alignment: start;
                     for c[i] in SourceList.chips: SeasonChip {
-                        text: (c.on ? "✓ " : "") + c.label;
+                        text: (c.on && Theme.symbols ? "✓ " : "") + c.label;
                         current: c.on;
                         focused: FocusState.is(FocusScopeId.detail, 2000 + i, 0);
                         hovered => { FocusState.hover(FocusScopeId.detail, 2000 + i, 0); }
