@@ -1,6 +1,6 @@
 //! The sync server's HTTP API (see `crates/sync-server/src/api.rs`).
 
-use reqwest::{Method, StatusCode, header};
+use reqwest::{Method, RequestBuilder, Response, StatusCode, header};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -54,6 +54,17 @@ pub enum Put {
     Conflict,
 }
 
+/// Sends a request through [`Client::send`] (with the fallback address).
+trait Via {
+    async fn via(self, client: &Client) -> reqwest::Result<Response>;
+}
+
+impl Via for RequestBuilder {
+    async fn via(self, client: &Client) -> reqwest::Result<Response> {
+        client.send(self).await
+    }
+}
+
 #[derive(Deserialize)]
 struct ErrorBody {
     error: String,
@@ -78,6 +89,32 @@ impl Client {
 
     pub fn is_signed_in(&self) -> bool {
         self.token.is_some()
+    }
+
+    /// Send a request; if the hosted server's own domain can't be reached,
+    /// send it again to its Railway address.
+    async fn send(&self, rb: RequestBuilder) -> reqwest::Result<Response> {
+        let retry = rb.try_clone();
+        let err = match rb.send().await {
+            Err(e) if e.is_connect() && self.base == crate::DEFAULT_SERVER => e,
+            other => return other,
+        };
+        let Some(Ok(mut req)) = retry.map(|r| r.build()) else {
+            return Err(err);
+        };
+        let url = req
+            .url()
+            .as_str()
+            .replacen(crate::DEFAULT_SERVER, crate::FALLBACK_SERVER, 1);
+        let Ok(url) = reqwest::Url::parse(&url) else {
+            return Err(err);
+        };
+        tracing::warn!(
+            "sync server unreachable ({err}); trying {}",
+            crate::FALLBACK_SERVER
+        );
+        *req.url_mut() = url;
+        self.http.execute(req).await
     }
 
     fn req(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
@@ -111,7 +148,7 @@ impl Client {
         let res = self
             .req(Method::POST, path)
             .json(&json!({ "email": email, "auth_key": pw.auth_key, "device_name": device_name }))
-            .send()
+            .via(self)
             .await?;
         Ok(Self::check(res).await?.json().await?)
     }
@@ -138,7 +175,7 @@ impl Client {
         let res = self
             .req(Method::POST, "/v1/auth/reset/start")
             .json(&json!({ "email": email }))
-            .send()
+            .via(self)
             .await?;
         Self::check(res).await?;
         Ok(())
@@ -156,21 +193,21 @@ impl Client {
         let res = self
             .req(Method::POST, "/v1/auth/reset/finish")
             .json(&json!({ "email": email, "code": code, "auth_key": pw.auth_key, "device_name": device_name }))
-            .send()
+            .via(self)
             .await?;
         Ok(Self::check(res).await?.json().await?)
     }
 
     /// Signed-in device: a 6-digit code (5 minutes) to sign in a TV.
     pub async fn link_create(&self) -> Result<String> {
-        let res = self.req(Method::POST, "/v1/link/create").send().await?;
+        let res = self.req(Method::POST, "/v1/link/create").via(self).await?;
         let v: serde_json::Value = Self::check(res).await?.json().await?;
         Ok(v["code"].as_str().unwrap_or_default().to_owned())
     }
 
     /// Signed-in device: whether a TV typed the code (its name and key).
     pub async fn link_status(&self) -> Result<LinkStatus> {
-        let res = self.req(Method::GET, "/v1/link/status").send().await?;
+        let res = self.req(Method::GET, "/v1/link/status").via(self).await?;
         let v: serde_json::Value = Self::check(res).await?.json().await?;
         Ok(match v["state"].as_str() {
             Some("claimed") => LinkStatus::Claimed {
@@ -186,7 +223,7 @@ impl Client {
         let res = self
             .req(Method::POST, "/v1/link/approve")
             .json(&json!({ "sealed_key": sealed_key }))
-            .send()
+            .via(self)
             .await?;
         Self::check(res).await?;
         Ok(())
@@ -202,7 +239,7 @@ impl Client {
         let res = self
             .req(Method::POST, "/v1/link/claim")
             .json(&json!({ "code": code, "device_name": device_name, "public_key": public_key }))
-            .send()
+            .via(self)
             .await?;
         let v: serde_json::Value = Self::check(res).await?.json().await?;
         Ok(v["claim"].as_str().unwrap_or_default().to_owned())
@@ -213,7 +250,7 @@ impl Client {
         let res = self
             .req(Method::POST, "/v1/link/poll")
             .json(&json!({ "claim": claim }))
-            .send()
+            .via(self)
             .await?;
         if res.status() == StatusCode::ACCEPTED {
             return Ok(None);
@@ -223,21 +260,21 @@ impl Client {
 
     /// The account's email.
     pub async fn account_email(&self) -> Result<String> {
-        let res = self.req(Method::GET, "/v1/account").send().await?;
+        let res = self.req(Method::GET, "/v1/account").via(self).await?;
         let v: serde_json::Value = Self::check(res).await?.json().await?;
         Ok(v["email"].as_str().unwrap_or_default().to_owned())
     }
 
     /// Forget this device on the server.
     pub async fn logout(&self) -> Result<()> {
-        let res = self.req(Method::POST, "/v1/auth/logout").send().await?;
+        let res = self.req(Method::POST, "/v1/auth/logout").via(self).await?;
         Self::check(res).await?;
         Ok(())
     }
 
     /// Delete the account and everything stored for it.
     pub async fn delete_account(&self) -> Result<()> {
-        let res = self.req(Method::DELETE, "/v1/account").send().await?;
+        let res = self.req(Method::DELETE, "/v1/account").via(self).await?;
         Self::check(res).await?;
         Ok(())
     }
@@ -247,7 +284,7 @@ impl Client {
         if let Some(v) = have {
             r = r.header(header::IF_NONE_MATCH, format!("\"{v}\""));
         }
-        let res = r.send().await?;
+        let res = r.via(self).await?;
         match res.status() {
             StatusCode::NOT_FOUND => return Ok(Blob::Missing),
             StatusCode::NOT_MODIFIED => return Ok(Blob::Unchanged),
@@ -268,7 +305,7 @@ impl Client {
     pub async fn delete_blob(&self, kind: &str) -> Result<()> {
         let res = self
             .req(Method::DELETE, &format!("/v1/blobs/{kind}"))
-            .send()
+            .via(self)
             .await?;
         Self::check(res).await?;
         Ok(())
@@ -281,7 +318,7 @@ impl Client {
             .header(header::IF_MATCH, format!("\"{expected}\""))
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .body(bytes)
-            .send()
+            .via(self)
             .await?;
         if res.status() == StatusCode::PRECONDITION_FAILED {
             return Ok(Put::Conflict);

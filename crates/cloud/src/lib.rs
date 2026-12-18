@@ -21,7 +21,10 @@ pub use crypto::{AccountKey, DeviceKey, PasswordKeys, RecoveryKey};
 
 /// The hosted server. Self-hosters set their own (Settings, or
 /// `NITEBOX_SYNC_URL`).
-pub const DEFAULT_SERVER: &str = "https://nitebox-production.up.railway.app";
+pub const DEFAULT_SERVER: &str = "https://api.nitebox.app";
+/// The same server at Railway's own address, tried when [`DEFAULT_SERVER`]
+/// can't be reached (a DNS problem with the domain, for example).
+pub const FALLBACK_SERVER: &str = "https://nitebox-production.up.railway.app";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
