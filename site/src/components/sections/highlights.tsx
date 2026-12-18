@@ -1,29 +1,48 @@
-import { Cpu, EyeOff, Gamepad2, Sparkles } from "lucide-react";
-import { Container } from "@/components/shared/container";
+import {
+  AudioLines,
+  Cpu,
+  EyeOff,
+  FastForward,
+  FolderOpen,
+  Gamepad2,
+  Lock,
+  RefreshCw,
+  Sparkles,
+  Subtitles,
+  Users,
+  Zap,
+} from "lucide-react";
+import { Marquee } from "@/components/motion/marquee";
 
 const items = [
-  { icon: Cpu, title: "Built in Rust", body: "Starts fast and stays light, even on modest PCs." },
-  { icon: Sparkles, title: "4K and HDR", body: "libmpv and FFmpeg with hardware decoding." },
-  { icon: Gamepad2, title: "Any input", body: "Mouse, keyboard, TV remote or gamepad." },
-  { icon: EyeOff, title: "No ads, no tracking", body: "No telemetry. Crash reports stay on your PC." },
+  { icon: Cpu, label: "Built in Rust" },
+  { icon: Sparkles, label: "4K, HDR and Dolby Vision" },
+  { icon: FastForward, label: "Skip intro and recap" },
+  { icon: Zap, label: "Debrid built in" },
+  { icon: Gamepad2, label: "Mouse, remote or gamepad" },
+  { icon: Lock, label: "Encrypted sync" },
+  { icon: FolderOpen, label: "Your own files" },
+  { icon: Subtitles, label: "Subtitles in your language" },
+  { icon: Users, label: "Profiles and kids mode" },
+  { icon: AudioLines, label: "Night mode audio" },
+  { icon: RefreshCw, label: "Updates itself" },
+  { icon: EyeOff, label: "No ads, no tracking" },
 ];
 
 export function Highlights() {
   return (
-    <section aria-label="Highlights" className="relative mt-6 pb-8 lg:-mt-8">
-      <Container>
-        <ul className="grid gap-px overflow-hidden rounded-2xl border bg-border sm:grid-cols-2 lg:grid-cols-4">
-          {items.map(({ icon: Icon, title, body }) => (
-            <li key={title} className="flex items-start gap-4 bg-card p-6">
-              <Icon className="mt-0.5 size-5 shrink-0 text-ember" />
-              <div>
-                <p className="font-medium">{title}</p>
-                <p className="mt-1 text-sm text-muted-foreground">{body}</p>
-              </div>
-            </li>
-          ))}
-        </ul>
-      </Container>
+    <section aria-label="Highlights" className="py-10">
+      <Marquee>
+        {items.map(({ icon: Icon, label }) => (
+          <span
+            key={label}
+            className="flex items-center gap-2.5 rounded-full border bg-card px-4 py-2 text-sm whitespace-nowrap text-muted-foreground"
+          >
+            <Icon className="size-4 text-ember" />
+            {label}
+          </span>
+        ))}
+      </Marquee>
     </section>
   );
 }

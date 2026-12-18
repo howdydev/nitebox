@@ -67,6 +67,7 @@
   }
   html {
     color-scheme: dark;
+    overflow-x: clip;
     scroll-behavior: smooth;
     scroll-padding-top: 5rem;
   }
@@ -78,22 +79,27 @@
   }
 }
 
+/* Solid amber fill. Gradients are kept for fades only, never for big colour washes. */
 @utility ember-fill {
-  background-image: linear-gradient(90deg, var(--ember-from), var(--ember-to));
+  background-color: var(--primary);
 }
 
 @utility ember-text {
-  background-image: linear-gradient(90deg, #ffc46b, var(--ember-from) 45%, var(--ember-to));
-  background-clip: text;
-  color: transparent;
+  color: var(--primary);
 }
 
-/* Soft amber glow behind hero art and screenshots. */
+/* Quiet frame for screenshots: a hairline and a deep shadow, no colour glow. */
 @utility ember-glow {
   box-shadow:
     0 0 0 1px rgb(255 244 230 / 0.08),
-    0 30px 80px -20px rgb(0 0 0 / 0.8),
-    0 0 120px -30px rgb(255 140 26 / 0.45);
+    0 40px 90px -30px rgb(0 0 0 / 0.9);
+}
+
+/* A faint dot grid that fades out at the edges. */
+@utility dot-grid {
+  background-image: radial-gradient(rgb(255 244 230 / 0.07) 1px, transparent 1px);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 40%, #000 30%, transparent 75%);
 }
 
 /* Fade sections up as they scroll in, where the browser supports it. */
@@ -115,5 +121,46 @@
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+@keyframes marquee {
+  to {
+    transform: translateX(calc(-50% - 0.5rem));
+  }
+}
+
+@utility animate-marquee {
+  animation: marquee 40s linear infinite;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+/* A short amber light that runs round a card's border. */
+@property --beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes beam-spin {
+  to {
+    --beam-angle: 360deg;
+  }
+}
+
+@utility border-beam {
+  position: relative;
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    padding: 1px;
+    border-radius: inherit;
+    background: conic-gradient(from var(--beam-angle), transparent 0 80%, rgb(255 140 26 / 0.9) 92%, transparent 100%);
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    animation: beam-spin 6s linear infinite;
+    pointer-events: none;
   }
 }

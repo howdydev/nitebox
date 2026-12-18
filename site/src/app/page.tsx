@@ -7,12 +7,14 @@ import { OpenSource } from "@/components/sections/open-source";
 import { PlayerSection } from "@/components/sections/player";
 import { SourcesSection } from "@/components/sections/sources";
 import { SyncSection } from "@/components/sections/sync";
+import { Tour } from "@/components/sections/tour";
 
 export default function HomePage() {
   return (
     <>
       <Hero />
       <Highlights />
+      <Tour />
       <PlayerSection />
       <SourcesSection />
       <SyncSection />

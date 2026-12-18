@@ -1,37 +1,33 @@
-import { FolderOpen, RefreshCw } from "lucide-react";
-import Image from "next/image";
+import { FolderOpen, Moon, RefreshCw, Search, Timer, Users } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { SpotlightCard } from "@/components/motion/spotlight-card";
 import { Container } from "@/components/shared/container";
 import { SectionHeading } from "@/components/shared/section-heading";
 import { cn } from "@/lib/utils";
 
 function Tile({
+  icon: Icon,
   title,
   body,
   className,
   children,
 }: {
+  icon: LucideIcon;
   title: string;
   body: string;
   className?: string;
   children?: ReactNode;
 }) {
   return (
-    <article className={cn("reveal flex flex-col overflow-hidden rounded-2xl border bg-card", className)}>
-      <div className="space-y-2 p-7">
+    <SpotlightCard className={cn("reveal", className)}>
+      <div className="space-y-3 p-7">
+        <Icon className="size-5 text-ember" />
         <h3 className="text-lg font-medium">{title}</h3>
         <p className="text-sm leading-relaxed text-muted-foreground">{body}</p>
       </div>
       {children}
-    </article>
-  );
-}
-
-function ShotFill({ src, alt, position = "object-left-top" }: { src: string; alt: string; position?: string }) {
-  return (
-    <div className="relative mt-auto ml-7 aspect-[16/8] overflow-hidden rounded-tl-xl border-t border-l lg:aspect-auto lg:min-h-80 lg:flex-1">
-      <Image src={src} alt={alt} fill sizes="(min-width: 1024px) 800px, 100vw" className={cn("object-cover", position)} />
-    </div>
+    </SpotlightCard>
   );
 }
 
@@ -41,62 +37,70 @@ const folders = [
   { path: "E:\\Concerts", count: "27 videos" },
 ];
 
-/** A small sketch of the My files list in Settings. */
-function FolderList() {
-  return (
-    <ul className="mt-auto space-y-2 p-7 pt-0">
-      {folders.map((f) => (
-        <li key={f.path} className="flex items-center gap-3 rounded-lg border bg-background/60 px-4 py-3 text-sm">
-          <FolderOpen className="size-4 shrink-0 text-ember" />
-          <span className="font-mono text-xs text-foreground">{f.path}</span>
-          <span className="ml-auto text-xs text-muted-foreground">{f.count}</span>
-        </li>
-      ))}
-    </ul>
-  );
-}
+const profiles = [
+  { name: "Sam", tone: "bg-cream text-[#1c1206]" },
+  { name: "Alex", tone: "bg-secondary text-foreground" },
+  { name: "Kids", tone: "bg-ember text-primary-foreground" },
+];
 
 export function MoreFeatures() {
   return (
     <section id="more" className="py-24 sm:py-32">
       <Container className="space-y-14">
         <SectionHeading eyebrow="And the rest" title="The details are where it glows." align="center" />
-        <div className="grid gap-5 lg:grid-cols-3">
+        <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
           <Tile
-            title="Rich title pages"
-            body="Cast, trailers and every episode at a glance. Add a free MDBList or OMDb key and see ratings from IMDb, Rotten Tomatoes, Metacritic, Letterboxd and more."
-            className="lg:col-span-2"
-          >
-            <ShotFill src="/shots/ratings.webp" alt="A film's title page with ratings from several sites" />
-          </Tile>
-          <Tile
+            icon={FolderOpen}
             title="Your own files"
             body="Point Nitebox at folders on your PC or NAS. It matches your movies and shows to proper artwork and details."
-          >
-            <FolderList />
-          </Tile>
-          <Tile
-            title="Search everything at once"
-            body="One search across the built-in catalog and all your add-ons, with an on-screen keyboard for the remote."
-          >
-            <ShotFill src="/shots/search.webp" alt="Search results for movies and series" />
-          </Tile>
-          <Tile
-            title="Settings in plain words"
-            body="Every option says what it does. Choose how skipping, next episode, audio and subtitles behave."
             className="lg:col-span-2"
           >
-            <ShotFill src="/shots/settings.webp" alt="Playback settings with options for skipping intros and the next episode" />
+            <ul className="mt-auto grid gap-2 p-7 pt-0 sm:grid-cols-3">
+              {folders.map((f) => (
+                <li key={f.path} className="flex flex-col gap-1 rounded-lg border bg-background/60 px-4 py-3">
+                  <span className="font-mono text-xs text-foreground">{f.path}</span>
+                  <span className="text-xs text-muted-foreground">{f.count}</span>
+                </li>
+              ))}
+            </ul>
           </Tile>
           <Tile
-            title="Updates itself"
-            body="New versions install from inside the app, on Windows and on the TV. Nothing to hunt for."
-            className="lg:col-span-3 lg:flex-row lg:items-center"
+            icon={Users}
+            title="Profiles and kids mode"
+            body="Everyone gets their own Continue watching. Kids profiles only show family titles."
           >
-            <div className="flex items-center px-7 pb-7 lg:ml-auto lg:pb-0">
-              <RefreshCw className="size-8 text-ember" strokeWidth={1.5} />
+            <div className="mt-auto flex gap-3 p-7 pt-0">
+              {profiles.map((p) => (
+                <div key={p.name} className="flex flex-col items-center gap-1.5">
+                  <span className={cn("flex size-12 items-center justify-center rounded-xl text-lg font-semibold", p.tone)}>
+                    {p.name[0]}
+                  </span>
+                  <span className="text-xs text-muted-foreground">{p.name}</span>
+                </div>
+              ))}
             </div>
           </Tile>
+          <Tile
+            icon={Search}
+            title="Search everything at once"
+            body="One search across the built-in catalog and all your add-ons, with an on-screen keyboard for the remote."
+          />
+          <Tile
+            icon={Moon}
+            title="Night mode"
+            body="Evens out loud explosions and quiet dialogue, so you can watch late without waking the house."
+          />
+          <Tile
+            icon={Timer}
+            title="Subtitle timing"
+            body="Subtitles a little early or late? Nudge them into place while you watch."
+          />
+          <Tile
+            icon={RefreshCw}
+            title="Updates itself"
+            body="New versions install from inside the app, on Windows and on the TV. Nothing to hunt for."
+            className="md:col-span-2 lg:col-span-3"
+          />
         </div>
       </Container>
     </section>

@@ -1,7 +1,7 @@
 import { AudioLines, Cast, FastForward, Gauge, Images, SkipForward } from "lucide-react";
+import { SkipIntroDemo } from "@/components/motion/skip-intro-demo";
 import { Container } from "@/components/shared/container";
 import { FeatureList, type Feature } from "@/components/shared/feature-list";
-import { Screenshot } from "@/components/shared/screenshot";
 import { SectionHeading } from "@/components/shared/section-heading";
 
 const features: Feature[] = [
@@ -41,20 +41,15 @@ export function PlayerSection() {
   return (
     <section id="player" className="py-24 sm:py-32">
       <Container className="space-y-14">
-        <div className="grid items-end gap-8 lg:grid-cols-2">
-          <SectionHeading eyebrow="The player" title="Made for watching, not for fiddling." className="reveal" />
-          <p className="reveal text-lg leading-relaxed text-muted-foreground lg:pb-2">
-            Nitebox has its own player instead of handing you off to another app. The controls fade
-            away when you&apos;re watching and come back with a nudge of the mouse or remote.
-          </p>
+        <div className="grid items-center gap-12 lg:grid-cols-[1fr_1.25fr]">
+          <SectionHeading eyebrow="The player" title="Made for watching, not for fiddling." className="reveal">
+            Nitebox has its own player instead of handing you off to another app. Try it: hit Skip
+            intro when it shows up.
+          </SectionHeading>
+          <div className="reveal">
+            <SkipIntroDemo />
+          </div>
         </div>
-        <Screenshot
-          src="/shots/player.webp"
-          alt="The Nitebox player with the seek bar, playback controls and a Skip intro button"
-          width={1600}
-          height={900}
-          className="reveal"
-        />
         <FeatureList items={features} className="reveal lg:grid-cols-3" />
       </Container>
     </section>

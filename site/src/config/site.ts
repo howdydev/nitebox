@@ -21,6 +21,7 @@ export const site = {
   },
   releasesApi: `https://api.github.com/repos/${repo}/releases/latest`,
   nav: [
+    { label: "Tour", href: "#tour" },
     { label: "Player", href: "#player" },
     { label: "Sources", href: "#sources" },
     { label: "Sync", href: "#sync" },

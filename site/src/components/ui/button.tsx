@@ -19,7 +19,7 @@ const buttonVariants = cva(
           "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
         link: "text-primary underline-offset-4 hover:underline",
         ember:
-          "ember-fill text-primary-foreground font-semibold shadow-[0_10px_40px_-10px_rgb(255_120_20/0.7)] hover:brightness-110",
+          "ember-fill text-primary-foreground font-semibold hover:bg-ember-hi",
       },
       size: {
         default: "h-9 px-4 py-2 has-[>svg]:px-3",
