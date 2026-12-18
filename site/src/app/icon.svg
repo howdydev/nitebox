@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Nitebox app icon: glowing outlined box around an N. GPL-3.0-or-later. -->
+  <defs>
+    <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a8916d"/>
+      <stop offset="1" stop-color="#6f5d45"/>
+    </linearGradient>
+    <linearGradient id="ribbon" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff6e3"/>
+      <stop offset="1" stop-color="#e6cfa2"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+  </defs>
+  <rect width="256" height="256" rx="48" fill="#0e0c0a"/>
+  <rect x="38" y="38" width="180" height="180" rx="40" fill="none"
+        stroke="#ffcf8a" stroke-width="18" opacity="0.55" filter="url(#glow)"/>
+  <rect x="38" y="38" width="180" height="180" rx="40" fill="none"
+        stroke="#fbefd6" stroke-width="16"/>
+  <rect x="76" y="78" width="28" height="100" rx="4" fill="url(#bar)"/>
+  <rect x="152" y="78" width="28" height="100" rx="4" fill="url(#bar)"/>
+  <path fill="url(#ribbon)"
+        d="M83 78 H106 Q111 78 114 81.5 L178 154 Q180 156.5 180 160 V171 Q180 178 173 178 H151 Q146 178 143 174.5 L78 101 Q76 98.5 76 95 V85 Q76 78 83 78 Z"/>
+</svg>
