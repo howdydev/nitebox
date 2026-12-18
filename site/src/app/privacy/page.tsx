@@ -6,7 +6,7 @@ export const metadata: Metadata = {
   description: "What the optional Nitebox sync service stores, and how to delete it.",
 };
 
-// Keep in step with crates/sync-server/src/privacy.rs (served at api.nitebox.app/privacy).
+// Keep in step with crates/sync-server/src/privacy.rs (also served at api.nitebox.app/privacy).
 export default function PrivacyPage() {
   return (
     <Container className="py-16 sm:py-24">

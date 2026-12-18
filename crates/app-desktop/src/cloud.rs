@@ -123,7 +123,7 @@ pub enum Event {
 }
 
 /// What the sync server stores, and how to delete an account.
-pub const PRIVACY_URL: &str = "https://api.nitebox.app/privacy";
+pub const PRIVACY_URL: &str = "https://nitebox.app/privacy/";
 
 /// The sync server in use.
 pub fn server_url(services: &Services) -> String {
