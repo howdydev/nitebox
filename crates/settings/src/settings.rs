@@ -116,6 +116,8 @@ pub struct Playback {
     pub pause_on_minimize: bool,
     /// Android: the playback engine (the desktop always uses mpv).
     pub android_player: AndroidPlayer,
+    /// Night mode: even out loud and quiet sounds (dynamic range compression).
+    pub night_mode: bool,
 }
 
 /// Android's playback engine.
@@ -143,6 +145,7 @@ impl Default for Playback {
             seek_step_secs: 10,
             pause_on_minimize: true,
             android_player: AndroidPlayer::Exo,
+            night_mode: false,
         }
     }
 }

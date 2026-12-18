@@ -39,6 +39,8 @@ pub enum RowId {
     AudioLanguage,
     /// Second choice of audio language, or none.
     AudioLanguage2,
+    /// Even out loud and quiet sounds.
+    NightMode,
     SubAuto,
     SubLanguage,
     SubSize,
@@ -722,6 +724,7 @@ impl SettingsPage {
             Section::AudioSubtitles => vec![
                 (RowId::AudioLanguage, "Audio"),
                 (RowId::AudioLanguage2, ""),
+                (RowId::NightMode, ""),
                 (RowId::SubAuto, "Subtitles"),
                 (RowId::SubLanguage, ""),
                 (RowId::SubSize, ""),
@@ -968,6 +971,11 @@ impl SettingsPage {
                 "Pause when minimised",
                 s.playback.pause_on_minimize,
                 "Pauses playback when you minimise the window",
+            ),
+            RowId::NightMode => switch(
+                "Night mode",
+                s.playback.night_mode,
+                "Quieter explosions, clearer dialogue",
             ),
             RowId::AudioLanguage => {
                 let code = s.languages.audio.first().map_or("en", String::as_str);
@@ -2126,6 +2134,7 @@ impl SettingsPage {
             RowId::AndroidPlayer => {
                 s.playback.android_player = step(ANDROID_PLAYERS, &s.playback.android_player, dir)
             }
+            RowId::NightMode => s.playback.night_mode = !s.playback.night_mode,
             RowId::Discord => s.integrations.discord_presence = !s.integrations.discord_presence,
             RowId::UpdateOnStart => s.updates.check_on_start = !s.updates.check_on_start,
             RowId::SendCrashReports => {

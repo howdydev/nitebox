@@ -493,6 +493,28 @@ export component PlayerScreen inherits Rectangle {
         }
     }
 
+    // Short notice after a quick change (subtitle timing, night mode).
+    notice := Rectangle {
+        property <length> pad: root.pip ? 8px : Space.md;
+        x: (root.width - self.width) / 2;
+        y: root.pip ? 10px : Space.xxl;
+        width: notice-text.preferred-width + self.pad * 3;
+        height: notice-text.preferred-height + self.pad * 2;
+        border-radius: self.height / 2;
+        background: Palette.ink.with-alpha(0.8);
+        opacity: root.view.notice-flash ? 1 : 0;
+        animate opacity { duration: Motion.fast; }
+        visible: self.opacity > 0.01;
+        notice-text := Text {
+            text: root.view.notice;
+            font-size: root.pip ? 12px : Type.label;
+            font-weight: Type.semibold;
+            color: Palette.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
     // Picture-in-picture resize handles along the edges and corners (the
     // window has no frame). Windows keeps the drag 16:9.
     if root.pip: Rectangle {

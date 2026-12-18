@@ -500,7 +500,7 @@ impl App {
                 let mut session =
                     Session::new(it.title.to_owned(), String::new(), Vec::new(), None, 0.0);
                 session.live = true;
-                session.opts = self.session_options();
+                session.set_options(self.session_options());
                 session.set_status(
                     Some(
                         "No source for this title. Install a stream add-on in Settings > Add-ons."
@@ -532,7 +532,7 @@ impl App {
             index,
             mock_duration,
         );
-        session.opts = self.session_options();
+        session.set_options(self.session_options());
         self.session = Some(session);
         self.playing_item = item;
         self.last_tick = Instant::now();
@@ -564,7 +564,7 @@ impl App {
         let mut session = Session::new(it.title.to_owned(), line, Vec::new(), None, 0.0);
         session.live = true;
         session.duration = 0.0;
-        session.opts = self.session_options();
+        session.set_options(self.session_options());
         session.set_status(Some("Finding sources…".into()), false);
         self.session = Some(session);
         self.playing_item = item;
@@ -674,6 +674,14 @@ impl App {
                     self.services.update_settings(|s| *s = new.clone());
                     apply_player_settings(&self.player, &new);
                     self.prefs = Prefs::of(&new);
+                    if let Some(s) = self.session.as_mut()
+                        && s.adjust.night != new.playback.night_mode
+                    {
+                        s.adjust.night = new.playback.night_mode;
+                        let _ = self
+                            .player
+                            .set_string("af", night_af(new.playback.night_mode));
+                    }
                     if engine {
                         let _ = self.play.send(playback::Request::Reconfigure);
                     }
@@ -928,7 +936,7 @@ impl App {
         let mut session = Session::new(title.clone(), "Link".into(), Vec::new(), None, 0.0);
         session.live = true;
         session.duration = 0.0;
-        session.opts = self.session_options();
+        session.set_options(self.session_options());
         session.set_status(Some("Opening…".into()), false);
         self.session = Some(session);
         self.last_tick = Instant::now();
@@ -1280,6 +1288,7 @@ impl App {
             next_episode_prompt: p.next_episode_prompt,
             autoplay_next: p.autoplay_next,
             countdown: f64::from(p.autoplay_countdown_secs),
+            night_mode: p.night_mode,
         }
     }
 
@@ -1296,6 +1305,7 @@ impl App {
                 let r = match e {
                     Effect::SetSpeed(v) => self.player.set_speed(v),
                     Effect::SetProp(k, v) => self.player.set_string(k, &v),
+                    Effect::SetNightMode(on) => self.player.set_string("af", night_af(on)),
                     _ => Ok(()),
                 };
                 if let Err(e) = r {
@@ -2954,6 +2964,14 @@ impl App {
                 Effect::SetAudioTrack(id) => self.player.set_audio_track(id),
                 Effect::SetSubtitleTrack(id) => self.player.set_subtitle_track(id),
                 Effect::SetProp(k, v) => self.player.set_string(k, &v),
+                Effect::SetNightMode(on) => {
+                    // Remember it for next time (Settings > Audio & subtitles).
+                    if self.services.settings().playback.night_mode != on {
+                        self.services
+                            .update_settings(|s| s.playback.night_mode = on);
+                    }
+                    self.player.set_string("af", night_af(on))
+                }
                 Effect::SetPip(on) => {
                     self.set_pip(ui, on);
                     Ok(())
@@ -3389,6 +3407,7 @@ impl App {
                         "Subtitle position" => "Sub position",
                         "Subtitle delay" => "Sub delay",
                         "Audio delay" => "Audio delay",
+                        "Night mode" => "Night mode",
                         _ => "Zoom",
                     },
                     value,
@@ -3506,6 +3525,8 @@ impl App {
             pip: s.pip,
             window_buttons: !cfg!(target_os = "android"),
             volume_flash: s.volume_flash > 0.0,
+            notice: s.notice.clone().into(),
+            notice_flash: s.notice_flash > 0.0,
             panel_title: panel_title.into(),
             panel_items: ModelRc::new(VecModel::from(panel_items)),
             subtitle_label: sub.into(),
@@ -4471,6 +4492,11 @@ impl PipGeometry {
             tracing::debug!("save pip.json: {e}");
         }
     }
+}
+
+/// mpv `af` value for night mode on / off.
+fn night_af(on: bool) -> &'static str {
+    if on { session::NIGHT_FILTER } else { "" }
 }
 
 /// The window before picture-in-picture.

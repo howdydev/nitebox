@@ -29,6 +29,9 @@ pub enum Command {
     Adjust,
     /// Picture-in-picture (P).
     Pip,
+    /// Subtitles 0.1 s earlier / later (G / H).
+    SubEarlier,
+    SubLater,
     /// Options for the focused item (context menu). Play / pause in the player.
     Menu,
 }
@@ -53,6 +56,8 @@ impl From<NavKey> for Command {
             NavKey::Stats => Self::Stats,
             NavKey::Adjust => Self::Adjust,
             NavKey::Pip => Self::Pip,
+            NavKey::SubEarlier => Self::SubEarlier,
+            NavKey::SubLater => Self::SubLater,
             NavKey::Menu => Self::Menu,
         }
     }
