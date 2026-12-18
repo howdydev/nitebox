@@ -194,6 +194,11 @@ impl Search {
             return (true, self.delete());
         }
         if text == "\n" || text == "\r" {
+            // The TV remote's OK arrives as Return: there it presses the
+            // focused on-screen key (navigation), not "search now".
+            if cfg!(target_os = "android") {
+                return (false, SearchAction::None);
+            }
             return (true, self.submit());
         }
         if text == "\u{7f}" {

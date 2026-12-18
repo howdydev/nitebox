@@ -44,8 +44,18 @@
 //!   setting, Enter steps it forward.
 //!
 //! Picture-in-picture: Esc (or double click) goes back to the full window.
+//!
+//! TV remotes (Android) differ when no control is focused: Up / Down move
+//! into the controls instead of changing the volume (the remote has its own
+//! volume keys): Up focuses the skip button if shown, else the seek bar;
+//! Down focuses the play button. OK on hidden controls just shows them and
+//! focuses play (or the skip button) without pausing. A skip button that
+//! appears takes focus by itself.
 
 use crate::catalog::Episode;
+
+/// Android TV remote rules (see the module docs).
+const TV: bool = cfg!(target_os = "android");
 use crate::focus::{Focus, FocusModel, Move};
 use crate::input::Command;
 use mp_core::skip::overlay::{OverlayOptions, Prompt, prompt};
@@ -390,6 +400,9 @@ pub struct Session {
 
     pub overlay: bool,
     idle: f64,
+    /// TV: the skip button was showing on the last tick (focus it when it
+    /// appears).
+    skip_shown: bool,
     pub scrubbing: bool,
     /// Seconds to keep our own position after a seek, until mpv catches up.
     seek_hold: f64,
@@ -463,6 +476,7 @@ impl Session {
             panel_return: None,
             overlay: true,
             idle: 0.0,
+            skip_shown: false,
             scrubbing: false,
             seek_hold: 0.0,
             eof_guard: 0.0,
@@ -855,6 +869,30 @@ impl Session {
             return (true, fx);
         }
 
+        if !self.focus_active && TV {
+            let skip = self.skip_intro_visible() || self.next_card_visible();
+            match cmd {
+                Command::Up if skip => self.focus_prompt(),
+                Command::Up => {
+                    self.focus.focus_at(LANE_SEEK, 0);
+                    self.focus_active = true;
+                }
+                Command::Down => self.focus_control(ctl::PLAY),
+                Command::Activate if skip => {
+                    self.focus_prompt();
+                    if was_visible {
+                        let f = self.focus.focus().unwrap_or_default();
+                        self.activate(f, &mut fx);
+                    }
+                }
+                Command::Activate if !was_visible => self.focus_control(ctl::PLAY),
+                _ => {}
+            }
+            if matches!(cmd, Command::Up | Command::Down | Command::Activate) {
+                return (true, fx);
+            }
+        }
+
         if !self.focus_active {
             match cmd {
                 Command::Left => self.seek_by(-self.opts.seek_step, &mut fx),
@@ -1111,6 +1149,14 @@ impl Session {
             self.segments = mock_segments(self.duration);
         }
 
+        // TV: a skip button that appears takes focus, so OK presses it.
+        let skip = self.skip_intro_visible();
+        if TV && skip && !self.skip_shown && self.panel == Panel::None {
+            self.wake();
+            self.focus_prompt();
+        }
+        self.skip_shown = skip;
+
         // Skip automatically when the user asked for that.
         if let Some(p) = self.prompt() {
             let (to, mode, kind) = match p {
@@ -1185,6 +1231,12 @@ impl Session {
             }
             _ => {}
         }
+    }
+
+    fn focus_prompt(&mut self) {
+        self.refresh_lanes();
+        self.focus.focus_at(LANE_PROMPT, 0);
+        self.focus_active = true;
     }
 
     fn focus_control(&mut self, col: usize) {

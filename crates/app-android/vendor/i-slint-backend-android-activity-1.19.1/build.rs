@@ -29,10 +29,31 @@ fn main() {
 
     let android_jar = android_build::android_jar(None).expect("No Android platforms found");
 
-    // Compile the Java file into .class files
+    // Nitebox: Media3 ExoPlayer jars (scripts/fetch-media3.sh), compiled
+    // against and dexed in with the helper.
+    let media3_dir = env::var_os("NITEBOX_MEDIA3_DIR")
+        .map(PathBuf::from)
+        .expect("set NITEBOX_MEDIA3_DIR (crates/app-android/scripts/fetch-media3.sh)");
+    println!("cargo:rerun-if-env-changed=NITEBOX_MEDIA3_DIR");
+    let mut media3_jars: Vec<PathBuf> = std::fs::read_dir(&media3_dir)
+        .unwrap_or_else(|e| panic!("{media3_dir:?}: {e}"))
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jar"))
+        .collect();
+    media3_jars.sort();
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let class_path = std::iter::once(android_jar.clone())
+        .chain(media3_jars.iter().cloned())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(sep);
+
+    // Compile the Java files into .class files
     let o = JavaBuild::new()
         .file(&java_src_path)
-        .class_path(&android_jar)
+        .file("java/NiteboxExo.java")
+        .class_path(&class_path)
         .classes_out_dir(&out_class_dir)
         .java_source_version(8)
         .java_target_version(8)
@@ -56,9 +77,10 @@ fn main() {
         .class_path(&out_class_dir)
         .collect_classes(&out_class_dir)
         .unwrap()
+        .files(&media3_jars)
         .release(release_mode)
-        .android_min_api(20) // disable multidex for single dex file output
-        .out_dir(out_dir)
+        .android_min_api(26)
+        .out_dir(&out_dir)
         .command()
         .unwrap_or_else(|e| panic!("Could not generate the D8 command: {e}"))
         .output()
@@ -79,4 +101,8 @@ fn main() {
     }
 
     println!("cargo:rerun-if-changed={java_src_path}");
+    println!("cargo:rerun-if-changed=java/NiteboxExo.java");
+    if out_dir.join("classes2.dex").exists() {
+        panic!("Media3 no longer fits in one dex file: load classes2.dex too");
+    }
 }

@@ -69,6 +69,22 @@ export component PlayerScreen inherits Rectangle {
         }
     }
 
+    // ExoPlayer subtitles (mpv draws its own into the video).
+    if root.view.subtitle-text != "": Text {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - (root.shown ? bottom.preferred-height : parent.height * 0.07);
+        width: parent.width * 0.8;
+        text: root.view.subtitle-text;
+        font-size: Type.body-lg * 1.2;
+        font-weight: 600;
+        color: #ffffff;
+        stroke: #000000;
+        stroke-width: 3px;
+        stroke-style: outside;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+
     // Prompts live outside the overlay so they show even when it is hidden.
     // They sit above the title block, aligned right.
     property <length> prompt-bottom: root.shown ? bottom.preferred-height + Space.md : Space.xxl;

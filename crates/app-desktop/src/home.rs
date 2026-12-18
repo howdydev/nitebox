@@ -28,7 +28,12 @@ pub const TAB_SERIES: usize = 3;
 pub const TAB_WATCHLIST: usize = 4;
 pub const TAB_LIBRARY: usize = 5;
 /// Nav lane: the tabs, then search and settings.
-pub const NAV_LEN: usize = TABS.len() + 3;
+/// Nav bar buttons after the tabs: search, fullscreen (not on Android,
+/// which is always fullscreen), settings.
+const TV: bool = cfg!(target_os = "android");
+const FULLSCREEN_COL: usize = if TV { usize::MAX } else { TABS.len() + 1 };
+const SETTINGS_COL: usize = TABS.len() + if TV { 1 } else { 2 };
+pub const NAV_LEN: usize = SETTINGS_COL + 1;
 pub const HERO_BUTTONS: usize = 3;
 /// In the empty state: the manifest URL field (col 0) and Install (col 1).
 pub const EMPTY_LANE: usize = FIRST_ROW_LANE;
@@ -978,8 +983,8 @@ impl Home {
                 HomeAction::None
             }
             NAV_LANE if f.col == TABS.len() => HomeAction::Search,
-            NAV_LANE if f.col == TABS.len() + 1 => HomeAction::Fullscreen,
-            NAV_LANE if f.col == TABS.len() + 2 => HomeAction::Settings,
+            NAV_LANE if f.col == FULLSCREEN_COL => HomeAction::Fullscreen,
+            NAV_LANE if f.col == SETTINGS_COL => HomeAction::Settings,
             NAV_LANE => {
                 tracing::info!("this tab is not implemented yet");
                 HomeAction::None

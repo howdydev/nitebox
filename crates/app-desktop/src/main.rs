@@ -14,6 +14,7 @@ mod crash;
 mod detail;
 mod discord;
 mod discover;
+mod engine;
 mod experimental;
 mod extras;
 mod focus;
@@ -86,7 +87,7 @@ struct App {
     entry_dialog: Option<String>,
     ui: slint::Weak<AppWindow>,
     home: Home,
-    player: Player,
+    player: engine::Engine,
     /// Development only: the video the `--mock` catalog plays (or a URL
     /// given on the command line). Normal runs have none: every title plays
     /// through its add-on sources.
@@ -1306,7 +1307,12 @@ impl App {
         self.subs_searched = false;
         self.last_paused = None;
         self.track_sig = (usize::MAX, usize::MAX);
-        if self.renderer_ready.get() {
+        #[cfg(target_os = "android")]
+        self.player.choose(
+            self.services.settings().playback.android_player
+                == mp_core::settings::settings::AndroidPlayer::Exo,
+        );
+        if self.renderer_ready.get() || self.player.is_exo() {
             if let Err(e) = self.player.load_with(url, &opts) {
                 tracing::error!("load {url}: {e}");
             }
@@ -3092,6 +3098,12 @@ impl App {
     /// A stream that never started: the render context's error, or the
     /// last errors in mpv's log.
     fn why_not_playing(&self) -> String {
+        if self.player.is_exo() {
+            return match self.player.exo_error() {
+                Some(e) => format!("The video couldn't play: {e}"),
+                None => "The video didn't start in time.".into(),
+            };
+        }
         if !self.renderer_ready.get() {
             let detail = self
                 .render_error
@@ -3506,6 +3518,7 @@ impl App {
                 .into(),
             status: s.status.clone().unwrap_or_default().into(),
             status_error: s.status_error,
+            subtitle_text: self.player.subtitle_text().into(),
         });
 
         if s.panel != Panel::None {
@@ -3563,10 +3576,17 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.global::<Theme>().set_lite(
         cfg!(target_os = "android") || std::env::var("NITEBOX_LITE").is_ok_and(|v| v == "1"),
     );
+    ui.global::<HomeBridge>()
+        .set_window_buttons(!cfg!(target_os = "android"));
     let player = Player::new()?;
     // Android TV: mpv draws into the native video layer when it exists.
     #[cfg(target_os = "android")]
     android::set_video_player(&player);
+    #[cfg(target_os = "android")]
+    android::video_layer_use_mpv(
+        services.settings().playback.android_player
+            == mp_core::settings::settings::AndroidPlayer::Mpv,
+    );
     // mpv writes its own log here (rewritten each launch); a stream that
     // never starts is explained from it.
     if let Err(e) = player.set_string("log-file", &mpv_log_file().to_string_lossy()) {
@@ -3578,7 +3598,8 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = player.set_string("tls-ca-file", &ca.to_string_lossy());
         let _ = player.set_string("tls-verify", "yes");
     }
-    apply_player_settings(&player, &services.settings());
+    let engine = engine::Engine::new(player.clone());
+    apply_player_settings(&engine, &services.settings());
     let (play_tx, play_rx) = playback::spawn(services.clone());
     let (accounts_tx, accounts_rx) = accounts::spawn(services.clone());
     let (cloud_tx, cloud_rx) = cloud::spawn(services.clone());
@@ -3646,7 +3667,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Rc::new(RefCell::new(App {
         ui: ui.as_weak(),
         home,
-        player: player.clone(),
+        player: engine,
         current_url: video_url.clone().unwrap_or_default(),
         video_url,
         pending_url: pending_url.clone(),
@@ -4513,7 +4534,7 @@ fn mpv_log_file() -> std::path::PathBuf {
     sources::data_dir().join("mpv.log")
 }
 
-fn apply_player_settings(player: &Player, settings: &mp_core::settings::Settings) {
+fn apply_player_settings(player: &engine::Engine, settings: &mp_core::settings::Settings) {
     use mp_core::settings::settings::SubtitleBorder;
     let st = &settings.subtitles.style;
     let mut opts: Vec<(&str, String)> = vec![

@@ -8,6 +8,7 @@
 #   ANDROID_HOME      SDK with build-tools and platforms/android-35
 #   ANDROID_NDK_HOME  NDK r27 (see README: newer NDKs break armv7 bindgen)
 #   MPV_ANDROID_DIR   libmpv for Android (scripts/fetch-libmpv.sh)
+#   NITEBOX_MEDIA3_DIR  Media3 jars (optional: scripts/fetch-media3.sh runs)
 #   cargo-ndk         cargo install cargo-ndk
 # Output: target/apk/nitebox-<profile>[-experimental][-<abi>].apk (the ABI
 # is in the name when only one is built). Signed with the release key when
@@ -40,6 +41,8 @@ done
 platform="${ANDROID_PLATFORM_DIR:-$(ls -d "$ANDROID_HOME"/platforms/android-* | grep -E '/android-[0-9]+$' | sort -V | tail -1)}"
 build_tools="${ANDROID_BUILD_TOOLS:-$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)}"
 export ANDROID_JAR="$platform/android.jar"   # Slint's Java helper builds against it
+# Media3 ExoPlayer jars, dexed into the Java helper (NiteboxExo.java).
+export NITEBOX_MEDIA3_DIR="${NITEBOX_MEDIA3_DIR:-$("$crate/scripts/fetch-media3.sh" | tail -1)}"
 
 out="$crate/target/apk"
 stage="$out/stage-$profile"

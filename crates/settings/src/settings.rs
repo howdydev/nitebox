@@ -114,6 +114,20 @@ pub struct Playback {
     pub seek_step_secs: u32,
     /// Pause when the window is minimised.
     pub pause_on_minimize: bool,
+    /// Android: the playback engine (the desktop always uses mpv).
+    pub android_player: AndroidPlayer,
+}
+
+/// Android's playback engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AndroidPlayer {
+    /// Media3 ExoPlayer: the TV's own hardware decoders, straight to the
+    /// screen.
+    #[default]
+    Exo,
+    /// libmpv, as on the desktop.
+    Mpv,
 }
 
 impl Default for Playback {
@@ -128,6 +142,7 @@ impl Default for Playback {
             detect_intros_locally: true,
             seek_step_secs: 10,
             pause_on_minimize: true,
+            android_player: AndroidPlayer::Exo,
         }
     }
 }

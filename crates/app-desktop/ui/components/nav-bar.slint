@@ -61,6 +61,7 @@ export component NavBar {
     in property <[string]> tabs;
     in property <int> active-tab;
     in property <int> lane: 0;
+    property <int> settings-col: root.tabs.length + (HomeBridge.window-buttons ? 2 : 1);
     height: Sizes.nav-height;
 
     HorizontalLayout {
@@ -116,7 +117,7 @@ export component NavBar {
                 clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.tabs.length); }
             }
         }
-        VerticalLayout {
+        if HomeBridge.window-buttons: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
             IconButton {
@@ -137,9 +138,9 @@ export component NavBar {
                 diameter: Sizes.control-sm;
                 icon-size: Sizes.icon-sm;
                 glass: false;
-                focused: FocusState.is(FocusScopeId.home, root.lane, root.tabs.length + 2);
-                hovered => { FocusState.hover(FocusScopeId.home, root.lane, root.tabs.length + 2); }
-                clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.tabs.length + 2); }
+                focused: FocusState.is(FocusScopeId.home, root.lane, root.settings-col);
+                hovered => { FocusState.hover(FocusScopeId.home, root.lane, root.settings-col); }
+                clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.settings-col); }
             }
         }
     }

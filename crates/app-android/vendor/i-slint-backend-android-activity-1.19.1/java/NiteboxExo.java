@@ -1,0 +1,394 @@
+// Nitebox: Media3 ExoPlayer as Android's playback engine. The Rust app
+// drives it through these static methods (JNI) and polls state(); all
+// player calls run on the main thread, as ExoPlayer requires. Video goes
+// straight from the TV's hardware decoder to the native video layer
+// (SurfaceView) under the UI; subtitles are handed to the UI as text.
+
+package dev.slint.android;
+
+import android.app.Activity;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.SurfaceView;
+
+import androidx.media3.common.C;
+import androidx.media3.common.Format;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.PlaybackParameters;
+import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.TrackSelectionParameters;
+import androidx.media3.common.Tracks;
+import androidx.media3.common.VideoSize;
+import androidx.media3.common.text.Cue;
+import androidx.media3.common.text.CueGroup;
+import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+public final class NiteboxExo {
+    static Activity sActivity;
+    static SurfaceView sView;
+    static ExoPlayer sPlayer;
+    static Handler sMain;
+
+    // The current item, to add subtitles to it later.
+    static String sUrl;
+    static Map<String, String> sHeaders = new HashMap<>();
+    static final List<MediaItem.SubtitleConfiguration> sSubs = new ArrayList<>();
+
+    // Snapshot for state(), written on the main thread.
+    static volatile String sState = "";
+    static volatile String sTracks = "";
+    static volatile String sCues = "";
+    static volatile String sError = "";
+    static volatile String sDecoder = "";
+    // Track ids (1-based per type) -> (group index, track index).
+    static final List<int[]> sAudioIds = new ArrayList<>();
+    static final List<int[]> sTextIds = new ArrayList<>();
+    static Tracks sLastTracks = Tracks.EMPTY;
+    static String[] sAudioLangs = new String[0];
+    static String[] sTextLangs = new String[0];
+    static boolean sTextOff = false;
+
+    /** Called by SlintAndroidJavaHelper once the video layer exists. */
+    static void attach(Activity activity, SurfaceView view) {
+        sActivity = activity;
+        sView = view;
+        sMain = new Handler(Looper.getMainLooper());
+    }
+
+    private static void post(Runnable r) {
+        if (sMain != null) {
+            sMain.post(() -> {
+                try {
+                    r.run();
+                } catch (Throwable t) {
+                    sError = "ExoPlayer: " + t;
+                }
+            });
+        }
+    }
+
+    private static ExoPlayer player() {
+        if (sPlayer != null) {
+            return sPlayer;
+        }
+        DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15000)
+                .setReadTimeoutMs(20000)
+                .setUserAgent("Nitebox");
+        http.setDefaultRequestProperties(sHeaders);
+        DefaultDataSource.Factory data = new DefaultDataSource.Factory(sActivity, http);
+        DefaultRenderersFactory renderers = new DefaultRenderersFactory(sActivity)
+                .setEnableDecoderFallback(true)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF);
+        sPlayer = new ExoPlayer.Builder(sActivity, renderers)
+                .setMediaSourceFactory(new DefaultMediaSourceFactory(data))
+                .build();
+        sPlayer.addListener(new Player.Listener() {
+            @Override
+            public void onCues(CueGroup group) {
+                StringBuilder b = new StringBuilder();
+                for (Cue c : group.cues) {
+                    if (c.text == null) {
+                        continue;
+                    }
+                    if (b.length() > 0) {
+                        b.append('\n');
+                    }
+                    b.append(c.text);
+                }
+                sCues = b.toString();
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException e) {
+                Throwable cause = e.getCause();
+                sError = e.getErrorCodeName() + (cause != null ? ": " + cause.getMessage() : "");
+            }
+
+            @Override
+            public void onTracksChanged(Tracks tracks) {
+                sLastTracks = tracks;
+                describeTracks(tracks);
+            }
+        });
+        sPlayer.addAnalyticsListener(new AnalyticsListener() {
+            @Override
+            public void onVideoDecoderInitialized(AnalyticsListener.EventTime t, String name, long a, long b) {
+                sDecoder = name;
+            }
+        });
+        applyLanguages();
+        sMain.post(NiteboxExo::poll);
+        return sPlayer;
+    }
+
+    /** The state snapshot, refreshed ten times a second. */
+    private static void poll() {
+        ExoPlayer p = sPlayer;
+        if (p == null) {
+            return;
+        }
+        long dur = p.getDuration();
+        int st = p.getPlaybackState();
+        VideoSize vs = p.getVideoSize();
+        Format vf = p.getVideoFormat();
+        float fps = vf != null && vf.frameRate > 0 ? vf.frameRate : 0;
+        int dropped = p.getVideoDecoderCounters() != null ? p.getVideoDecoderCounters().droppedBufferCount : 0;
+        sState = p.getCurrentPosition() + "\t" + (dur == C.TIME_UNSET ? -1 : dur) + "\t" + p.getBufferedPosition()
+                + "\t" + (p.getPlayWhenReady() ? 0 : 1) + "\t" + (st == Player.STATE_ENDED ? 1 : 0)
+                + "\t" + (st == Player.STATE_BUFFERING ? 1 : 0) + "\t" + (st == Player.STATE_IDLE ? 1 : 0)
+                + "\t" + vs.width + "\t" + vs.height + "\t" + fps + "\t" + dropped
+                + "\t" + (vf != null && vf.codecs != null ? vf.codecs : (vf != null ? vf.sampleMimeType : ""));
+        sMain.postDelayed(NiteboxExo::poll, 100);
+    }
+
+    private static void describeTracks(Tracks tracks) {
+        sAudioIds.clear();
+        sTextIds.clear();
+        StringBuilder b = new StringBuilder();
+        List<Tracks.Group> groups = tracks.getGroups();
+        for (int g = 0; g < groups.size(); g++) {
+            Tracks.Group group = groups.get(g);
+            int type = group.getType();
+            String kind;
+            List<int[]> ids;
+            if (type == C.TRACK_TYPE_AUDIO) {
+                kind = "audio";
+                ids = sAudioIds;
+            } else if (type == C.TRACK_TYPE_TEXT) {
+                kind = "sub";
+                ids = sTextIds;
+            } else if (type == C.TRACK_TYPE_VIDEO) {
+                kind = "video";
+                ids = null;
+            } else {
+                continue;
+            }
+            for (int i = 0; i < group.length; i++) {
+                Format f = group.getTrackFormat(i);
+                int id;
+                if (ids != null) {
+                    ids.add(new int[] {g, i});
+                    id = ids.size();
+                } else {
+                    id = i + 1;
+                }
+                boolean external = f.id != null && f.id.startsWith("nbsub:");
+                b.append(kind).append('\t').append(id)
+                        .append('\t').append(clean(f.label))
+                        .append('\t').append(clean(f.language))
+                        .append('\t').append(clean(f.codecs != null ? f.codecs : f.sampleMimeType))
+                        .append('\t').append(f.channelCount > 0 ? f.channelCount : 0)
+                        .append('\t').append(group.isTrackSelected(i) && !(type == C.TRACK_TYPE_TEXT && sTextOff) ? 1 : 0)
+                        .append('\t').append(external ? 1 : 0)
+                        .append('\t').append((f.selectionFlags & C.SELECTION_FLAG_DEFAULT) != 0 ? 1 : 0)
+                        .append('\t').append((f.selectionFlags & C.SELECTION_FLAG_FORCED) != 0 ? 1 : 0)
+                        .append('\n');
+            }
+        }
+        sTracks = b.toString();
+    }
+
+    private static String clean(String s) {
+        return s == null ? "" : s.replace('\t', ' ').replace('\n', ' ');
+    }
+
+    private static MediaItem item() {
+        return new MediaItem.Builder().setUri(Uri.parse(sUrl)).setSubtitleConfigurations(new ArrayList<>(sSubs)).build();
+    }
+
+    /** headers: "Name: value" lines. */
+    public static void load(String url, String headers, double startSecs, boolean textOn) {
+        post(() -> {
+            sUrl = url;
+            sSubs.clear();
+            sCues = "";
+            sError = "";
+            sDecoder = "";
+            sTracks = "";
+            sTextOff = !textOn;
+            Map<String, String> h = new HashMap<>();
+            for (String line : headers.split("[\n,]")) {
+                int c = line.indexOf(':');
+                if (c > 0) {
+                    h.put(line.substring(0, c).trim(), line.substring(c + 1).trim());
+                }
+            }
+            if (!h.equals(sHeaders) && sPlayer != null) {
+                sPlayer.release();
+                sPlayer = null;
+            }
+            sHeaders = h;
+            ExoPlayer p = player();
+            p.setVideoSurfaceView(sView);
+            p.setTrackSelectionParameters(p.getTrackSelectionParameters().buildUpon()
+                    .clearOverrides()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !textOn)
+                    .build());
+            p.setMediaItem(item(), (long) (Math.max(0, startSecs) * 1000));
+            p.prepare();
+            p.setPlayWhenReady(true);
+        });
+    }
+
+    /** Add a subtitle file to the playing item (reloads it at the same spot). */
+    public static void addSubtitle(String url, String title, String lang) {
+        post(() -> {
+            if (sPlayer == null || sUrl == null) {
+                return;
+            }
+            String lower = url.toLowerCase();
+            String mime = lower.contains(".vtt") ? MimeTypes.TEXT_VTT
+                    : (lower.contains(".ass") || lower.contains(".ssa")) ? MimeTypes.TEXT_SSA
+                    : MimeTypes.APPLICATION_SUBRIP;
+            sSubs.add(new MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
+                    .setId("nbsub:" + sSubs.size())
+                    .setMimeType(mime)
+                    .setLanguage(lang.isEmpty() ? null : lang)
+                    .setLabel(title.isEmpty() ? null : title)
+                    .build());
+            long pos = sPlayer.getCurrentPosition();
+            boolean play = sPlayer.getPlayWhenReady();
+            sPlayer.setMediaItem(item(), pos);
+            sPlayer.prepare();
+            sPlayer.setPlayWhenReady(play);
+        });
+    }
+
+    public static void stop() {
+        post(() -> {
+            sCues = "";
+            sState = "";
+            sTracks = "";
+            if (sPlayer != null) {
+                sPlayer.stop();
+                sPlayer.clearMediaItems();
+                sPlayer.clearVideoSurfaceView(sView);
+            }
+        });
+    }
+
+    /** Give the video layer back (to mpv). */
+    public static void release() {
+        post(() -> {
+            sCues = "";
+            sState = "";
+            if (sPlayer != null) {
+                sPlayer.release();
+                sPlayer = null;
+            }
+        });
+    }
+
+    public static void setPaused(boolean paused) {
+        post(() -> {
+            if (sPlayer != null) {
+                sPlayer.setPlayWhenReady(!paused);
+            }
+        });
+    }
+
+    public static void seekTo(double secs) {
+        post(() -> {
+            if (sPlayer != null) {
+                sPlayer.seekTo((long) (Math.max(0, secs) * 1000));
+            }
+        });
+    }
+
+    public static void setVolume(float volume) {
+        post(() -> {
+            if (sPlayer != null) {
+                sPlayer.setVolume(volume);
+            }
+        });
+    }
+
+    public static void setSpeed(float speed) {
+        post(() -> {
+            if (sPlayer != null) {
+                sPlayer.setPlaybackParameters(new PlaybackParameters(speed));
+            }
+        });
+    }
+
+    /** Preferred languages, comma separated (mpv alang / slang). */
+    public static void setLanguages(String audio, String text) {
+        sAudioLangs = audio.isEmpty() ? new String[0] : audio.split(",");
+        sTextLangs = text.isEmpty() ? new String[0] : text.split(",");
+        post(NiteboxExo::applyLanguages);
+    }
+
+    private static void applyLanguages() {
+        if (sPlayer == null) {
+            return;
+        }
+        sPlayer.setTrackSelectionParameters(sPlayer.getTrackSelectionParameters().buildUpon()
+                .setPreferredAudioLanguages(sAudioLangs)
+                .setPreferredTextLanguages(sTextLangs)
+                .build());
+    }
+
+    /** id 0: no track (text only). */
+    public static void selectTrack(boolean audio, int id) {
+        post(() -> {
+            if (sPlayer == null) {
+                return;
+            }
+            int type = audio ? C.TRACK_TYPE_AUDIO : C.TRACK_TYPE_TEXT;
+            TrackSelectionParameters.Builder b = sPlayer.getTrackSelectionParameters().buildUpon();
+            List<int[]> ids = audio ? sAudioIds : sTextIds;
+            if (id <= 0 || id > ids.size()) {
+                if (!audio) {
+                    sTextOff = true;
+                    sCues = "";
+                    b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true);
+                }
+            } else {
+                int[] gi = ids.get(id - 1);
+                Tracks.Group group = sLastTracks.getGroups().get(gi[0]);
+                if (!audio) {
+                    sTextOff = false;
+                }
+                b.setTrackTypeDisabled(type, false)
+                        .setOverrideForType(new TrackSelectionOverride(group.getMediaTrackGroup(), gi[1]));
+            }
+            sPlayer.setTrackSelectionParameters(b.build());
+        });
+    }
+
+    public static String state() {
+        return sState;
+    }
+
+    public static String tracks() {
+        return sTracks;
+    }
+
+    public static String cues() {
+        return sCues;
+    }
+
+    public static String error() {
+        return sError;
+    }
+
+    public static String decoder() {
+        return sDecoder;
+    }
+}
