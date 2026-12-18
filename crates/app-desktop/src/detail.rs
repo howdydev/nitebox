@@ -228,6 +228,9 @@ pub struct Detail {
     /// The picker was opened for an episode of a series: once its sources
     /// are in, play the one used last for this series (skip the picker).
     auto_pick: bool,
+    /// The episode just played here: Play on it again opens the picker
+    /// (its source may have been the bad one).
+    just_played: Option<(u32, u32)>,
     /// Bumped whenever `streams` changes, so the UI rebuilds rows only then.
     pub streams_version: u64,
     /// Watched episodes (season, number), from the library.
@@ -283,6 +286,7 @@ impl Detail {
             chip_addons: Vec::new(),
             picker_chip: None,
             auto_pick: false,
+            just_played: None,
             ep_watched: HashSet::new(),
             ep_progress: HashMap::new(),
             revealed: false,
@@ -568,7 +572,32 @@ impl Detail {
         self.picker_chip = None;
         // Series: the next episode plays from the same source as last time
         // when there is one (the player's Sources panel can still switch).
-        self.auto_pick = self.kind_series && self.selected.is_some();
+        let ep = self.selected_episode().map(|e| (e.season, e.number));
+        self.auto_pick = self.kind_series && ep.is_some() && ep != self.just_played;
+    }
+
+    /// Back from the player, which was on episode `ep`: select it (autoplay
+    /// may have moved on) and don't auto-play its source again.
+    pub fn after_playback(&mut self, ep: Option<(u32, u32)>) {
+        self.just_played = ep;
+        let Some((season, number)) = ep else { return };
+        if let Some(i) = self
+            .episodes
+            .iter()
+            .position(|e| e.season == season && e.number == number)
+        {
+            self.selected = Some(i);
+            if let Some(si) = self.seasons.iter().position(|&x| x == season) {
+                self.season = si;
+            }
+            self.refresh_episode_lane();
+        }
+    }
+
+    /// "Change source" in the player: the picker, never an automatic pick.
+    pub fn change_source(&mut self) {
+        self.open_picker();
+        self.auto_pick = false;
     }
 
     pub fn close_picker(&mut self) {

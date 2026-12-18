@@ -144,7 +144,7 @@ export component PlayerScreen inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; }
             if root.view.has-sources: Button {
-                text: root.view.source-label != "" ? root.view.source-label : "Sources";
+                text: "Change source";
                 icon: "sources";
                 kind: "glass";
                 focused: root.f(root.lane-top, 1);

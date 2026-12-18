@@ -376,6 +376,8 @@ pub enum Effect {
     /// Night mode audio on or off (the caller also saves the preference).
     SetNightMode(bool),
     Leave,
+    /// Leave the player for the title page's source picker.
+    ChangeSource,
 }
 
 /// Playback state reported by mpv, when it has a file loaded.
@@ -1541,7 +1543,9 @@ impl Session {
 
     fn activate(&mut self, f: Focus, fx: &mut Vec<Effect>) {
         match (f.lane, f.col) {
-            (LANE_TOP, 1) => self.toggle_panel(Panel::Sources),
+            // Back to the title page's source picker (the in-player list
+            // was slow to use).
+            (LANE_TOP, 1) => fx.push(Effect::ChangeSource),
             (LANE_TOP, _) => fx.push(Effect::Leave),
             (LANE_PROMPT, col) => {
                 if self.still_watching {
@@ -2183,7 +2187,7 @@ mod tests {
     }
 
     #[test]
-    fn sources_panel_picks_a_source() {
+    fn change_source_leaves_for_the_picker() {
         let mut s = live();
         s.set_sources(
             vec![
@@ -2194,12 +2198,7 @@ mod tests {
         );
         assert_eq!(s.focus.len(LANE_TOP), 2);
         s.hover(LANE_TOP, 1);
-        cmd(&mut s, Command::Activate);
-        assert_eq!(s.panel, Panel::Sources);
-        assert_eq!(s.click_panel(0), vec![], "the playing source does nothing");
-        s.toggle_panel(Panel::Sources);
-        assert_eq!(s.click_panel(1), vec![Effect::PickSource(1)]);
-        assert_eq!(s.source, 1);
+        assert_eq!(cmd(&mut s, Command::Activate), vec![Effect::ChangeSource]);
     }
 
     #[test]

@@ -1488,6 +1488,11 @@ impl App {
     }
 
     fn leave_player(&mut self, ui: &AppWindow) {
+        let played = self
+            .session
+            .as_ref()
+            .and_then(|s| s.current_episode())
+            .map(|e| (e.season, e.number));
         if let Some(s) = &self.session
             && s.live
         {
@@ -1524,6 +1529,7 @@ impl App {
         self.sync_top(ui);
         if let Some(d) = self.detail.as_mut() {
             // Refresh the picker: the source just used goes on top.
+            d.after_playback(played);
             d.reload_streams();
             self.request_streams();
             self.render_detail(ui);
@@ -3145,6 +3151,14 @@ impl App {
                     self.leave_player(ui);
                     Ok(())
                 }
+                Effect::ChangeSource => {
+                    self.leave_player(ui);
+                    if let Some(d) = self.detail.as_mut() {
+                        d.change_source();
+                        self.render_detail(ui);
+                    }
+                    Ok(())
+                }
             };
             // Seeks and property sets fail harmlessly while nothing is loaded.
             if let Err(e) = r {
@@ -3365,6 +3379,46 @@ impl App {
         let _ = tx.send(Request::Install(url));
     }
 
+    /// Titles that open pages refer to by card id, with the title itself.
+    fn open_items(&self) -> Vec<(u32, catalog::Item)> {
+        let mut ids = vec![self.playing_item];
+        ids.extend(self.detail.as_ref().map(|d| d.item));
+        ids.extend(self.detail_back.iter().map(|b| b.0));
+        if let Some(d) = self.discover.as_ref() {
+            ids.extend(d.items.iter().copied());
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter()
+            .filter_map(|id| {
+                let it = self.home.item(id)?;
+                it.source.is_some().then(|| (id, it.clone()))
+            })
+            .collect()
+    }
+
+    /// After a Home rebuild: give the titles from [`Self::open_items`] their
+    /// new ids (or keep them as extra titles when no row has them now).
+    fn remap_items(&mut self, open: Vec<(u32, catalog::Item)>) {
+        let map: std::collections::HashMap<u32, u32> = open
+            .into_iter()
+            .map(|(old, it)| (old, self.home.add_extra(it)))
+            .collect();
+        let new = |id: u32| map.get(&id).copied().unwrap_or(id);
+        self.playing_item = new(self.playing_item);
+        if let Some(d) = self.detail.as_mut() {
+            d.item = new(d.item);
+        }
+        for b in &mut self.detail_back {
+            b.0 = new(b.0);
+        }
+        if let Some(d) = self.discover.as_mut() {
+            for id in &mut d.items {
+                *id = new(*id);
+            }
+        }
+    }
+
     /// Apply one event from the network worker.
     fn source_event(&mut self, ui: &AppWindow, ev: Event) {
         match ev {
@@ -3376,7 +3430,12 @@ impl App {
             Event::Home(catalog, sources) => {
                 ui.set_install_busy(false);
                 ui.set_install_message(SharedString::new());
+                // Card ids are handed out afresh with every rebuild (e.g.
+                // Continue watching changed after playback): keep open
+                // pages pointing at the same titles.
+                let open = self.open_items();
                 self.home.set_catalog(ui, catalog, sources);
+                self.remap_items(open);
                 // First Home of this run: ask who's watching (with 2+ profiles).
                 if std::mem::take(&mut self.ask_profile)
                     && self.session.is_none()
@@ -3715,7 +3774,8 @@ impl App {
             subtitle_label: sub.into(),
             audio_label: audio.into(),
             preview_art: thumb,
-            has_sources: !s.sources.is_empty(),
+            // "Change source" goes back to the title page's picker.
+            has_sources: !s.sources.is_empty() && self.detail.is_some(),
             source_label: s
                 .sources
                 .get(s.source)
