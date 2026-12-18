@@ -298,6 +298,8 @@ export component DetailScreen inherits Rectangle {
     }
     property <bool> is-open: root.view.open;
     changed is-open => { root.scroll = 0; }
+    property <bool> is-ready: root.view.ready;
+    changed is-ready => { if (!root.is-ready) { root.scroll = 0; } }
     changed max-scroll => { root.scroll = min(root.scroll, root.max-scroll); }
 
     // Backdrop with a gentle parallax.
@@ -310,7 +312,7 @@ export component DetailScreen inherits Rectangle {
             height: parent.height;
             source: root.view.backdrop;
             image-fit: cover;
-            opacity: self.source.width > 0 ? 1 : 0;
+            opacity: self.source.width > 0 && root.view.ready ? 1 : 0;
             animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
         }
         Rectangle { background: @linear-gradient(90deg, Palette.base.with-alpha(0.97) 0%, Palette.base.with-alpha(0.82) 34%, Palette.base.with-alpha(0.38) 64%, Palette.base.with-alpha(0.06) 88%); }
@@ -327,10 +329,11 @@ export component DetailScreen inherits Rectangle {
     }
 
     // Content rises into place as the page opens.
-    property <length> rise: root.view.open ? 0 : 36px * Theme.s;
+    property <length> rise: root.view.open && root.view.ready ? 0 : 36px * Theme.s;
     animate rise { duration: Motion.slow; easing: Motion.emphasized; }
 
     content := Rectangle {
+        visible: root.view.ready;
         y: -root.scroll + root.rise;
         height: root.content-h;
         animate y { duration: 260ms; easing: cubic-bezier(0.2, 0.7, 0.2, 1); }
@@ -608,6 +611,67 @@ export component DetailScreen inherits Rectangle {
         col-end := Rectangle {
             y: extras.y + extras.height + Space.huge;
             height: 0;
+        }
+    }
+
+    // Until the page is ready: a plain cover and a skeleton shaped like the
+    // header (and the episode row for series). On ready the skeleton goes
+    // and the cover fades by colour (no offscreen layer) as the content
+    // rises in, so the page appears whole.
+    Rectangle {
+        background: root.view.ready ? Palette.base.with-alpha(0) : Palette.base;
+        animate background { duration: Motion.crossfade; easing: Motion.standard; }
+    }
+    if !root.view.ready: Rectangle {
+        property <length> w: root.width - Space.page * 2;
+        property <length> head-y: Sizes.nav-height + Space.xl;
+        property <length> head-h: max(root.height * 0.64 - self.head-y, 300px * Theme.s);
+        VerticalLayout {
+            x: Space.page;
+            y: parent.head-y;
+            width: parent.w;
+            height: parent.head-h;
+            spacing: Space.sm;
+            SkeletonText {
+                width: 120px * Theme.s;
+                line-height: Type.caption * 1.3;
+            }
+            HorizontalLayout {
+                alignment: start;
+                padding-top: Space.xs;
+                padding-bottom: Space.xs;
+                Skeleton {
+                    width: max(Theme.window-width * 0.3, 320px * Theme.s);
+                    height: max(84px, 150px * Theme.s);
+                    radius: Radius.md;
+                }
+            }
+            SkeletonText {
+                width: max(Theme.window-width * 0.2, 240px * Theme.s);
+                line-height: Type.body * 1.3;
+            }
+            for k in 3: SkeletonText {
+                width: max(Theme.window-width * 0.48, 520px * Theme.s);
+                line-height: Type.body * 1.3;
+                fill: k == 2 ? 0.55 : (k == 1 ? 0.92 : 0.97);
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                padding-top: Space.lg;
+                spacing: Space.md;
+                alignment: start;
+                vertical-stretch: 0;
+                for k in 3: Skeleton {
+                    width: (k == 0 ? 168px : 150px) * Theme.s;
+                    height: Sizes.control;
+                    radius: self.height / 2;
+                }
+            }
+        }
+        if root.view.is-series: SkeletonCards {
+            y: parent.head-y + parent.head-h + Space.xxl + Sizes.control-sm + Space.md;
+            width: root.width;
+            landscape: true;
         }
     }
 

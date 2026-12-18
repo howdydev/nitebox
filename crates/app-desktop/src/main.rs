@@ -2021,6 +2021,9 @@ impl App {
                         d.set_addon_description(desc);
                     }
                     let backdrop = m.background.clone().filter(|u| u.starts_with("http"));
+                    if backdrop.is_some() {
+                        d.backdrop_expected = true;
+                    }
                     d.set_episodes(detail::episodes_from_meta(&m));
                     if d.kind_series {
                         self.request_streams();
@@ -2057,6 +2060,9 @@ impl App {
                 }
                 d.set_extras(*extras);
             }
+            Event::EnrichNone { item } if item == d.item => {
+                d.extras_done = true;
+            }
             Event::ExtraArt { item, slot, image } if item == d.item => {
                 self.extras_art
                     .insert(slot, slint::Image::from_rgba8(image));
@@ -2067,6 +2073,11 @@ impl App {
     }
 
     fn render_detail(&mut self, ui: &AppWindow) {
+        let has_logo = self.extras_art.contains_key(&sources::ArtSlot::Logo);
+        if let Some(d) = self.detail.as_mut() {
+            let has_backdrop = self.home.art.backdrop.contains_key(&d.item);
+            d.check_ready(has_backdrop, has_logo);
+        }
         let Some(d) = self.detail.as_ref() else {
             return;
         };
@@ -2210,6 +2221,7 @@ impl App {
             .collect();
         let mut view = DetailView {
             open: true,
+            ready: d.revealed,
             eyebrow: eyebrow.into(),
             title: it.title.as_str().into(),
             meta: meta.into(),
@@ -3139,6 +3151,14 @@ impl App {
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
         let Some(ui) = self.ui() else { return };
+        // Show a detail page still waiting on slow art once its wait is up.
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|d| !d.revealed && d.opened.elapsed() >= detail::REVEAL_TIMEOUT)
+        {
+            self.render_detail(&ui);
+        }
         self.update_discord();
         // Fullscreen can also change outside the app's buttons (the OS).
         let full = ui.window().is_fullscreen();
@@ -3429,6 +3449,7 @@ impl App {
             ev @ (Event::Streams { .. }
             | Event::Thumb { .. }
             | Event::Enriched { .. }
+            | Event::EnrichNone { .. }
             | Event::ExtraArt { .. }) => self.detail_event(ui, ev),
             ev @ (Event::SearchStarted { .. }
             | Event::Search { .. }

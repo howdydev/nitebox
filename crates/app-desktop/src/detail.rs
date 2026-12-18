@@ -21,6 +21,7 @@
 //! lanes [`LANE_PICKER`]` + i` in the detail focus scope (for the pointer).
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use crate::catalog::{Episode, Item, Kind};
 use crate::focus::{Focus, FocusModel, Move};
@@ -230,7 +231,19 @@ pub struct Detail {
     pub ep_watched: HashSet<(u32, u32)>,
     /// Resume points of episodes, 0..1.
     pub ep_progress: HashMap<(u32, u32), f32>,
+    /// The page shows a skeleton until its details, logo and backdrop are
+    /// in (or `REVEAL_TIMEOUT` passes), then everything at once, so nothing
+    /// jumps around as late art lands.
+    pub revealed: bool,
+    pub opened: Instant,
+    /// The metadata providers answered (or there are none).
+    pub extras_done: bool,
+    /// A backdrop is on its way (the catalog or add-on named one).
+    pub backdrop_expected: bool,
 }
+
+/// Longest the page waits for its art before showing anyway.
+pub const REVEAL_TIMEOUT: Duration = Duration::from_millis(2500);
 
 /// Sources the picker shows at first, and how many more load at a time.
 pub const PICKER_BATCH: usize = 24;
@@ -268,7 +281,25 @@ impl Detail {
             picker_chip: None,
             ep_watched: HashSet::new(),
             ep_progress: HashMap::new(),
+            revealed: false,
+            opened: Instant::now(),
+            extras_done: item.source.is_none(),
+            backdrop_expected: item.backdrop_url.is_some(),
         }
+    }
+
+    /// Whether the page can be shown: the add-on meta and the extras have
+    /// answered, and the logo and backdrop they name are loaded. Once true
+    /// it stays true.
+    pub fn check_ready(&mut self, has_backdrop: bool, has_logo: bool) -> bool {
+        if !self.revealed {
+            let meta = self.meta != Load::Loading;
+            let logo = has_logo || !self.extras.as_ref().is_some_and(|e| e.logo.is_some());
+            let backdrop = has_backdrop || !self.backdrop_expected;
+            self.revealed = (meta && self.extras_done && logo && backdrop)
+                || self.opened.elapsed() >= REVEAL_TIMEOUT;
+        }
+        self.revealed
     }
 
     /// Whether every episode of the season shown is watched.
@@ -620,6 +651,7 @@ impl Detail {
 
     /// Enrichment arrived from the metadata providers.
     pub fn set_extras(&mut self, e: mp_meta::Enrichment) {
+        self.extras_done = true;
         // Provider overviews are localised and usually fuller.
         if let Some(o) = e.overview.as_ref().filter(|o| o.len() > 40) {
             self.description = o.clone();

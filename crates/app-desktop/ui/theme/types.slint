@@ -163,6 +163,9 @@ export struct PersonData {
 // Everything the detail page shows.
 export struct DetailView {
     open: bool,
+    // False while the page waits for its details, logo and backdrop: a
+    // skeleton shows instead, then the whole page appears at once.
+    ready: bool,
     eyebrow: string,
     title: string,
     meta: string,

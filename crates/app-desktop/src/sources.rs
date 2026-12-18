@@ -182,6 +182,9 @@ pub enum Event {
         item: u32,
         extras: Box<mp_meta::Enrichment>,
     },
+    /// No extras will come for this title (no providers enabled, or none
+    /// had anything), so the detail page needn't wait for them.
+    EnrichNone { item: u32 },
     ExtraArt {
         item: u32,
         slot: ArtSlot,
@@ -553,6 +556,7 @@ impl Worker {
             }
             Request::Enrich { item, type_, id } => {
                 let Some(req) = mp_meta::Request::from_stremio(&type_, &id) else {
+                    send(Event::EnrichNone { item });
                     return;
                 };
                 // Keys saved in Settings take effect without a restart.
@@ -561,6 +565,7 @@ impl Worker {
                 self.meta
                     .set_keys(crate::extras::load_keys(Some(&accounts)));
                 if !self.meta.is_enabled() {
+                    send(Event::EnrichNone { item });
                     return;
                 }
                 let meta = self.meta.clone();
@@ -569,7 +574,9 @@ impl Worker {
                     for (p, e) in &extras.errors {
                         tracing::warn!(provider = p.name(), "metadata: {e}");
                     }
-                    if !extras.is_empty() {
+                    if extras.is_empty() {
+                        send(Event::EnrichNone { item });
+                    } else {
                         send(Event::Enriched {
                             item,
                             extras: Box::new(extras),
