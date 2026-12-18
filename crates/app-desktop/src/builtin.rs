@@ -137,6 +137,7 @@ fn server(services: Option<&crate::services::Services>) -> String {
 }
 
 /// The manifest, built here so Home needs no extra request to start.
+#[cfg(test)]
 fn manifest() -> Manifest {
     manifest_for(false)
 }
