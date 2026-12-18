@@ -4183,7 +4183,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
             Duration::from_millis(250),
             move || {
                 if let Some(ui) = weak.upgrade() {
-                    ui.set_video_layer(android::video_layer_active());
+                    ui.set_video_layer(android::video_layer_tick());
                 }
             },
         );
