@@ -39,6 +39,8 @@ pub const LOCAL_ONLY_SETTINGS: &[&str] = &[
     "settings/playback/pause_on_minimize",
     "settings/integrations/discord_presence",
     "settings/updates/check_on_start",
+    "settings/updates/send_crash_reports",
+    "settings/updates/send_crash_reports_since",
 ];
 
 /// Sign-ins that can be copied to another device.

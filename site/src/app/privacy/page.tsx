@@ -40,7 +40,7 @@ export default function PrivacyPage() {
         <p>We don&apos;t use analytics, advertising or tracking, and we don&apos;t sell or share your data.</p>
 
         <h2>Things that don&apos;t go through us</h2>
-        <p>Add-ons, debrid services, Trakt, subtitle sites and any other service you connect in Nitebox talk to your device directly, under their own privacy policies. App update checks go to GitHub. Crash reports stay on your computer unless you choose to post one.</p>
+        <p>Add-ons, debrid services, Trakt, subtitle sites and any other service you connect in Nitebox talk to your device directly, under their own privacy policies. App update checks go to GitHub. Crash reports stay on your computer unless you choose to post one. If you turn on Send crash reports, new crash details (no name, email or file names) go to Sentry.</p>
 
         <h2>This website</h2>
         <p>nitebox.app is hosted on Cloudflare Pages. It uses no cookies, analytics or trackers. To show the latest version, the download buttons ask GitHub&apos;s public API, and downloads come straight from GitHub, so GitHub sees your IP address when that happens.</p>

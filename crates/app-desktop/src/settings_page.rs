@@ -75,6 +75,8 @@ pub enum RowId {
     UpdateOnStart,
     /// Saved crash reports: report or open the folder.
     CrashReports,
+    /// Send crash reports to Sentry (opt-in; only in builds with a key).
+    SendCrashReports,
     /// Local library: add a folder, scan, and each folder.
     LocalAdd,
     LocalScan,
@@ -757,6 +759,7 @@ impl SettingsPage {
                 (RowId::CheckUpdates, "Updates"),
                 (RowId::UpdateOnStart, ""),
                 (RowId::CrashReports, "Troubleshooting"),
+                (RowId::SendCrashReports, ""),
                 (RowId::DataFolder, ""),
                 (RowId::Credits, "Credits"),
                 (RowId::Privacy, "Privacy"),
@@ -764,6 +767,8 @@ impl SettingsPage {
             .into_iter()
             // No file browser to open on a TV.
             .filter(|(r, _)| !ANDROID || *r != RowId::DataFolder)
+            // Builds without a Sentry key have nothing to send to.
+            .filter(|(r, _)| *r != RowId::SendCrashReports || crate::sentry::configured())
             .collect(),
         }
     }
@@ -1032,6 +1037,11 @@ impl SettingsPage {
                 s.updates.check_on_start,
                 "Only asks GitHub for the latest release; nothing about you is sent",
             ),
+            RowId::SendCrashReports => switch(
+                "Send crash reports",
+                s.updates.send_crash_reports,
+                "Sends crash details to Sentry to help fix bugs. No name, email or file names",
+            ),
             RowId::CrashReports => {
                 let (value, detail) = if self.crash_new > 0 {
                     (
@@ -1054,8 +1064,13 @@ impl SettingsPage {
                     (
                         "Open folder",
                         format!(
-                            "{} kept on this computer, never sent automatically",
-                            self.crash_count
+                            "{} kept on this computer{}",
+                            self.crash_count,
+                            if s.updates.send_crash_reports && crate::sentry::configured() {
+                                ""
+                            } else {
+                                ", never sent automatically"
+                            }
                         ),
                     )
                 } else {
@@ -2113,6 +2128,16 @@ impl SettingsPage {
             }
             RowId::Discord => s.integrations.discord_presence = !s.integrations.discord_presence,
             RowId::UpdateOnStart => s.updates.check_on_start = !s.updates.check_on_start,
+            RowId::SendCrashReports => {
+                let u = &mut s.updates;
+                u.send_crash_reports = !u.send_crash_reports;
+                if u.send_crash_reports {
+                    // Only crashes from now on; older reports stay local.
+                    u.send_crash_reports_since = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                }
+            }
             RowId::AudioLanguage => {
                 let langs = &mut s.languages.audio;
                 let cur = langs.first().cloned().unwrap_or_else(|| "en".into());

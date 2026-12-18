@@ -29,6 +29,7 @@ mod perf;
 mod playback;
 mod search;
 mod seek_preview;
+mod sentry;
 mod services;
 mod session;
 mod settings_page;
@@ -3732,6 +3733,15 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         a.render_notice(&ui);
         if services.settings().updates.check_on_start && !mock {
             let _ = a.updates.send(update::Request::Check { quiet: true });
+        }
+        // Opt-in: send new crash reports to Sentry (see sentry.rs).
+        if !mock {
+            let u = services.settings().updates;
+            sentry::on_start(
+                a.crash_dir.clone(),
+                u.send_crash_reports,
+                u.send_crash_reports_since,
+            );
         }
     }
     {
