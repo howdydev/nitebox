@@ -97,14 +97,10 @@ pub fn leave() {
 }
 
 fn move_task_to_back() -> jni::errors::Result<()> {
-    use jni::objects::{JObject, JValue};
-    let ctx = ndk_context::android_context();
-    // SAFETY: the VM and activity pointers come from the NativeActivity glue
-    // and stay valid for the life of the process.
-    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast())? };
-    let mut env = vm.attach_current_thread()?;
-    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-    env.call_method(&activity, "moveTaskToBack", "(Z)Z", &[JValue::Bool(1)])?;
+    // Through the Java helper: it holds the Activity (the NDK context is
+    // the Application on some devices, e.g. Fire TV, which has no
+    // moveTaskToBack and aborted the app).
+    exo::move_task_to_back();
     Ok(())
 }
 
@@ -435,6 +431,28 @@ pub mod exo {
     pub fn keep_screen_on(on: bool) {
         call("setKeepScreenOn", "(Z)V", &[JValue::Bool(on as u8)]);
     }
+    pub fn move_task_to_back() {
+        call("moveTaskToBack", "()V", &[]);
+    }
+
+    /// Android 8-9 update install (no MediaStore Downloads): "" or an error.
+    pub fn install_legacy(path: &str) -> String {
+        with_class(|env, c| {
+            let p = env.new_string(path)?;
+            let o = env
+                .call_static_method(
+                    c,
+                    "installLegacy",
+                    "(Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(&p)],
+                )?
+                .l()?;
+            let s: String = env.get_string(&JString::from(o))?.into();
+            Ok(s)
+        })
+        .unwrap_or_else(|| "the installer couldn't start".into())
+    }
+
     /// Night mode: a compressor on ExoPlayer's audio session.
     pub fn set_night(on: bool) {
         call("setNight", "(Z)V", &[JValue::Bool(on as u8)]);

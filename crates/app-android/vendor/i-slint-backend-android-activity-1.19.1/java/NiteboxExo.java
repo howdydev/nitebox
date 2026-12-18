@@ -481,4 +481,56 @@ public final class NiteboxExo {
             }
         });
     }
+
+    /** Back on the home screen: leave like the Home button does. */
+    public static void moveTaskToBack() {
+        post(() -> {
+            if (sActivity != null) {
+                sActivity.moveTaskToBack(true);
+            }
+        });
+    }
+
+    /**
+     * Android 8-9 (Fire TV): no MediaStore Downloads. Copy the APK to the
+     * app's external files folder and open the installer on a file: URI.
+     * Returns "" on success, else the error.
+     */
+    public static String installLegacy(String path) {
+        try {
+            Activity a = sActivity;
+            if (a == null) {
+                return "the app isn't ready yet";
+            }
+            java.io.File dir = a.getExternalFilesDir(null);
+            if (dir == null) {
+                dir = a.getExternalCacheDir();
+            }
+            if (dir == null) {
+                return "no storage for the update";
+            }
+            java.io.File out = new java.io.File(dir, "nitebox-update.apk");
+            try (java.io.InputStream in = new java.io.FileInputStream(path);
+                    java.io.OutputStream os = new java.io.FileOutputStream(out)) {
+                byte[] buf = new byte[1 << 16];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    os.write(buf, 0, n);
+                }
+            }
+            out.setReadable(true, false);
+            new java.io.File(path).delete();
+            // file: URIs to other apps are blocked by StrictMode on 7+; the
+            // package installer can read them, so lift that check.
+            android.os.StrictMode.setVmPolicy(new android.os.StrictMode.VmPolicy.Builder().build());
+            android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW);
+            i.setDataAndType(Uri.fromFile(out), "application/vnd.android.package-archive");
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                    | android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            a.startActivity(i);
+            return "";
+        } catch (Throwable t) {
+            return t.toString();
+        }
+    }
 }

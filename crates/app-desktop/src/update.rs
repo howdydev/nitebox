@@ -414,55 +414,22 @@ fn android_install(path: &std::path::Path) -> Result<(), Box<dyn std::error::Err
     let mut env = vm.attach_current_thread()?;
     let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let pm = env
-            .call_method(
-                &activity,
-                "getPackageManager",
-                "()Landroid/content/pm/PackageManager;",
-                &[],
-            )?
-            .l()?;
-        let allowed = env
-            .call_method(&pm, "canRequestPackageInstalls", "()Z", &[])?
-            .z()?;
+        let sdk = env
+            .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
+            .i()?;
         let new_task = 0x1000_0000;
-        if !allowed {
-            let pkg = env
-                .call_method(&activity, "getPackageName", "()Ljava/lang/String;", &[])?
-                .l()?;
-            let pkg = jni::objects::JString::from(pkg);
-            let pkg: String = env.get_string(&pkg)?.into();
-            let uri_s = env.new_string(format!("package:{pkg}"))?;
-            let uri = env
-                .call_static_method(
-                    "android/net/Uri",
-                    "parse",
-                    "(Ljava/lang/String;)Landroid/net/Uri;",
-                    &[JValue::Object(&uri_s)],
-                )?
-                .l()?;
-            let action = env.new_string("android.settings.MANAGE_UNKNOWN_APP_SOURCES")?;
-            let intent = env.new_object(
-                "android/content/Intent",
-                "(Ljava/lang/String;Landroid/net/Uri;)V",
-                &[JValue::Object(&action), JValue::Object(&uri)],
-            )?;
-            env.call_method(
-                &intent,
-                "addFlags",
-                "(I)Landroid/content/Intent;",
-                &[JValue::Int(new_task)],
-            )?;
-            env.call_method(
-                &activity,
-                "startActivity",
-                "(Landroid/content/Intent;)V",
-                &[JValue::Object(&intent)],
-            )?;
-            return Err(
-                "allow Nitebox to install apps (the setting just opened), then press Update again"
-                    .into(),
-            );
+        // Below Android 8, "unknown sources" is one system setting.
+        if sdk >= 26 {
+            install_permission(&mut env, &activity, new_task)?;
+        }
+        if sdk < 29 {
+            // Android 8-9 (Fire TV): no MediaStore Downloads.
+            let err = crate::android::exo::install_legacy(&path.to_string_lossy());
+            return if err.is_empty() {
+                Ok(())
+            } else {
+                Err(err.into())
+            };
         }
         // Downloads/nitebox-update.apk through MediaStore.
         let resolver = env
@@ -560,6 +527,66 @@ fn android_install(path: &std::path::Path) -> Result<(), Box<dyn std::error::Err
         let _ = env.exception_clear();
     }
     result
+}
+
+/// Android 8+: send the user to "install unknown apps" for Nitebox first.
+#[cfg(target_os = "android")]
+fn install_permission(
+    env: &mut jni::JNIEnv,
+    activity: &jni::objects::JObject,
+    new_task: i32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use jni::objects::JValue;
+    let pm = env
+        .call_method(
+            activity,
+            "getPackageManager",
+            "()Landroid/content/pm/PackageManager;",
+            &[],
+        )?
+        .l()?;
+    let allowed = env
+        .call_method(&pm, "canRequestPackageInstalls", "()Z", &[])?
+        .z()?;
+    if !allowed {
+        let pkg = env
+            .call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])?
+            .l()?;
+        let pkg = jni::objects::JString::from(pkg);
+        let pkg: String = env.get_string(&pkg)?.into();
+        let uri_s = env.new_string(format!("package:{pkg}"))?;
+        let uri = env
+            .call_static_method(
+                "android/net/Uri",
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&uri_s)],
+            )?
+            .l()?;
+        let action = env.new_string("android.settings.MANAGE_UNKNOWN_APP_SOURCES")?;
+        let intent = env.new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;Landroid/net/Uri;)V",
+            &[JValue::Object(&action), JValue::Object(&uri)],
+        )?;
+        env.call_method(
+            &intent,
+            "addFlags",
+            "(I)Landroid/content/Intent;",
+            &[JValue::Int(new_task)],
+        )?;
+        env.call_method(
+            activity,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )?;
+        return Err(
+            "allow Nitebox to install apps (the setting just opened), then press Update again"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(not(any(windows, target_os = "android")))]
