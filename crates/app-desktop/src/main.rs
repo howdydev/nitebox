@@ -4170,6 +4170,23 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     {
+        // Picture-in-picture: controls go as soon as the pointer leaves.
+        #[cfg(not(target_os = "android"))]
+        {
+            use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+            let a = app.clone();
+            ui.window().on_winit_window_event(move |_, e| {
+                if matches!(e, WindowEvent::CursorLeft { .. })
+                    && let Ok(mut a) = a.try_borrow_mut()
+                {
+                    a.with_session(|s| {
+                        s.pointer_left();
+                        Vec::new()
+                    });
+                }
+                EventResult::Propagate
+            });
+        }
         let pb = ui.global::<PlayerBridge>();
         let a = app.clone();
         pb.on_activity(move || {
