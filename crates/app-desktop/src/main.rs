@@ -3546,6 +3546,9 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         cfg!(target_os = "android") || std::env::var("NITEBOX_LITE").is_ok_and(|v| v == "1"),
     );
     let player = Player::new()?;
+    // Android TV: mpv draws into the native video layer when it exists.
+    #[cfg(target_os = "android")]
+    android::set_video_player(&player);
     // mpv writes its own log here (rewritten each launch); a stream that
     // never starts is explained from it.
     if let Err(e) = player.set_string("log-file", &mpv_log_file().to_string_lossy()) {
@@ -3771,8 +3774,15 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                     perf::frame_begin();
                     // Only draw video while the player is open; the home screen
                     // is opaque and would cover it anyway.
+                    // On Android the video may be on its own layer under the
+                    // window instead (see app-android's video_layer).
+                    #[cfg(target_os = "android")]
+                    let on_layer = android::video_layer_active();
+                    #[cfg(not(target_os = "android"))]
+                    let on_layer = false;
                     if let (Some(r), Some(ui)) = (renderer.borrow().as_ref(), weak.upgrade())
                         && ui.get_player_open()
+                        && !on_layer
                     {
                         let size = ui.window().size();
                         if let Err(e) = r.render(size.width, size.height) {
@@ -4162,6 +4172,23 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let _perf_timer = perf::init();
+    // Android: keep the window see-through over the native video layer
+    // while it is in use (AppWindow.video-layer).
+    #[cfg(target_os = "android")]
+    let _video_layer_timer = {
+        let t = slint::Timer::default();
+        let weak = ui.as_weak();
+        t.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(250),
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_video_layer(android::video_layer_active());
+                }
+            },
+        );
+        t
+    };
     modal_tick::install(&ui.as_weak());
     ui.run()?;
     Ok(())

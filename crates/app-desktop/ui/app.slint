@@ -29,7 +29,10 @@ export component AppWindow inherits Window {
     min-height: root.pip ? 144px : 540px;
     always-on-top: root.pip;
     no-frame: root.pip;
-    background: #000000;
+    // Android: transparent while playing on the native video layer, which
+    // sits behind the window.
+    in property <bool> video-layer;
+    background: root.video-layer && root.player-open ? transparent : #000000;
 
     // Home.
     in property <image> backdrop-a;

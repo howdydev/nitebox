@@ -24,6 +24,7 @@ use ndk_08 as ndk;
 use ndk_09 as ndk;
 
 pub use android_activity::AndroidApp;
+pub use javahelper::{VideoSurfaceHook, set_video_surface_hook};
 use android_activity::PollEvent;
 use androidwindowadapter::AndroidWindowAdapter;
 use core::ops::ControlFlow;

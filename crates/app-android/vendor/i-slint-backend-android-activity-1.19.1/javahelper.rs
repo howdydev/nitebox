@@ -21,7 +21,8 @@ use i_slint_core::item_rendering::HasFont;
 use i_slint_core::items::{CapitalizationMode, ColorScheme, InputType};
 use i_slint_core::lengths::{LogicalLength, PhysicalEdges};
 use i_slint_core::platform::{Key, WindowAdapter, WindowEvent, WindowEventDispatchResult};
-use jni::objects::{JClass, JClassLoader, JString, LoaderContext};
+use jni::objects::{JClass, JClassLoader, JObject, JString, LoaderContext};
+use jni::refs::Reference as _;
 use jni::sys::{jfloat, jint};
 use jni::{Env, JavaVM, bind_java_type};
 use std::sync::OnceLock;
@@ -183,6 +184,10 @@ bind_java_type! {
                     preedit_end: jint
             ) -> (),
             fn = callback_update_text,
+        },
+        pub static fn video_surface {
+            sig = (surface: JObject) -> (),
+            fn = callback_video_surface,
         },
         pub static fn update_selection {
             sig = (cursor_position: jint, anchor_position: jint) -> (),
@@ -928,6 +933,47 @@ fn callback_popup_menu_action<'local>(
         }
     })
     .unwrap();
+    Ok(())
+}
+
+/// Nitebox: told when the native video layer's surface appears (a global
+/// reference to the `android.view.Surface`, as mpv's `wid`) or goes away
+/// (None: stop drawing to it before returning).
+pub type VideoSurfaceHook = Box<dyn Fn(Option<i64>) + Send + Sync>;
+static VIDEO_SURFACE_HOOK: std::sync::OnceLock<VideoSurfaceHook> = std::sync::OnceLock::new();
+static VIDEO_SURFACE: std::sync::Mutex<Option<jni::refs::Global<JObject<'static>>>> =
+    std::sync::Mutex::new(None);
+
+/// Set once; called on Android's UI thread. If a surface already exists, the
+/// hook is told about it right away.
+pub fn set_video_surface_hook(hook: VideoSurfaceHook) {
+    let current = VIDEO_SURFACE.lock().unwrap().as_ref().map(|g| g.as_raw() as i64);
+    if VIDEO_SURFACE_HOOK.set(hook).is_ok()
+        && let Some(raw) = current
+    {
+        (VIDEO_SURFACE_HOOK.get().unwrap())(Some(raw));
+    }
+}
+
+fn callback_video_surface<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    surface: JObject<'local>,
+) -> Result<(), jni::errors::Error> {
+    let mut slot = VIDEO_SURFACE.lock().unwrap();
+    if surface.is_null() {
+        if let Some(hook) = VIDEO_SURFACE_HOOK.get() {
+            hook(None);
+        }
+        *slot = None;
+    } else {
+        let global = env.new_global_ref(&surface)?;
+        let raw = global.as_raw() as i64;
+        *slot = Some(global);
+        if let Some(hook) = VIDEO_SURFACE_HOOK.get() {
+            hook(Some(raw));
+        }
+    }
     Ok(())
 }
 

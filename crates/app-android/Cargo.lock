@@ -321,11 +321,13 @@ dependencies = [
  "discord-rich-presence",
  "futures-util",
  "gilrs",
+ "i-slint-backend-android-activity",
  "image",
  "jni 0.21.1",
  "libmpv2-sys",
  "mp-cloud",
  "mp-core",
+ "mp-localfiles",
  "mp-meta",
  "mp-pairing",
  "mp-search",
@@ -4540,6 +4542,15 @@ dependencies = [
  "rusqlite",
  "serde",
  "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "mp-localfiles"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "tracing",
 ]
 

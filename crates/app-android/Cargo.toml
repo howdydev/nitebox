@@ -34,6 +34,8 @@ mp-thumbs = { path = "../thumbs" }
 mp-cloud = { path = "../cloud" }
 mp-localfiles = { path = "../localfiles" }
 slint = { version = "1.19", features = ["backend-android-activity-06", "renderer-skia-opengl"] }
+# Direct dependency (same patched copy Slint uses) for the native video layer hook.
+i-slint-backend-android-activity = { version = "=1.19.1", default-features = false, features = ["aa-06"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time"] }

@@ -13,6 +13,7 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.TypedArray;
 import android.graphics.Insets;
+import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
@@ -27,6 +28,8 @@ import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.MotionEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowInsets;
@@ -487,8 +490,39 @@ public class SlintAndroidJavaHelper {
     public SlintAndroidJavaHelper(Activity activity) {
         mActivity = activity;
         mInputView = new SlintInputView(activity);
+        mActivity.runOnUiThread(this::attachVideoView);
         mActivity.runOnUiThread(this::attachInputView);
     }
+
+    // Nitebox: a native video layer under the UI, like mpv-android. mpv
+    // draws (vo=gpu, MediaCodec frames with no copy) into this SurfaceView's
+    // own surface, which Android places behind the window; the UI window is
+    // made translucent and leaves the video area transparent while playing,
+    // so the video shows through without the UI redrawing on every frame.
+    private void attachVideoView() {
+        mActivity.getWindow().setFormat(PixelFormat.TRANSLUCENT);
+        SurfaceView video = new SurfaceView(mActivity);
+        video.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                videoSurface(holder.getSurface());
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                videoSurface(null);
+            }
+        });
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT);
+        mActivity.addContentView(video, params);
+    }
+
+    public static native void videoSurface(Object surface);
 
     private void attachInputView() {
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,

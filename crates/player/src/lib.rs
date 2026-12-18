@@ -98,6 +98,10 @@ impl Player {
                 init.set_option("hwdec", "mediacodec,mediacodec-copy")?;
                 init.set_option("hdr-compute-peak", "no")?;
                 init.set_option("vd-lavc-dr", "yes")?;
+                // For the native video layer (app-android), where mpv draws
+                // into a SurfaceView with vo=gpu instead of the render API.
+                init.set_option("gpu-context", "android")?;
+                init.set_option("opengl-es", "yes")?;
             }
             Ok(())
         })?;

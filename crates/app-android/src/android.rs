@@ -43,6 +43,7 @@ fn android_main(app: slint::android::AndroidApp) {
         eprintln!("av_jni_set_java_vm failed: no hardware decoding or audio");
     }
 
+    video_layer::init();
     if let Err(e) = slint::android::init(app) {
         eprintln!("slint android init: {e}");
         std::process::exit(1);
@@ -101,3 +102,76 @@ fn move_task_to_back() -> jni::errors::Result<()> {
     env.call_method(&activity, "moveTaskToBack", "(Z)Z", &[JValue::Bool(1)])?;
     Ok(())
 }
+
+/// The native video layer: a SurfaceView behind the UI window (added by the
+/// Slint Java helper). While it exists, mpv draws straight into it (vo=gpu,
+/// MediaCodec frames with no copy), the UI window stays transparent over the
+/// video, and the UI only redraws when the UI changes. Without it, video goes
+/// through the GL render API under the UI as on the desktop.
+mod video_layer {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct State {
+        surface: Option<i64>,
+        player: Option<mp_core::player::Player>,
+    }
+
+    static STATE: Mutex<State> = Mutex::new(State {
+        surface: None,
+        player: None,
+    });
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+    fn attach(p: &mp_core::player::Player, wid: i64) {
+        let r = p
+            .set_string("wid", &wid.to_string())
+            .and_then(|_| p.set_string("vo", "gpu"));
+        match r {
+            Ok(()) => ACTIVE.store(true, Ordering::Release),
+            Err(e) => {
+                eprintln!("video layer: {e}; using the GL render path");
+                let _ = p.set_string("vo", "libmpv");
+            }
+        }
+    }
+
+    fn detach(p: &mp_core::player::Player) {
+        ACTIVE.store(false, Ordering::Release);
+        // Synchronous: mpv must stop using the surface before Android frees it.
+        if let Err(e) = p.set_string("vo", "null") {
+            eprintln!("video layer detach: {e}");
+        }
+        let _ = p.set_string("wid", "0");
+    }
+
+    /// Called on Android's UI thread when the surface appears or goes away.
+    fn on_surface(surface: Option<i64>) {
+        let mut s = STATE.lock().unwrap();
+        match (surface, s.player.as_ref()) {
+            (Some(wid), Some(p)) => attach(p, wid),
+            (None, Some(p)) => detach(p),
+            _ => {}
+        }
+        s.surface = surface;
+    }
+
+    pub fn init() {
+        i_slint_backend_android_activity::set_video_surface_hook(Box::new(on_surface));
+    }
+
+    /// Hand the player over once it exists.
+    pub fn set_player(p: &mp_core::player::Player) {
+        let mut s = STATE.lock().unwrap();
+        if let Some(wid) = s.surface {
+            attach(p, wid);
+        }
+        s.player = Some(p.clone());
+    }
+
+    /// True while mpv draws into the video layer.
+    pub fn active() -> bool {
+        ACTIVE.load(Ordering::Acquire)
+    }
+}
+pub use video_layer::{active as video_layer_active, set_player as set_video_player};
