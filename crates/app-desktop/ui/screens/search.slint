@@ -20,8 +20,13 @@ export global SearchMetrics {
     out property <length> poster-gap: 26px * Theme.s;
     out property <length> heading-h: 58px * Theme.s;
     out property <length> line-h: self.poster-h + Space.xl;
+    // Room around the grid so a focused card's scale-up, ring and halo
+    // never touch the clip edge.
+    out property <length> focus-pad: self.poster-h * (FocusRing.card-scale - 1) / 2
+        + (FocusRing.gap + FocusRing.width + FocusRing.halo-width) * FocusRing.card-scale + 4px;
     // Filter row (All / Movies / Series) above the results grid.
-    out property <length> filter-h: Sizes.control-sm + Space.lg;
+    out property <length> filter-y: Space.sm;
+    out property <length> filter-h: self.filter-y + Sizes.control-sm;
 }
 
 // One chip of the All / Movies / Series row. OK or click picks it; hover
@@ -374,6 +379,18 @@ export component SearchScreen inherits Rectangle {
             list := Rectangle {
                 horizontal-stretch: 1;
                 clip: true;
+                // Posters that fully fit on one line of the grid. The app
+                // splits results into lines of this many, so D-pad focus
+                // never lands on a card cut off at the right edge.
+                property <int> per-line: max(1, floor((self.width - SearchMetrics.focus-pad * 2 + SearchMetrics.poster-gap) / (SearchMetrics.poster-w + SearchMetrics.poster-gap)));
+                init => {
+                    SearchBridge.columns-fit = self.per-line;
+                    SearchBridge.columns(self.per-line);
+                }
+                changed per-line => {
+                    SearchBridge.columns-fit = self.per-line;
+                    SearchBridge.columns(self.per-line);
+                }
 
                 // Recent searches.
                 if root.view.state == 0 && root.view.recents.length > 0: VerticalLayout {
@@ -454,8 +471,8 @@ export component SearchScreen inherits Rectangle {
 
                 // Filter row, fixed above the grid.
                 if root.view.state == 3 && root.view.filters.length > 0: HorizontalLayout {
-                    x: Space.md;
-                    y: Space.xs;
+                    x: SearchMetrics.focus-pad;
+                    y: SearchMetrics.filter-y;
                     height: Sizes.control-sm;
                     spacing: Space.sm;
                     alignment: start;
@@ -498,8 +515,8 @@ export component SearchScreen inherits Rectangle {
                         y: -parent.offset;
                         animate y { duration: Motion.slow; easing: Motion.emphasized; }
                         alignment: start;
-                        padding-top: Space.xs;
-                        padding-left: Space.md;
+                        padding-top: SearchMetrics.focus-pad;
+                        padding-left: SearchMetrics.focus-pad;
                         for l[li] in root.view.lines: VerticalLayout {
                             if l.heading != "": HorizontalLayout {
                                 height: SearchMetrics.heading-h;

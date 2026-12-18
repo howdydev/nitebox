@@ -11,7 +11,8 @@ use crate::focus::{FocusModel, Move};
 use crate::input::Command;
 use mp_search::{Group, RecentSearches, SearchHit, SearchResults};
 
-/// Posters per line in the results grid.
+/// Posters per line in the results grid until the UI reports how many fit
+/// (see [`Search::set_columns`]).
 pub const COLUMNS: usize = 5;
 /// Longest query kept (characters).
 pub const MAX_QUERY: usize = 80;
@@ -121,6 +122,8 @@ pub struct Search {
     /// Hits the filter lets through, best first, and their grid lines.
     pub hits: Vec<SearchHit>,
     pub lines: Vec<Line>,
+    /// Posters that fit on one grid line at the current window size.
+    columns: usize,
     pub recents: RecentSearches,
     /// The query the results are for.
     pub results_for: String,
@@ -163,6 +166,7 @@ impl Search {
             filter_focus: 0,
             hits: Vec::new(),
             lines: Vec::new(),
+            columns: COLUMNS,
             recents,
             results_for: String::new(),
             searching: false,
@@ -339,6 +343,26 @@ impl Search {
         }
     }
 
+    /// How many posters fit on one line of the grid, as laid out by the UI.
+    /// Returns whether the grid changed.
+    pub fn set_columns(&mut self, columns: usize) -> bool {
+        let columns = columns.clamp(1, 12);
+        if columns == self.columns {
+            return false;
+        }
+        // Keep the focused title focused across the new line breaks.
+        let keep = self.focused_hit().map(|h| h.id.clone());
+        self.columns = columns;
+        self.rebuild_list();
+        if let Some(id) = keep
+            && let Some(i) = self.hits.iter().position(|h| h.id == id)
+        {
+            self.list.focus_at(i / columns, i % columns);
+            self.scroll = i / columns;
+        }
+        true
+    }
+
     /// Show only the hits the current filter lets through.
     fn apply_filter(&mut self) {
         let f = self.filter;
@@ -367,7 +391,7 @@ impl Search {
             self.lines.clear();
             self.list = FocusModel::new(vec![1; self.recents.items().len()]);
         } else {
-            self.lines = lines(&self.hits);
+            self.lines = lines(&self.hits, self.columns);
             self.list = FocusModel::new(self.lines.iter().map(|l| l.len).collect());
         }
         self.scroll = self.scroll.min(self.list_lanes().saturating_sub(1));
@@ -550,7 +574,12 @@ impl Search {
     }
 
     fn enter_list(&mut self) {
-        if self.list.focus().is_some() {
+        if let Some(f) = self.list.focus() {
+            // From the keyboard, land on the first card of the line in
+            // view, not on a column remembered from earlier.
+            if !self.showing_recents() {
+                self.list.focus_at(f.lane, 0);
+            }
             self.zone = Zone::List;
         } else if self.has_filters() {
             // The filter shows nothing: let the user change it.
@@ -732,13 +761,14 @@ fn normalise(q: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Split hits into grid lines of [`COLUMNS`].
-fn lines(hits: &[SearchHit]) -> Vec<Line> {
+/// Split hits into grid lines of `columns`.
+fn lines(hits: &[SearchHit], columns: usize) -> Vec<Line> {
+    let columns = columns.max(1);
     (0..hits.len())
-        .step_by(COLUMNS)
+        .step_by(columns)
         .map(|start| Line {
             start,
-            len: (hits.len() - start).min(COLUMNS),
+            len: (hits.len() - start).min(columns),
         })
         .collect()
 }
@@ -1012,6 +1042,34 @@ mod tests {
         assert_eq!(s.filter, Filter::Movies);
         s.command(Command::Down);
         assert_eq!(s.focused_hit().unwrap().id, "m0");
+    }
+
+    #[test]
+    fn grid_follows_the_visible_columns() {
+        let mut s = search();
+        s.type_text("dune");
+        s.set_results("dune", &results("dune", 7, 3, 0));
+        assert!(s.set_columns(3));
+        let l: Vec<_> = s.lines.iter().map(|l| (l.start, l.len)).collect();
+        assert_eq!(l, vec![(0, 3), (3, 3), (6, 3), (9, 1)]);
+        // Right from the keyboard lands on the first card of the top line.
+        for _ in 0..6 {
+            s.command(Command::Right);
+        }
+        assert_eq!(s.focus(), (RESULT_LANE, 0));
+        s.command(Command::Right);
+        s.command(Command::Right);
+        s.command(Command::Right);
+        assert_eq!(s.focus(), (RESULT_LANE, 2), "no hidden fourth column");
+        // Resizing keeps the focused title.
+        s.set_columns(5);
+        assert_eq!(s.focused_hit().unwrap().id, "m2");
+        s.command(Command::Left);
+        s.command(Command::Left);
+        s.command(Command::Left);
+        assert_eq!(s.zone, Zone::Keyboard);
+        s.command(Command::Right);
+        assert_eq!(s.focus(), (RESULT_LANE, 0));
     }
 
     #[test]

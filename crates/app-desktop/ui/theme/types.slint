@@ -454,4 +454,8 @@ export global SearchBridge {
     callback close();                    // back button (mouse)
     callback clear-recents();
     callback remove-recent(int);
+    // Posters that fit on one line of the results grid (0 = not laid out
+    // yet). The screen keeps it current and calls columns() on changes.
+    in-out property <int> columns-fit: 0;
+    callback columns(int);
 }

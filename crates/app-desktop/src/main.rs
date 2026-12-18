@@ -2320,7 +2320,9 @@ impl App {
                 ),
                 (None, None) => mp_search::RecentSearches::in_memory(),
             };
-            self.search = Some(Search::new(recents));
+            let mut search = Search::new(recents);
+            search.set_columns(search_columns(ui));
+            self.search = Some(search);
         }
         self.render_search(ui);
         true
@@ -2448,6 +2450,8 @@ impl App {
                 results,
             } if generation == self.search_gen => {
                 if let Some(s) = self.search.as_mut() {
+                    // Catch up on a resize the columns callback missed.
+                    s.set_columns(search_columns(ui));
                     s.set_results(&query, &results);
                 }
             }
@@ -4178,6 +4182,17 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
         let a = app.clone();
+        sb.on_columns(move |n| {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(s) = a.search.as_mut()
+                && n > 0
+                && s.set_columns(n as usize)
+            {
+                a.render_search(&ui);
+            }
+        });
+        let a = app.clone();
         sb.on_clear_recents(move || {
             if let Ok(mut a) = a.try_borrow_mut()
                 && let Some(ui) = a.ui()
@@ -4592,6 +4607,15 @@ fn plural(n: usize) -> &'static str {
 }
 
 /// "2021 · ★ 7.9" under a search result.
+/// Posters that fit on one line of the search grid, as the screen last laid
+/// it out ([`search::COLUMNS`] before the first layout).
+fn search_columns(ui: &AppWindow) -> usize {
+    match ui.global::<SearchBridge>().get_columns_fit() {
+        n if n > 0 => n as usize,
+        _ => search::COLUMNS,
+    }
+}
+
 fn hit_subtitle(h: &mp_search::SearchHit) -> String {
     // Movies and series share one grid, so say which this is.
     let kind = match h.group() {
