@@ -237,11 +237,38 @@ export component VolumeSlider {
 }
 
 // Side sheet listing tracks or speeds. Each item is its own focus lane in the
-// panel scope, so Up/Down walk the list.
+// panel scope, so Up/Down walk the list. A long list scrolls inside the
+// sheet: the wheel scrolls it, and keys, remote and gamepad keep the focused
+// row in view. Hover never scrolls.
 export component TrackPanel inherits Rectangle {
     in property <string> title;
     in property <[PanelItem]> items;
     in property <bool> open;
+
+    // How far the list is scrolled (0 = top).
+    property <length> scroll: 0px;
+    property <length> max-scroll: max(0px, list.content-h - list.height);
+    // Bumped when the panel opens or changes list, so the focused row (the
+    // selected track) is brought into view.
+    property <int> reveal-tick: 0;
+    changed open => {
+        if (root.open) {
+            root.scroll = 0px;
+            root.reveal-tick += 1;
+        }
+    }
+    changed title => {
+        root.scroll = 0px;
+        root.reveal-tick += 1;
+    }
+    function reveal(top: length, h: length) {
+        let margin = Space.xs;
+        if (top - margin < root.scroll) {
+            root.scroll = max(0px, top - margin);
+        } else if (top + h + margin > root.scroll + list.height) {
+            root.scroll = min(root.max-scroll, top + h + margin - list.height);
+        }
+    }
 
     width: 520px * Theme.s;
     border-radius: Radius.lg;
@@ -275,96 +302,120 @@ export component TrackPanel inherits Rectangle {
             color: Palette.text-mute;
         }
         Rectangle { height: Space.sm; }
-        for item[i] in root.items: Rectangle {
-            property <bool> focused: FocusState.is(FocusScopeId.panel, i, 0);
-            height: max(Sizes.control, row.preferred-height);
-            border-radius: Radius.md;
-            background: self.focused ? Palette.text : (t.has-hover ? #ffffff14 : transparent);
-            animate background { duration: Motion.fast; }
-            // Under the row, so the adjustment arrows get their own clicks.
-            t := TouchArea {
-                mouse-cursor: pointer;
-                pointer-event(e) => {
-                    if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !focused) { FocusState.hover(FocusScopeId.panel, i, 0); }
+        list := Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            out property <length> content-h: rows.preferred-height;
+            // Wheel scrolls the list (rows don't take wheel events).
+            TouchArea {
+                scroll-event(e) => {
+                    if (e.delta-y == 0) { return accept; }
+                    root.scroll = max(0px, min(root.max-scroll, root.scroll - e.delta-y));
+                    accept
                 }
-                clicked => { FocusState.activate(FocusScopeId.panel, i, 0); }
             }
-            row := HorizontalLayout {
-                padding-left: Space.md;
-                padding-right: Space.md;
-                padding-top: Space.xs;
-                padding-bottom: Space.xs;
-                spacing: Space.md;
-                if !item.stepper: VerticalLayout {
-                    alignment: center;
-                    width: Sizes.icon-sm;
-                    Icon {
-                        name: item.selected ? "check" : "";
-                        size: Sizes.icon-sm;
-                        color: focused ? Palette.on-light : Palette.accent;
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 1;
-                    Text {
-                        text: item.label;
-                        font-size: Type.body;
-                        font-weight: item.selected ? Type.semibold : Type.regular;
-                        color: focused ? Palette.on-light : Palette.text;
-                        overflow: elide;
-                    }
-                    if item.detail != "" && !item.stepper: Text {
-                        text: item.detail;
-                        font-size: Type.caption;
-                        color: focused ? Palette.surface-hi : Palette.text-mute;
-                        overflow: elide;
-                    }
-                }
-                // Adjustments: ‹ value › on the right. The arrows step the
-                // value; a click elsewhere on the row steps it forward.
-                if item.stepper && item.detail != "": HorizontalLayout {
-                    spacing: Space.xxs;
-                    alignment: end;
-                    Rectangle {
-                        width: Sizes.icon-sm * 1.6;
-                        border-radius: self.width / 2;
-                        background: left-arrow.has-hover ? (focused ? #00000022 : #ffffff22) : transparent;
-                        Icon {
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            name: "chevron-left";
-                            size: Sizes.icon-sm;
-                            color: focused ? Palette.on-light : Palette.text-dim;
+            rows := VerticalLayout {
+                y: -min(root.scroll, root.max-scroll);
+                height: self.preferred-height;
+                spacing: Space.xxs;
+                alignment: start;
+                for item[i] in root.items: Rectangle {
+                    property <bool> focused: FocusState.is(FocusScopeId.panel, i, 0);
+                    // Keys, remote and gamepad bump key-seq; the pointer doesn't.
+                    property <int> seq: FocusState.key-seq;
+                    changed seq => { if (self.focused) { root.reveal(self.y, self.height); } }
+                    property <int> tick: root.reveal-tick;
+                    changed tick => { if (self.focused) { root.reveal(self.y, self.height); } }
+                    height: max(Sizes.control, row.preferred-height);
+                    border-radius: Radius.md;
+                    background: self.focused ? Palette.text : (t.has-hover ? #ffffff14 : transparent);
+                    animate background { duration: Motion.fast; }
+                    // Under the row, so the adjustment arrows get their own clicks.
+                    t := TouchArea {
+                        mouse-cursor: pointer;
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !focused) { FocusState.hover(FocusScopeId.panel, i, 0); }
                         }
-                        left-arrow := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { PlayerBridge.panel-step(i, -1); }
-                        }
+                        clicked => { FocusState.activate(FocusScopeId.panel, i, 0); }
                     }
-                    Text {
-                        text: item.detail;
-                        min-width: 120px * Theme.s;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        font-size: Type.body;
-                        font-weight: item.selected ? Type.semibold : Type.regular;
-                        color: focused ? Palette.on-light : (item.selected ? Palette.accent : Palette.text-dim);
-                    }
-                    Rectangle {
-                        width: Sizes.icon-sm * 1.6;
-                        border-radius: self.width / 2;
-                        background: right-arrow.has-hover ? (focused ? #00000022 : #ffffff22) : transparent;
-                        Icon {
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            name: "chevron-right";
-                            size: Sizes.icon-sm;
-                            color: focused ? Palette.on-light : Palette.text-dim;
+                    row := HorizontalLayout {
+                        padding-left: Space.md;
+                        padding-right: Space.md;
+                        padding-top: Space.xs;
+                        padding-bottom: Space.xs;
+                        spacing: Space.md;
+                        if !item.stepper: VerticalLayout {
+                            alignment: center;
+                            width: Sizes.icon-sm;
+                            Icon {
+                                name: item.selected ? "check" : "";
+                                size: Sizes.icon-sm;
+                                color: focused ? Palette.on-light : Palette.accent;
+                            }
                         }
-                        right-arrow := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { PlayerBridge.panel-step(i, 1); }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: item.label;
+                                font-size: Type.body;
+                                font-weight: item.selected ? Type.semibold : Type.regular;
+                                color: focused ? Palette.on-light : Palette.text;
+                                overflow: elide;
+                            }
+                            if item.detail != "" && !item.stepper: Text {
+                                text: item.detail;
+                                font-size: Type.caption;
+                                color: focused ? Palette.surface-hi : Palette.text-mute;
+                                overflow: elide;
+                            }
+                        }
+                        // Adjustments: ‹ value › on the right. The arrows step the
+                        // value; a click elsewhere on the row steps it forward.
+                        if item.stepper && item.detail != "": HorizontalLayout {
+                            spacing: Space.xxs;
+                            alignment: end;
+                            Rectangle {
+                                width: Sizes.icon-sm * 1.6;
+                                border-radius: self.width / 2;
+                                background: left-arrow.has-hover ? (focused ? #00000022 : #ffffff22) : transparent;
+                                Icon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    name: "chevron-left";
+                                    size: Sizes.icon-sm;
+                                    color: focused ? Palette.on-light : Palette.text-dim;
+                                }
+                                left-arrow := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { PlayerBridge.panel-step(i, -1); }
+                                }
+                            }
+                            Text {
+                                text: item.detail;
+                                min-width: 120px * Theme.s;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                font-size: Type.body;
+                                font-weight: item.selected ? Type.semibold : Type.regular;
+                                color: focused ? Palette.on-light : (item.selected ? Palette.accent : Palette.text-dim);
+                            }
+                            Rectangle {
+                                width: Sizes.icon-sm * 1.6;
+                                border-radius: self.width / 2;
+                                background: right-arrow.has-hover ? (focused ? #00000022 : #ffffff22) : transparent;
+                                Icon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    name: "chevron-right";
+                                    size: Sizes.icon-sm;
+                                    color: focused ? Palette.on-light : Palette.text-dim;
+                                }
+                                right-arrow := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { PlayerBridge.panel-step(i, 1); }
+                                }
+                            }
                         }
                     }
                 }
