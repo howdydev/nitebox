@@ -753,6 +753,11 @@ impl Worker {
                 .ok()
                 .flatten()
         });
+        let audio_langs = self
+            .services
+            .as_ref()
+            .map(|s| s.settings().languages.audio)
+            .unwrap_or_default();
         let last_i = last.and_then(|k| {
             list.iter()
                 .position(|c| crate::playback::source_key(c) == k)
@@ -784,7 +789,9 @@ impl Worker {
                     StreamSource::Url { url } => Some(url.clone()),
                     _ => None,
                 };
-                let info = stream_info(&c, provider, Some(i) == last_i);
+                let mut info = stream_info(&c, provider, Some(i) == last_i);
+                info.other_language =
+                    crate::langs::is_other(&crate::langs::of_stream(&c.stream), &audio_langs);
                 StreamRow {
                     addon: c.addon_name,
                     name,
