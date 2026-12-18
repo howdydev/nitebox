@@ -209,6 +209,10 @@ impl App {
         if let (Some(d), Some(ui)) = (self.discover.as_mut(), self.ui.upgrade()) {
             d.cols = ui.get_discover_cols().max(1) as usize;
         }
+        #[cfg(target_os = "android")]
+        if cmd != Command::Back {
+            android::cancel_exit_prompt();
+        }
         let handled = self.command_inner(cmd);
         if let Some(ui) = self.ui() {
             let g = ui.global::<FocusState>();
@@ -264,7 +268,7 @@ impl App {
         }
         #[cfg(target_os = "android")]
         if cmd == Command::Back && self.home.at_top() {
-            android::leave();
+            android::back_on_home();
             return true;
         }
         let (handled, action) = self.home.command(&ui, cmd);

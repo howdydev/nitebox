@@ -88,6 +88,33 @@ pub fn ca_file() -> Option<std::path::PathBuf> {
     Some(path)
 }
 
+/// How long the "Press Back again to exit" prompt stays armed
+/// (Toast.LENGTH_SHORT is about 2 s).
+const EXIT_WINDOW: std::time::Duration = std::time::Duration::from_millis(2000);
+static EXIT_ARMED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Back on the home screen with nowhere further to go: the first press shows
+/// "Press Back again to exit", a second press within ~2 s leaves at once.
+pub fn back_on_home() {
+    let mut armed = EXIT_ARMED.lock().unwrap_or_else(|e| e.into_inner());
+    if armed.is_some_and(|t| t.elapsed() < EXIT_WINDOW) {
+        *armed = None;
+        drop(armed);
+        leave();
+    } else {
+        *armed = Some(std::time::Instant::now());
+        exo::show_exit_toast();
+    }
+}
+
+/// Any other key: the exit prompt no longer applies.
+pub fn cancel_exit_prompt() {
+    let mut armed = EXIT_ARMED.lock().unwrap_or_else(|e| e.into_inner());
+    if armed.take().is_some() {
+        exo::hide_exit_toast();
+    }
+}
+
 /// Back on the home screen: leave the app like the Home button does
 /// (Activity.moveTaskToBack), so it opens again where it was.
 pub fn leave() {
@@ -433,6 +460,12 @@ pub mod exo {
     }
     pub fn move_task_to_back() {
         call("moveTaskToBack", "()V", &[]);
+    }
+    pub fn show_exit_toast() {
+        call("showExitToast", "()V", &[]);
+    }
+    pub fn hide_exit_toast() {
+        call("hideExitToast", "()V", &[]);
     }
 
     /// Android 8-9 update install (no MediaStore Downloads): "" or an error.

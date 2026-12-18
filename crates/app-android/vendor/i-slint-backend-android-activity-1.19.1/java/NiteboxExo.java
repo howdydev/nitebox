@@ -482,10 +482,43 @@ public final class NiteboxExo {
         });
     }
 
+    static android.widget.Toast sExitToast;
+
+    /** First Back on the home screen: "Press Back again to exit" (~2 s). */
+    public static void showExitToast() {
+        post(() -> {
+            if (sActivity == null) {
+                return;
+            }
+            if (sExitToast != null) {
+                sExitToast.cancel();
+            }
+            sExitToast = android.widget.Toast.makeText(
+                    sActivity, "Press Back again to exit", android.widget.Toast.LENGTH_SHORT);
+            sExitToast.show();
+        });
+    }
+
+    /** Hide the exit prompt (second Back, or the user moved on). */
+    public static void hideExitToast() {
+        post(() -> {
+            if (sExitToast != null) {
+                sExitToast.cancel();
+                sExitToast = null;
+            }
+        });
+    }
+
     /** Back on the home screen: leave like the Home button does. */
     public static void moveTaskToBack() {
         post(() -> {
             if (sActivity != null) {
+                if (sExitToast != null) {
+                    sExitToast.cancel();
+                    sExitToast = null;
+                }
+                // No task-switch animation: leave at once.
+                sActivity.overridePendingTransition(0, 0);
                 sActivity.moveTaskToBack(true);
             }
         });
