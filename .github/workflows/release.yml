@@ -158,6 +158,25 @@ jobs:
             gh release create "$env:TAG" "$env:SETUP" "$env:ZIP" --title "Nitebox $env:TAG" --generate-notes --verify-tag
           }
 
+  winget:
+    name: Update winget
+    # Opens the winget-pkgs PR for the new installer (see packaging/winget).
+    needs: windows-zip
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Submit to winget
+        if: env.WINGET_TOKEN != ''
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: Nitebox.Nitebox
+          installers-regex: 'Nitebox-Setup-.*\.exe$'
+          release-tag: ${{ github.ref_name }}
+          max-versions-to-keep: 3
+          token: ${{ secrets.WINGET_TOKEN }}
+
   linux:
     name: Linux AppImage + deb
     # Ubuntu 24.04: the .deb runs on Ubuntu 24.04+ / Debian 13+, the
