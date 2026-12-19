@@ -53,7 +53,6 @@ fn main() {
     let o = JavaBuild::new()
         .file(&java_src_path)
         .file("java/NiteboxExo.java")
-        .file("java/NiteboxSounds.java")
         .class_path(&class_path)
         .classes_out_dir(&out_class_dir)
         .java_source_version(8)
@@ -103,7 +102,6 @@ fn main() {
 
     println!("cargo:rerun-if-changed={java_src_path}");
     println!("cargo:rerun-if-changed=java/NiteboxExo.java");
-    println!("cargo:rerun-if-changed=java/NiteboxSounds.java");
     if out_dir.join("classes2.dex").exists() {
         panic!("Media3 no longer fits in one dex file: load classes2.dex too");
     }
