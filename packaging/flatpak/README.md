@@ -33,5 +33,4 @@ Not submitted. Flathub's rules say the manifest must be written without AI
 tools, AI tools must not open or write the submission, AI-written app code
 must be disclosed, and very new projects are usually turned down. See
 https://docs.flathub.org/docs/for-app-authors/requirements. This manifest is
-for local builds and the `.flatpak` file attached to each release
-(`flatpak install --user Nitebox-<version>-x86_64.flatpak`).
+for local builds and the `.flatpak` bundle only.
