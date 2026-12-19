@@ -763,7 +763,7 @@ async fn build_for_you(s: &AppState, list: &str, kids: bool) -> Result<Value> {
         return Err(Error::BadRequest);
     }
     let key = format!(
-        "foryou{}:v1:{}",
+        "foryou{}:v2:{}",
         if kids { "-kids" } else { "" },
         seeds.join(",")
     );
