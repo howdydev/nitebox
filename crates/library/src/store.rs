@@ -573,6 +573,39 @@ impl Library {
         Ok(out)
     }
 
+    /// Titles the user watched (finished, or got at least a fifth into),
+    /// most recent first, at most `limit`, with when they last watched
+    /// them. What "For you" recommendations start from.
+    pub fn recent_titles(&self, limit: usize) -> Result<Vec<(ItemMeta, i64)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {ITEM_COLS}, MAX(a.at) AS last
+             FROM (SELECT item_id, watched_at AS at FROM watched
+                   UNION ALL
+                   SELECT item_id, updated_at AS at FROM progress
+                   WHERE duration_ms > 0 AND position_ms * 5 >= duration_ms) a
+             JOIN items ON items.id = a.item_id
+             GROUP BY items.id
+             ORDER BY last DESC, items.id
+             LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            let item = item_from_row(r)?;
+            Ok((item.meta, r.get::<_, i64>(9)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Ids of every title with any watched video or resume point (so
+    /// recommendations can leave out what the user already started).
+    pub fn started_ids(&self) -> Result<std::collections::HashSet<String>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT item_id FROM watched UNION SELECT item_id FROM progress")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Hide an item from continue watching until it is played again.
     pub fn dismiss_continue_watching(&self, item_id: &str, at: i64) -> Result<()> {
         self.conn().execute(
