@@ -188,6 +188,11 @@ impl Surprise {
         self.base + at as u64
     }
 
+    /// How many posters this spin travels (for the reel's sound).
+    pub fn travel(&self) -> usize {
+        self.pick_at.saturating_sub(self.start_at)
+    }
+
     pub fn spinning(&self) -> bool {
         self.spin_started.is_some() || self.held_since.is_some()
     }

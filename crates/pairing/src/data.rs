@@ -42,6 +42,9 @@ pub const LOCAL_ONLY_SETTINGS: &[&str] = &[
     "settings/updates/send_crash_reports",
     "settings/updates/send_crash_reports_since",
     "settings/profiles/active",
+    // PC and TV want different defaults (off and on).
+    "settings/interface/sounds",
+    "settings/interface/sound_volume",
 ];
 
 /// Sign-ins that can be copied to another device.
