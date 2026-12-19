@@ -37,8 +37,12 @@ pub struct Account {
     /// This device's id in synced data (tags its plays); set at sign-in.
     pub device_uid: Option<String>,
     /// Also sync debrid, OpenSubtitles and metadata sign-ins (encrypted).
-    /// Off unless the user turns it on.
+    /// Off until turned on here, or until another device of the account
+    /// shares its sign-ins (then this device joins in by itself).
     pub sync_signins: bool,
+    /// The user turned "Sync sign-ins" off on this device, so it doesn't
+    /// join in when another device shares sign-ins.
+    pub signins_opt_out: bool,
     /// The first-run "Continue as guest / Sign in" choice was made (or this
     /// install predates it).
     pub welcome_done: bool,

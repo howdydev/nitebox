@@ -337,7 +337,10 @@ impl Worker {
             Request::LinkCode(code) => self.link_claim(code).await,
             Request::ShareSignins(on) => {
                 if let Ok(mut a) = self.services.account.lock() {
-                    let _ = a.update(|a| a.sync_signins = on);
+                    let _ = a.update(|a| {
+                        a.sync_signins = on;
+                        a.signins_opt_out = !on;
+                    });
                 }
                 if on {
                     self.sync(false).await;
@@ -571,6 +574,27 @@ impl Worker {
         self.pending = Pending::default();
     }
 
+    /// Another device of the account already shares its sign-ins (the
+    /// secrets blob exists). Then this device joins in and remembers it, so
+    /// a debrid sign-in made on one device reaches every device without
+    /// flipping the switch on each one.
+    async fn account_shares_signins(&self) -> bool {
+        match self.client.get_blob(SECRETS_BLOB, None).await {
+            Ok(Blob::Data { .. }) => {
+                tracing::info!("cloud sync: account shares sign-ins; turning it on here");
+                if let Ok(mut a) = self.services.account.lock() {
+                    let _ = a.update(|a| a.sync_signins = true);
+                }
+                true
+            }
+            Ok(_) => false,
+            Err(e) => {
+                tracing::warn!("cloud sync: checking shared sign-ins: {e}");
+                false
+            }
+        }
+    }
+
     /// Sync flat data (settings and add-ons, or sign-ins) through one blob
     /// with the same three-way merge LAN pairing uses, the server being the
     /// peer. Returns whether anything changed on this device.
@@ -668,7 +692,9 @@ impl Worker {
             self.services.accounts.clone(),
         );
         let mut kinds = vec![(SETTINGS_BLOB, vec![Section::Settings, Section::Addons])];
-        if account.sync_signins {
+        let share_signins = account.sync_signins
+            || (!account.signins_opt_out && self.account_shares_signins().await);
+        if share_signins {
             kinds.push((SECRETS_BLOB, vec![Section::Credentials]));
         }
         for (kind, sections) in kinds {

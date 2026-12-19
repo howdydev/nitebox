@@ -1141,7 +1141,11 @@ impl App {
                 p.cloud_reset_bad_code(msg);
             }
             E::SignedIn => p.cloud_signed_in(account),
-            E::Synced(msg) => p.cloud_synced(msg),
+            E::Synced(msg) => {
+                // "Sync sign-ins" may have turned on by itself.
+                p.account = account;
+                p.cloud_synced(msg);
+            }
             E::SignedOut => p.cloud_signed_out(account),
             E::AccountDeleted => p.cloud_account_deleted(account),
             E::Failed(msg) => p.cloud_failed(msg),
