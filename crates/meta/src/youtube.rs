@@ -199,8 +199,15 @@ fn pick(v: &Value, max_height: u64, audio_split: bool) -> Option<(String, Option
         return None;
     }
     let sd = &v["streamingData"];
-    if let Some(hls) = sd["hlsManifestUrl"].as_str().filter(|u| !u.is_empty()) {
-        return Some((hls.to_owned(), None));
+    let hls = sd["hlsManifestUrl"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .map(str::to_owned);
+    // mpv plays any HLS variant; for one URL only (ExoPlayer) the HLS
+    // master may offer only VP9/AV1 video a TV can't decode (sound, no
+    // picture), so an H.264 file comes first there.
+    if audio_split && let Some(h) = hls.clone() {
+        return Some((h, None));
     }
     let direct = |key: &str| -> Vec<&Value> {
         sd[key]
@@ -216,7 +223,7 @@ fn pick(v: &Value, max_height: u64, audio_split: bool) -> Option<(String, Option
 
     let muxed = direct("formats")
         .into_iter()
-        .filter(|f| height(f) <= max_height)
+        .filter(|f| height(f) <= max_height && (audio_split || mime(f).contains("avc1")))
         .max_by_key(|f| height(f));
     let adaptive = direct("adaptiveFormats");
     let video = adaptive
@@ -236,7 +243,7 @@ fn pick(v: &Value, max_height: u64, audio_split: bool) -> Option<(String, Option
             Some((url(v), Some(url(a))))
         }
         (Some(m), _, _) => Some((url(m), None)),
-        _ => None,
+        _ => hls.map(|h| (h, None)),
     }
 }
 
@@ -257,6 +264,8 @@ mod tests {
             pick(&v, 1080, true),
             Some(("https://m/hls.m3u8".into(), None))
         );
+        // One URL only (ExoPlayer): the H.264 file first.
+        assert_eq!(pick(&v, 1080, false), Some(("https://m/18".into(), None)));
     }
 
     #[test]
