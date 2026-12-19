@@ -335,6 +335,8 @@ export struct SurpriseView {
     spinning: bool,
     base: int,
     target: int,
+    // Reel index of the pick (a few posters follow it).
+    pick: int,
     // Animation length, from Rust (surprise::SPIN).
     spin-ms: int,
     chips: [ChipData],

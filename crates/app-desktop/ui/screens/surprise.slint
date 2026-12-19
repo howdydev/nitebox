@@ -173,7 +173,7 @@ export component SurpriseScreen inherits Rectangle {
             art: card.art;
             title: card.title;
             dim: min(0.6, abs(self.d) * 0.28);
-            landed: root.landed && i == root.reel.length - 1;
+            landed: root.landed && i == root.view.pick;
         }
     }
     // Edge fades.
