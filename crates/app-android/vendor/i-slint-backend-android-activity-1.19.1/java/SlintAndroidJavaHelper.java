@@ -38,6 +38,8 @@ import android.view.WindowInsetsController;
 import android.view.WindowMetrics;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
@@ -146,6 +148,9 @@ class SlintInputView extends View {
     private boolean mPending = false;
     private boolean mHasPreedit = false;
     private SlintEditable mEditable;
+    // Nitebox: on a TV the keyboard may show its own text box (extract UI)
+    // with what is typed, since it often covers the app's field.
+    private int mExtractToken = -1;
 
     private InputHandle mCursorHandle;
     private InputHandle mLeftHandle;
@@ -187,6 +192,7 @@ class SlintInputView extends View {
             int composingEnd = BaseInputConnection.getComposingSpanEnd(this);
             mHasPreedit = composingStart != composingEnd;
             SlintAndroidJavaHelper.updateText(mText, mCursorPosition, mAnchorPosition, composingStart, composingEnd);
+            reportExtracted();
         }
 
         public void updateSelection() {
@@ -228,7 +234,8 @@ class SlintInputView extends View {
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
         outAttrs.inputType = mInputType;
-        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+        outAttrs.imeOptions = isTv() ? EditorInfo.IME_ACTION_DONE : EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+        mExtractToken = -1;
         outAttrs.initialSelStart = mCursorPosition;
         outAttrs.initialSelEnd = mAnchorPosition;
         return new BaseInputConnection(this, true) {
@@ -257,6 +264,14 @@ class SlintInputView extends View {
             }
 
             @Override
+            public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+                if ((flags & InputConnection.GET_EXTRACTED_TEXT_MONITOR) != 0 && request != null) {
+                    mExtractToken = request.token;
+                }
+                return extracted();
+            }
+
+            @Override
             public boolean setSelection(int start, int end) {
                 boolean result = super.setSelection(start, end);
                 if (mInBatch == 0) {
@@ -265,6 +280,30 @@ class SlintInputView extends View {
                 return result;
             }
         };
+    }
+
+    private boolean isTv() {
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK)
+                == Configuration.UI_MODE_TYPE_TELEVISION;
+    }
+
+    private ExtractedText extracted() {
+        ExtractedText et = new ExtractedText();
+        et.text = mEditable.toString();
+        et.startOffset = 0;
+        et.partialStartOffset = -1;
+        et.partialEndOffset = -1;
+        et.selectionStart = Math.max(0, Selection.getSelectionStart(mEditable));
+        et.selectionEnd = Math.max(0, Selection.getSelectionEnd(mEditable));
+        et.flags = ExtractedText.FLAG_SINGLE_LINE;
+        return et;
+    }
+
+    private void reportExtracted() {
+        if (mExtractToken >= 0) {
+            getContext().getSystemService(InputMethodManager.class)
+                    .updateExtractedText(this, mExtractToken, extracted());
+        }
     }
 
     public void setText(String text, int cursorPosition, int anchorPosition, int preeditStart, int preeditEnd,
@@ -299,6 +338,7 @@ class SlintInputView extends View {
             }
             getContext().getSystemService(InputMethodManager.class)
                     .updateSelection(this, cursorPosition, anchorPosition, preeditStart, preeditEnd);
+            reportExtracted();
         }
     }
 

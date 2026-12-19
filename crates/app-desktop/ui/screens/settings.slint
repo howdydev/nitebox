@@ -166,6 +166,11 @@ export component SettingsScreen inherits Rectangle {
     in property <SettingsDialog> dialog;
     // Top of the on-screen keyboard (the window height when none is up).
     in property <length> keyboard-top: 9999px;
+    // TV: typing in the dialog's field. The TV keyboard covers the lower
+    // half and doesn't always say how tall it is, so the dialog goes to the
+    // top and drops its long text while typing.
+    property <bool> field-typing: false;
+    property <bool> tv-typing: Theme.tv && root.field-typing && root.dialog.open && root.dialog.key-entry;
     in property <bool> persistent;
     in property <string> title: "Settings";
     in-out property <string> key-text;
@@ -330,7 +335,7 @@ export component SettingsScreen inherits Rectangle {
             x: (root.width - self.width) / 2;
             // Above the on-screen keyboard (TV), so the field and what is
             // typed in it stay in view.
-            y: min((root.height - self.height) / 2, root.keyboard-top - self.height - Space.lg);
+            y: root.tv-typing ? Space.lg : min((root.height - self.height) / 2, root.keyboard-top - self.height - Space.lg);
             animate y { duration: Motion.base; easing: Motion.standard; }
             border-radius: Radius.lg;
             background: Palette.raised;
@@ -347,7 +352,7 @@ export component SettingsScreen inherits Rectangle {
                     font-weight: Type.heavy;
                     color: Palette.text;
                 }
-                Text {
+                if !root.tv-typing || root.dialog.error: Text {
                     text: root.dialog.body;
                     wrap: word-wrap;
                     font-size: Type.body;
@@ -481,6 +486,7 @@ export component SettingsScreen inherits Rectangle {
                             color: Palette.text;
                             accepted => { SettingsBridge.submit-key(self.text); }
                             init => { self.focus(); }
+                            changed has-focus => { root.field-typing = self.has-focus; }
                         }
                     }
                 }

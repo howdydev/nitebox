@@ -4944,6 +4944,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.global::<Theme>().set_lite(
         cfg!(target_os = "android") || std::env::var("NITEBOX_LITE").is_ok_and(|v| v == "1"),
     );
+    ui.global::<Theme>().set_tv(cfg!(target_os = "android"));
     ui.global::<HomeBridge>()
         .set_window_buttons(!cfg!(target_os = "android"));
     render_profile_badge(&ui, &services);
