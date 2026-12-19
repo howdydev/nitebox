@@ -1,0 +1,151 @@
+// Profile avatars: a coloured tile with a cream picture from a small
+// built-in set, or the name's first letter. Pictures are filled paths on a
+// 24x24 grid (no symbol font, so every TV draws them): `body` in cream,
+// `detail` in a deep shade of the tile colour on top, `shine` in cream
+// again on top of that (pupils and the like).
+
+import { Palette, Type } from "../theme/tokens.slint";
+
+export global Avatars {
+    // Pictures (Avatar.icon 0..icon-count-1) and colours.
+    out property <int> icon-count: 19;
+    out property <int> color-count: 10;
+    out property <color> cream: #fff6e6;
+
+    public pure function color(i: int) -> color {
+        if (i == 1) { return #ef6f55; }   // coral
+        if (i == 2) { return #e4588c; }   // rose
+        if (i == 3) { return #9a6cf0; }   // violet
+        if (i == 4) { return #5a6cec; }   // indigo
+        if (i == 5) { return #3aa2e4; }   // sky
+        if (i == 6) { return #2eb3a2; }   // teal
+        if (i == 7) { return #5aae5e; }   // green
+        if (i == 8) { return #c39a6b; }   // sand
+        if (i == 9) { return #737d90; }   // slate
+        return #f59a1f;                   // amber
+    }
+
+    // A circle as a path.
+    pure function o(cx: float, cy: float, r: float) -> string {
+        return "M " + (cx - r) + " " + cy + " A " + r + " " + r + " 0 1 0 " + (cx + r) + " " + cy + " A " + r + " " + r + " 0 1 0 " + (cx - r) + " " + cy + " Z ";
+    }
+
+    public pure function body(i: int) -> string {
+        // Smile
+        if (i == 0) { return self.o(12, 12, 9); }
+        // Cat
+        if (i == 1) { return "M 12 21 C 7 21 3.5 18 3.5 13.5 C 3.5 11.6 4 10.1 4.6 9 L 4.2 3 L 9 6.3 C 10.9 5.8 13.1 5.8 15 6.3 L 19.8 3 L 19.4 9 C 20 10.1 20.5 11.6 20.5 13.5 C 20.5 18 17 21 12 21 Z"; }
+        // Bear
+        if (i == 2) { return self.o(6.3, 6.8, 3.2) + self.o(17.7, 6.8, 3.2) + self.o(12, 13.2, 8); }
+        // Fox
+        if (i == 3) { return "M 2.5 3.5 L 9 7.8 L 15 7.8 L 21.5 3.5 L 19.8 12.8 L 12 21 L 4.2 12.8 Z"; }
+        // Owl
+        if (i == 4) { return "M 12 21.5 C 7.6 21.5 5 18.6 5 14.5 L 5 9 C 5 6.6 5.8 4.6 6.3 3 L 9.2 5.4 C 11 5 13 5 14.8 5.4 L 17.7 3 C 18.2 4.6 19 6.6 19 9 L 19 14.5 C 19 18.6 16.4 21.5 12 21.5 Z"; }
+        // Ghost
+        if (i == 5) { return "M 5 21 L 5 10.5 A 7 7 0 0 1 19 10.5 L 19 21 L 16.7 19.2 L 14.3 21 L 12 19.2 L 9.7 21 L 7.3 19.2 Z"; }
+        // Robot
+        if (i == 6) { return "M 7 8 L 17 8 A 2 2 0 0 1 19 10 L 19 18 A 2 2 0 0 1 17 20 L 7 20 A 2 2 0 0 1 5 18 L 5 10 A 2 2 0 0 1 7 8 Z M 11.3 4.5 L 12.7 4.5 L 12.7 8 L 11.3 8 Z M 2.8 11.5 L 5 11.5 L 5 16.5 L 2.8 16.5 Z M 19 11.5 L 21.2 11.5 L 21.2 16.5 L 19 16.5 Z " + self.o(12, 3.8, 1.7); }
+        // Alien
+        if (i == 7) { return "M 12 3 C 17.5 3 20.5 6.5 20.5 10.5 C 20.5 15.5 15.5 21 12 21 C 8.5 21 3.5 15.5 3.5 10.5 C 3.5 6.5 6.5 3 12 3 Z"; }
+        // Rocket
+        if (i == 8) { return "M 12 2 C 15.5 4.5 16.6 8.5 16 13 L 17.8 15.2 L 17.8 19.2 L 15 17 L 9 17 L 6.2 19.2 L 6.2 15.2 L 8 13 C 7.4 8.5 8.5 4.5 12 2 Z"; }
+        // Star
+        if (i == 9) { return "M 12 3 L 14.35 9.26 L 21.04 9.56 L 15.8 13.74 L 17.58 20.19 L 12 16.5 L 6.42 20.19 L 8.2 13.74 L 2.96 9.56 L 9.65 9.26 Z"; }
+        // Moon and sparkle
+        if (i == 10) { return "M 18.5 15.5 A 8 8 0 1 1 8.5 5.5 A 6.3 6.3 0 0 0 18.5 15.5 Z M 17 2.5 L 17.8 5.2 L 20.5 6 L 17.8 6.8 L 17 9.5 L 16.2 6.8 L 13.5 6 L 16.2 5.2 Z"; }
+        // Heart
+        if (i == 11) { return "M 12 20.5 C 6 16.5 3 13 3 9 C 3 6 5.2 4 7.8 4 C 9.6 4 11 5 12 6.5 C 13 5 14.4 4 16.2 4 C 18.8 4 21 6 21 9 C 21 13 18 16.5 12 20.5 Z"; }
+        // Lightning bolt
+        if (i == 12) { return "M 13.5 2 L 5 13.5 L 11 13.5 L 9.5 22 L 19 10 L 13 10 Z"; }
+        // Flame
+        if (i == 13) { return "M 12 2.5 C 13 6 17.5 8 17.5 14 C 17.5 18 15 21 12 21 C 9 21 6.5 18.5 6.5 15 C 6.5 12 8.5 10.5 9 8 C 10.5 9.5 10.8 11 10.5 12.5 C 12.5 10.5 13 6.5 12 2.5 Z"; }
+        // Crown
+        if (i == 14) { return "M 3 7.5 L 7.5 12 L 12 4.5 L 16.5 12 L 21 7.5 L 19 18 L 5 18 Z M 5 19.3 L 19 19.3 L 19 21 L 5 21 Z"; }
+        // Music notes
+        if (i == 15) { return "M 9 6.5 L 20 3.5 L 20 7 L 9 10 Z M 9 6.5 L 10.6 6.5 L 10.6 18 L 9 18 Z M 18.4 4 L 20 4 L 20 16 L 18.4 16 Z " + self.o(7.6, 18, 3) + self.o(17, 16, 3); }
+        // Game controller
+        if (i == 16) { return "M 7 7 L 17 7 C 20 7 22 9.5 22 13.5 C 22 17 20.5 19 18.5 19 C 16.5 19 15.5 16.5 14.5 15.5 L 9.5 15.5 C 8.5 16.5 7.5 19 5.5 19 C 3.5 19 2 17 2 13.5 C 2 9.5 4 7 7 7 Z"; }
+        // Popcorn
+        if (i == 17) { return "M 5.5 10 L 18.5 10 L 16.8 21 L 7.2 21 Z " + self.o(7.5, 8.6, 2.6) + self.o(12, 7.2, 3) + self.o(16.5, 8.6, 2.6) + self.o(9.6, 4.8, 2) + self.o(14.4, 4.8, 2); }
+        // Paw
+        if (i == 18) { return "M 12 11.5 C 15.5 11.5 18 15.2 18 17.8 C 18 19.9 16.6 21 15 21 C 13.8 21 13 20.4 12 20.4 C 11 20.4 10.2 21 9 21 C 7.4 21 6 19.9 6 17.8 C 6 15.2 8.5 11.5 12 11.5 Z " + self.o(4.8, 10.4, 2.1) + self.o(9, 6.2, 2.3) + self.o(15, 6.2, 2.3) + self.o(19.2, 10.4, 2.1); }
+        return "";
+    }
+
+    public pure function detail(i: int) -> string {
+        if (i == 0) { return self.o(9, 9.6, 1.5) + self.o(15, 9.6, 1.5) + "M 7.4 13.4 L 16.6 13.4 C 16 17.6 8 17.6 7.4 13.4 Z"; }
+        if (i == 1) { return "M 7.4 12.6 C 8 11 10 11 10.6 12.6 C 10 14.2 8 14.2 7.4 12.6 Z M 13.4 12.6 C 14 11 16 11 16.6 12.6 C 16 14.2 14 14.2 13.4 12.6 Z M 10.9 15.6 L 13.1 15.6 L 12 16.9 Z"; }
+        if (i == 2) { return self.o(9.2, 11.8, 1.25) + self.o(14.8, 11.8, 1.25) + "M 10.3 15 L 13.7 15 C 13.7 16.4 12.9 17.1 12 17.1 C 11.1 17.1 10.3 16.4 10.3 15 Z"; }
+        if (i == 3) { return "M 7.2 11.6 L 10.6 12.8 L 8.6 14.1 Z M 16.8 11.6 L 13.4 12.8 L 15.4 14.1 Z M 10.8 17.6 L 13.2 17.6 L 12 19.2 Z"; }
+        if (i == 4) { return self.o(9, 10.8, 3) + self.o(15, 10.8, 3) + "M 10.9 14.2 L 13.1 14.2 L 12 16.4 Z"; }
+        if (i == 5) { return "M 8.2 11 C 8.2 9.6 8.8 9 9.5 9 C 10.2 9 10.8 9.6 10.8 11 C 10.8 12.4 10.2 13 9.5 13 C 8.8 13 8.2 12.4 8.2 11 Z M 13.2 11 C 13.2 9.6 13.8 9 14.5 9 C 15.2 9 15.8 9.6 15.8 11 C 15.8 12.4 15.2 13 14.5 13 C 13.8 13 13.2 12.4 13.2 11 Z " + self.o(12, 15.6, 1.1); }
+        if (i == 6) { return self.o(9.4, 12.8, 1.7) + self.o(14.6, 12.8, 1.7) + "M 9 16.3 L 15 16.3 L 15 17.6 L 9 17.6 Z"; }
+        if (i == 7) { return "M 5.8 10 C 8.4 9.4 10.5 11 11 13.6 C 8.4 14.1 6.4 12.6 5.8 10 Z M 18.2 10 C 15.6 9.4 13.5 11 13 13.6 C 15.6 14.1 17.6 12.6 18.2 10 Z"; }
+        if (i == 8) { return self.o(12, 9.2, 2) + "M 10 18.2 L 14 18.2 L 12 22 Z"; }
+        if (i == 13) { return "M 12 13 C 13.5 15 14.6 16 14.6 17.6 C 14.6 19.1 13.4 20.1 12 20.1 C 10.6 20.1 9.4 19.1 9.4 17.6 C 9.4 16 10.6 15 12 13 Z"; }
+        if (i == 14) { return self.o(12, 14.6, 1.3); }
+        if (i == 16) { return "M 6 10.2 L 7.6 10.2 L 7.6 11.6 L 9 11.6 L 9 13.2 L 7.6 13.2 L 7.6 14.6 L 6 14.6 L 6 13.2 L 4.6 13.2 L 4.6 11.6 L 6 11.6 Z " + self.o(16, 11.2, 1.15) + self.o(18.3, 13.3, 1.15); }
+        if (i == 17) { return "M 8.7 10 L 10.3 10 L 10.6 21 L 9.4 21 Z M 13.7 10 L 15.3 10 L 14.6 21 L 13.4 21 Z"; }
+        return "";
+    }
+
+    public pure function shine(i: int) -> string {
+        if (i == 4) { return self.o(9, 10.8, 1.3) + self.o(15, 10.8, 1.3); }
+        if (i == 7) { return self.o(8.6, 11.4, 0.6) + self.o(15.4, 11.4, 0.6); }
+        return "";
+    }
+}
+
+export component Avatar inherits Rectangle {
+    // A picture from Avatars, or -1 for the initial.
+    in property <int> icon: -1;
+    in property <string> initial;
+    in property <int> color-index;
+    in property <bool> round;
+    property <color> tint: Avatars.color(root.color-index);
+    property <length> art: min(self.width, self.height) * 0.64;
+
+    border-radius: root.round ? min(self.width, self.height) / 2 : min(self.width, self.height) * 0.22;
+    background: @linear-gradient(155deg, root.tint.brighter(0.22) 0%, root.tint 52%, root.tint.darker(0.32) 100%);
+    animate background { duration: 160ms; }
+
+    if root.icon < 0: Text {
+        text: root.initial;
+        font-family: Type.family-display;
+        font-size: min(root.width, root.height) * 0.5;
+        font-weight: Type.heavy;
+        color: Avatars.cream;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.icon >= 0: Path {
+        x: (root.width - root.art) / 2;
+        y: (root.height - root.art) / 2;
+        width: root.art;
+        height: root.art;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: Avatars.body(root.icon);
+        fill: Avatars.cream;
+    }
+    if root.icon >= 0 && Avatars.detail(root.icon) != "": Path {
+        x: (root.width - root.art) / 2;
+        y: (root.height - root.art) / 2;
+        width: root.art;
+        height: root.art;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: Avatars.detail(root.icon);
+        fill: root.tint.darker(0.5);
+    }
+    if root.icon >= 0 && Avatars.shine(root.icon) != "": Path {
+        x: (root.width - root.art) / 2;
+        y: (root.height - root.art) / 2;
+        width: root.art;
+        height: root.art;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: Avatars.shine(root.icon);
+        fill: Avatars.cream;
+    }
+}

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="robots" content="noindex">
+<title>Nitebox trailer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #player, iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+</style>
+</head>
+<body>
+<!-- The Nitebox app shows trailers in this page (YouTube's embedded player). -->
+<div id="player"></div>
+<script>
+  var id = new URLSearchParams(location.search).get("v") || "";
+  function post(msg) { if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(msg); }
+  if (/^[A-Za-z0-9_-]{6,20}$/.test(id)) {
+    window.onYouTubeIframeAPIReady = function () {
+      new YT.Player("player", {
+        videoId: id,
+        host: "https://www.youtube-nocookie.com",
+        playerVars: { autoplay: 1, rel: 0, playsinline: 1, iv_load_policy: 3, origin: location.origin },
+        events: {
+          onReady: function (e) { e.target.playVideo(); post("ready"); },
+          onStateChange: function (e) { if (e.data === 0) post("ended"); },
+          onError: function (e) { post("error:" + e.data); }
+        }
+      });
+    };
+    var s = document.createElement("script");
+    s.src = "https://www.youtube.com/iframe_api";
+    document.head.appendChild(s);
+  } else {
+    post("error:bad-id");
+  }
+  addEventListener("keydown", function (e) { if (e.key === "Escape") post("close"); });
+</script>
+</body>
+</html>

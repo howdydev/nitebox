@@ -1,0 +1,646 @@
+// "Who's watching?": a full-screen page of big profile avatars, and the
+// editor for one profile (name, picture, colour, kids). One focus scope
+// (profiles); lanes in theme/types.slint (ProfilesView). Logic in
+// src/profiles.rs.
+//
+// Drawing cost (see ui-performance notes): avatars are flat paths with no
+// clip; focus is a scale, a ring and a childless glow whose opacity fades;
+// no shadows; the entrance is a one-off slide.
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing } from "../theme/tokens.slint";
+import { ProfilesView, ProfileTile, ProfilesBridge, FocusState, FocusScopeId } from "../theme/types.slint";
+import { Button, IconButton } from "../components/buttons.slint";
+import { Icon, BrandMark } from "../components/icons.slint";
+import { Avatar, Avatars } from "../components/avatar.slint";
+
+// Hover reporting shared by every target on the page.
+component Hit inherits TouchArea {
+    in property <int> lane;
+    in property <int> column;
+    in property <bool> focused;
+    mouse-cursor: pointer;
+    clicked => { FocusState.activate(FocusScopeId.profiles, self.lane, self.column); }
+    pointer-event(e) => {
+        if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !self.focused) {
+            FocusState.hover(FocusScopeId.profiles, self.lane, self.column);
+        }
+    }
+}
+
+// Small "KIDS" tag.
+component KidsBadge inherits Rectangle {
+    in property <length> size: 14px;
+    height: self.size * 1.9;
+    width: label.preferred-width + self.size * 1.6;
+    border-radius: self.height / 2;
+    background: Avatars.cream;
+    label := Text {
+        text: "KIDS";
+        font-family: Type.family-text;
+        font-size: root.size;
+        font-weight: Type.heavy;
+        letter-spacing: 1.5px * Theme.s;
+        color: #2a7f74;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// One big profile tile: avatar, name under it.
+component Tile {
+    in property <ProfileTile> data;
+    in property <length> size;
+    in property <bool> focused;
+    // Something else on the page has the (keyboard) focus: step back.
+    in property <bool> others;
+    in property <bool> manage;
+    in property <int> order;
+    in property <int> column;
+    // Slides up once when the page opens.
+    property <bool> entered;
+    property <bool> lit: root.focused;
+    init => { self.entered = true; }
+
+    width: root.size;
+    height: root.size + Space.md + Type.body * 1.6;
+
+    lift := Rectangle {
+        y: root.entered ? 0 : 36px * Theme.s;
+        animate y { duration: 520ms; delay: root.order * 55ms; easing: Motion.emphasized; }
+        width: root.width;
+        height: root.height;
+
+        // Soft amber glow behind the focused avatar (no children, so the
+        // fade costs nothing extra).
+        Rectangle {
+            x: -root.size * 0.35;
+            y: -root.size * 0.35;
+            width: root.size * 1.7;
+            height: root.size * 1.7;
+            background: @radial-gradient(circle, #ff8c1a55 0%, #ff8c1a18 45%, #ff8c1a00 70%);
+            opacity: root.lit && !Theme.lite ? 1 : 0;
+            animate opacity { duration: Motion.slow; easing: Motion.standard; }
+        }
+
+        frame := Rectangle {
+            width: root.size;
+            height: root.size;
+            transform-scale: root.lit ? 1.1 : (touch.pressed ? 0.96 : 1.0);
+            animate transform-scale { duration: 380ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+
+            Avatar {
+                width: parent.width;
+                height: parent.height;
+                icon: root.data.icon;
+                initial: root.data.initial;
+                color-index: root.data.color;
+            }
+            // Dim (fades by colour) and the edit pencil.
+            Rectangle {
+                border-radius: parent.height * 0.22;
+                background: root.manage ? #0c0c0e99 : (root.others ? #0c0c0e73 : #0c0c0e00);
+                animate background { duration: Motion.base; }
+            }
+            if root.manage: Rectangle {
+                width: parent.width * 0.34;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: #0c0c0ecc;
+                border-width: 2px;
+                border-color: Avatars.cream;
+                Icon {
+                    name: "edit";
+                    size: parent.width * 0.5;
+                    color: Avatars.cream;
+                }
+            }
+            if root.data.kids: KidsBadge {
+                size: max(10px, root.size * 0.075);
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height / 2;
+            }
+            // Focus ring.
+            Rectangle {
+                x: -FocusRing.gap * 1.5;
+                y: -FocusRing.gap * 1.5;
+                width: parent.width + FocusRing.gap * 3;
+                height: parent.height + FocusRing.gap * 3;
+                border-radius: parent.height * 0.22 + FocusRing.gap * 1.5;
+                border-width: FocusRing.width;
+                border-color: root.lit ? (root.manage ? Avatars.cream : FocusRing.color) : #ff8c1a00;
+                animate border-color { duration: Motion.base; }
+            }
+        }
+
+        Text {
+            y: root.size + Space.md + (root.data.kids ? root.size * 0.06 : 0);
+            width: root.width;
+            text: root.data.name;
+            font-family: Type.family-text;
+            font-size: Type.body;
+            font-weight: root.lit ? Type.semibold : Type.regular;
+            color: root.lit ? Palette.text : Palette.text-mute;
+            animate color { duration: Motion.base; }
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+
+        touch := Hit {
+            width: root.size;
+            height: root.height;
+            lane: 0;
+            column: root.column;
+            focused: root.focused;
+        }
+    }
+}
+
+// The "Add profile" tile.
+component AddTile {
+    in property <length> size;
+    in property <bool> focused;
+    in property <int> order;
+    in property <int> column;
+    property <bool> entered;
+    init => { self.entered = true; }
+    width: root.size;
+    height: root.size + Space.md + Type.body * 1.6;
+
+    Rectangle {
+        y: root.entered ? 0 : 36px * Theme.s;
+        animate y { duration: 520ms; delay: root.order * 55ms; easing: Motion.emphasized; }
+        width: root.width;
+        height: root.height;
+
+        Rectangle {
+            width: root.size;
+            height: root.size;
+            border-radius: self.height * 0.22;
+            background: root.focused ? #ffffff1f : #ffffff0a;
+            border-width: root.focused ? FocusRing.width : 2px;
+            border-color: root.focused ? FocusRing.color : Palette.outline-strong;
+            transform-scale: root.focused ? 1.1 : 1.0;
+            animate transform-scale { duration: 380ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+            animate background, border-color { duration: Motion.base; }
+            Icon {
+                name: "plus";
+                size: root.size * 0.36;
+                stroke: max(2px, root.size * 0.03);
+                color: root.focused ? Palette.text : Palette.text-mute;
+            }
+        }
+        Text {
+            y: root.size + Space.md;
+            width: root.width;
+            text: "Add profile";
+            font-family: Type.family-text;
+            font-size: Type.body;
+            color: root.focused ? Palette.text : Palette.text-mute;
+            animate color { duration: Motion.base; }
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        Hit {
+            width: root.size;
+            height: root.height;
+            lane: 0;
+            column: root.column;
+            focused: root.focused;
+        }
+    }
+}
+
+// Section label in the editor.
+component Label inherits Text {
+    font-family: Type.family-text;
+    font-size: Type.caption;
+    font-weight: Type.bold;
+    letter-spacing: Type.tracking-wide;
+    color: Palette.text-mute;
+}
+
+export component ProfilesScreen inherits Rectangle {
+    in property <ProfilesView> view;
+    in property <[ProfileTile]> tiles;
+
+    property <bool> keys: !FocusState.pointer-mode;
+    property <int> count: root.tiles.length + (root.view.can-add && !root.view.manage ? 1 : 0);
+    property <length> gap: 44px * Theme.s;
+    property <length> tile: min(200px * Theme.s, (root.width - Space.page * 2 - root.gap * (root.count - 1)) / max(1, root.count));
+    // Editor sizes.
+    property <length> cell: 58px * Theme.s;
+    property <length> cell-gap: 14px * Theme.s;
+
+    background: #0c0c0e;
+
+    // Swallow the pointer: nothing under the page reacts.
+    TouchArea {
+        scroll-event(e) => { accept }
+    }
+    // Warm light from the top, and a faint one from below.
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: -root.height * 0.55;
+        width: root.width * 1.3;
+        height: root.height * 1.2;
+        background: @radial-gradient(circle, #ff8c1a2e 0%, #ff8c1a10 40%, #ff8c1a00 70%);
+    }
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.height * 0.7;
+        width: root.width;
+        height: root.height * 0.7;
+        background: @radial-gradient(circle, #9ccfe00d 0%, #9ccfe000 65%);
+    }
+
+    // Brand, top left; close, top right (mouse; Back / Esc from keys).
+    HorizontalLayout {
+        x: Space.page * 0.6;
+        y: Space.xl;
+        width: root.width - Space.page * 1.2;
+        height: Sizes.control-sm;
+        spacing: Space.sm;
+        VerticalLayout {
+            alignment: center;
+            BrandMark { size: 40px * Theme.s; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: "NITEBOX";
+                font-family: Type.family-display;
+                font-size: Type.label;
+                font-weight: Type.heavy;
+                letter-spacing: 4px * Theme.s;
+                color: Palette.text;
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        IconButton {
+            icon: "close";
+            diameter: Sizes.control-sm;
+            icon-size: Sizes.icon-sm;
+            glass: false;
+            clicked => { FocusState.activate(FocusScopeId.profiles, 9, 0); }
+        }
+    }
+
+    // ---- picking ----------------------------------------------------------
+    if !root.view.editing: VerticalLayout {
+        alignment: center;
+        spacing: Space.xxl;
+        padding-bottom: Space.xl;
+
+        VerticalLayout {
+            spacing: Space.xs;
+            Text {
+                text: root.view.manage ? "Manage profiles" : "Who's watching?";
+                font-family: Type.family-display;
+                font-size: Type.headline * 1.15;
+                font-weight: Type.bold;
+                letter-spacing: Type.tracking-tight;
+                color: Palette.text;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: root.view.manage ? "Pick a profile to change its name, picture or colour" : "Everyone gets their own list, progress and subtitles";
+                font-family: Type.family-text;
+                font-size: Type.label;
+                color: Palette.text-mute;
+                horizontal-alignment: center;
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: root.gap;
+            height: root.tile + Space.md + Type.body * 1.6 + root.tile * 0.1;
+            for t[i] in root.tiles: Tile {
+                data: t;
+                size: root.tile;
+                column: i;
+                order: i;
+                manage: root.view.manage;
+                focused: FocusState.is(FocusScopeId.profiles, 0, i);
+                others: root.keys && FocusState.lane == 0 && FocusState.scope == FocusScopeId.profiles && FocusState.col != i;
+            }
+            if root.view.can-add && !root.view.manage: AddTile {
+                size: root.tile;
+                column: root.tiles.length;
+                order: root.tiles.length;
+                focused: FocusState.is(FocusScopeId.profiles, 0, root.tiles.length);
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            Button {
+                text: root.view.manage ? "Done" : "Manage profiles";
+                icon: root.view.manage ? "check" : "edit";
+                kind: root.view.manage ? "primary" : "secondary";
+                focused: FocusState.is(FocusScopeId.profiles, 1, 0);
+                hovered => { FocusState.hover(FocusScopeId.profiles, 1, 0); }
+                clicked => { FocusState.activate(FocusScopeId.profiles, 1, 0); }
+            }
+        }
+    }
+
+    // ---- editing ----------------------------------------------------------
+    if root.view.editing: HorizontalLayout {
+        alignment: center;
+        padding-top: Space.huge;
+        padding-bottom: Space.xl;
+        spacing: Space.huge;
+
+        // Live preview.
+        VerticalLayout {
+            alignment: center;
+            spacing: Space.lg;
+            Rectangle {
+                width: 240px * Theme.s;
+                height: self.width;
+                Rectangle {
+                    x: -parent.width * 0.3;
+                    y: -parent.height * 0.3;
+                    width: parent.width * 1.6;
+                    height: parent.height * 1.6;
+                    background: @radial-gradient(circle, Avatars.color(root.view.edit-color).with-alpha(0.32) 0%, Avatars.color(root.view.edit-color).with-alpha(0) 68%);
+                }
+                Avatar {
+                    width: parent.width;
+                    height: parent.height;
+                    icon: root.view.edit-icon;
+                    initial: ProfilesBridge.initial-of(ProfilesBridge.name);
+                    color-index: root.view.edit-color;
+                }
+                if root.view.edit-kids: KidsBadge {
+                    size: 16px * Theme.s;
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - self.height / 2;
+                }
+            }
+            Text {
+                text: ProfilesBridge.name == "" ? "New profile" : ProfilesBridge.name;
+                font-family: Type.family-display;
+                font-size: Type.title;
+                font-weight: Type.bold;
+                color: Palette.text;
+                horizontal-alignment: center;
+                overflow: elide;
+                width: 300px * Theme.s;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: Space.md;
+            width: 10 * root.cell + 9 * root.cell-gap;
+
+            Text {
+                text: root.view.edit-new ? "Add a profile" : "Edit profile";
+                font-family: Type.family-display;
+                font-size: Type.headline;
+                font-weight: Type.bold;
+                color: Palette.text;
+            }
+
+            Label { text: "NAME"; }
+            name-box := Rectangle {
+                property <bool> focused: FocusState.is(FocusScopeId.profiles, 0, 0);
+                height: Sizes.control;
+                border-radius: self.height / 2;
+                background: root.view.name-editing ? Palette.surface-hi : (self.focused ? #ffffff26 : #ffffff12);
+                border-width: root.view.name-editing || self.focused ? FocusRing.width : 1px;
+                border-color: root.view.name-editing || self.focused ? FocusRing.color : Palette.outline-strong;
+                animate background, border-color { duration: Motion.fast; }
+                if !root.view.name-editing: HorizontalLayout {
+                    padding-left: Space.lg;
+                    padding-right: Space.lg;
+                    spacing: Space.sm;
+                    Text {
+                        text: ProfilesBridge.name == "" ? "Type a name" : ProfilesBridge.name;
+                        font-family: Type.family-text;
+                        font-size: Type.label;
+                        color: ProfilesBridge.name == "" ? Palette.text-mute : Palette.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            name: "edit";
+                            size: Sizes.icon-sm;
+                            color: name-box.focused ? Palette.text : Palette.text-mute;
+                        }
+                    }
+                }
+                if !root.view.name-editing: Hit {
+                    lane: 0;
+                    column: 0;
+                    focused: name-box.focused;
+                }
+                if root.view.name-editing: FocusScope {
+                    x: Space.lg;
+                    width: parent.width - Space.lg * 2;
+                    height: parent.height;
+                    capture-key-pressed(event) => {
+                        if (event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab || event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Back) {
+                            ProfilesBridge.name-done();
+                            return accept;
+                        }
+                        reject
+                    }
+                    TextInput {
+                        width: parent.width;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text <=> ProfilesBridge.name;
+                        single-line: true;
+                        input-type: InputType.text;
+                        font-family: Type.family-text;
+                        font-size: Type.label;
+                        color: Palette.text;
+                        accepted => { ProfilesBridge.name-done(); }
+                        init => { self.focus(); self.select-all(); }
+                    }
+                }
+            }
+
+            Label { text: "PICTURE"; }
+            for row in 2: HorizontalLayout {
+                spacing: root.cell-gap;
+                for c in 10: cell := Rectangle {
+                    property <int> pic: row * 10 + c - 1;
+                    property <bool> focused: FocusState.is(FocusScopeId.profiles, 1 + row, c);
+                    property <bool> chosen: root.view.edit-icon == self.pic;
+                    width: root.cell;
+                    height: root.cell;
+                    Avatar {
+                        width: parent.width;
+                        height: parent.height;
+                        icon: cell.pic;
+                        initial: ProfilesBridge.initial-of(ProfilesBridge.name);
+                        color-index: root.view.edit-color;
+                        transform-scale: parent.focused ? 1.14 : 1.0;
+                        animate transform-scale { duration: 300ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+                        // Not chosen: a step back.
+                        Rectangle {
+                            border-radius: parent.height * 0.22;
+                            background: cell.chosen || cell.focused ? #0c0c0e00 : #0c0c0e59;
+                            animate background { duration: Motion.fast; }
+                        }
+                    }
+                    Rectangle {
+                        x: -FocusRing.gap;
+                        y: -FocusRing.gap;
+                        width: parent.width + FocusRing.gap * 2;
+                        height: parent.height + FocusRing.gap * 2;
+                        border-radius: parent.height * 0.22 + FocusRing.gap;
+                        border-width: max(2px, 3px * Theme.s);
+                        border-color: parent.focused ? FocusRing.color : (parent.chosen ? Avatars.cream : #ffffff00);
+                        transform-scale: parent.focused ? 1.14 : 1.0;
+                        animate transform-scale { duration: 300ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+                        animate border-color { duration: Motion.fast; }
+                    }
+                    Hit {
+                        lane: 1 + row;
+                        column: c;
+                        focused: parent.focused;
+                    }
+                }
+            }
+
+            Label { text: "COLOUR"; }
+            HorizontalLayout {
+                spacing: root.cell-gap;
+                for c in 10: Rectangle {
+                    property <bool> focused: FocusState.is(FocusScopeId.profiles, 3, c);
+                    property <bool> chosen: root.view.edit-color == c;
+                    width: root.cell;
+                    height: root.cell;
+                    Rectangle {
+                        width: parent.width * 0.78;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        background: Avatars.color(c);
+                        transform-scale: parent.focused ? 1.18 : 1.0;
+                        animate transform-scale { duration: 300ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+                        if parent.chosen: Icon {
+                            name: "check";
+                            size: parent.width * 0.55;
+                            stroke: max(2px, 3px * Theme.s);
+                            color: Avatars.cream;
+                        }
+                    }
+                    Rectangle {
+                        width: parent.width * 0.78 + FocusRing.gap * 2 + FocusRing.width;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        border-width: max(2px, 3px * Theme.s);
+                        border-color: parent.focused ? FocusRing.color : (parent.chosen ? Avatars.cream : #ffffff00);
+                        transform-scale: parent.focused ? 1.18 : 1.0;
+                        animate transform-scale { duration: 300ms; easing: cubic-bezier(0.34, 1.45, 0.64, 1); }
+                        animate border-color { duration: Motion.fast; }
+                    }
+                    Hit {
+                        lane: 3;
+                        column: c;
+                        focused: parent.focused;
+                    }
+                }
+            }
+
+            // Kids switch (not for the main profile).
+            if !root.view.edit-main: kids := Rectangle {
+                property <bool> focused: FocusState.is(FocusScopeId.profiles, 4, 0);
+                height: Sizes.control;
+                border-radius: self.height / 2;
+                background: self.focused ? #ffffff26 : #ffffff0d;
+                border-width: self.focused ? FocusRing.width : 1px;
+                border-color: self.focused ? FocusRing.color : Palette.outline;
+                animate background, border-color { duration: Motion.fast; }
+                HorizontalLayout {
+                    padding-left: Space.lg;
+                    padding-right: Space.md;
+                    spacing: Space.md;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: "Kids profile";
+                            font-family: Type.family-text;
+                            font-size: Type.label;
+                            font-weight: Type.semibold;
+                            color: Palette.text;
+                        }
+                        Text {
+                            text: "Only family films and shows";
+                            font-family: Type.family-text;
+                            font-size: Type.caption;
+                            color: Palette.text-mute;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 56px * Theme.s;
+                            height: 32px * Theme.s;
+                            border-radius: self.height / 2;
+                            background: root.view.edit-kids ? Palette.accent : #ffffff2e;
+                            animate background { duration: Motion.base; }
+                            Rectangle {
+                                x: root.view.edit-kids ? parent.width - self.width - 4px * Theme.s : 4px * Theme.s;
+                                animate x { duration: Motion.base; easing: Motion.emphasized; }
+                                y: (parent.height - self.height) / 2;
+                                width: parent.height - 8px * Theme.s;
+                                height: self.width;
+                                border-radius: self.width / 2;
+                                background: Avatars.cream;
+                            }
+                        }
+                    }
+                }
+                Hit {
+                    lane: 4;
+                    column: 0;
+                    focused: kids.focused;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Space.md;
+                alignment: start;
+                padding-top: Space.sm;
+                Button {
+                    text: root.view.confirm-delete ? "Yes, delete it" : "Save";
+                    icon: root.view.confirm-delete ? "" : "check";
+                    kind: "primary";
+                    focused: FocusState.is(FocusScopeId.profiles, 5, 0);
+                    hovered => { FocusState.hover(FocusScopeId.profiles, 5, 0); }
+                    clicked => { FocusState.activate(FocusScopeId.profiles, 5, 0); }
+                }
+                Button {
+                    text: root.view.confirm-delete ? "Keep it" : "Cancel";
+                    kind: "secondary";
+                    focused: FocusState.is(FocusScopeId.profiles, 5, 1);
+                    hovered => { FocusState.hover(FocusScopeId.profiles, 5, 1); }
+                    clicked => { FocusState.activate(FocusScopeId.profiles, 5, 1); }
+                }
+                if !root.view.edit-new && !root.view.edit-main && !root.view.confirm-delete: Button {
+                    text: "Delete profile";
+                    kind: "secondary";
+                    focused: FocusState.is(FocusScopeId.profiles, 5, 2);
+                    hovered => { FocusState.hover(FocusScopeId.profiles, 5, 2); }
+                    clicked => { FocusState.activate(FocusScopeId.profiles, 5, 2); }
+                }
+            }
+            if root.view.confirm-delete: Text {
+                text: "Its watchlist, progress and history are deleted on this device.";
+                font-family: Type.family-text;
+                font-size: Type.caption;
+                color: Palette.danger;
+            }
+        }
+    }
+}

@@ -31,6 +31,7 @@ mod menu;
 mod modal_tick;
 mod perf;
 mod playback;
+mod profiles;
 mod search;
 mod seek_preview;
 mod sentry;
@@ -42,6 +43,8 @@ mod sounds;
 mod sources;
 mod subcues;
 mod surprise;
+#[cfg(windows)]
+mod trailer_web;
 mod upcoming;
 mod update;
 
@@ -58,6 +61,7 @@ use menu::{Menu, MenuAction, MenuOutcome, MenuState};
 use mp_core::player::{GlRenderer, LoadOptions, Player, TrackInfo, TrackKind};
 use mp_core::subtitles::Language;
 use playback::EpisodePick;
+use profiles::{ProfilePage, ProfilesAction};
 use search::{Search, SearchAction, Status};
 use seek_preview::SeekPreviews;
 use services::Services;
@@ -75,8 +79,17 @@ slint::include_modules!();
 /// `--mock` only: Big Buck Bunny trailer (c) Blender Foundation, CC BY 3.0.
 const DEFAULT_VIDEO: &str = "https://download.blender.org/peach/trailer/trailer_1080p.mov";
 
+thread_local! {
+    /// "Who's watching?" is open: pages under it keep their focus to
+    /// themselves (a late Home load must not take the highlight).
+    static PROFILES_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
 /// Push the shared focus state to the window.
 pub(crate) fn set_focus(ui: &AppWindow, scope: FocusScopeId, f: focus::Focus, active: bool) {
+    if scope != FocusScopeId::Profiles && PROFILES_OPEN.with(Cell::get) {
+        return;
+    }
     let g = ui.global::<FocusState>();
     g.set_scope(scope);
     g.set_lane(f.lane as i32);
@@ -119,6 +132,9 @@ struct App {
     trailer_pending: Option<String>,
     /// YouTube page of the trailer playing ("Open on YouTube").
     trailer_watch: Option<String>,
+    /// Windows: the trailer in YouTube's embedded player.
+    #[cfg(windows)]
+    trailer_web: Option<trailer_web::TrailerWeb>,
     last_tick: Instant,
     /// Network worker (none when running on the mock catalog).
     requests: Option<std::sync::mpsc::Sender<Request>>,
@@ -168,8 +184,12 @@ struct App {
     detail_back: Vec<DetailReturn>,
     /// The profile whose library is open.
     active_library: String,
-    /// Show "Who's watching?" once Home first loads.
+    /// Show "Who's watching?" at start (with 2+ profiles).
     ask_profile: bool,
+    /// "Who's watching?" and the profile editor, over everything but the
+    /// player.
+    profiles: Option<ProfilePage>,
+    profile_tiles: Rc<VecModel<ProfileTile>>,
     /// The context menu, over everything but the player.
     menu: Option<Menu>,
     /// Discover / See all, over the home screen (under the detail page).
@@ -276,6 +296,12 @@ impl App {
             toggle_fullscreen(&ui);
             return true;
         }
+        if let Some(p) = self.profiles.as_mut() {
+            let ps = self.services.settings().profiles;
+            let (handled, action) = p.command(cmd, &ps);
+            self.profiles_action(&ui, action);
+            return handled;
+        }
         if let Some(p) = self.settings.as_mut() {
             let (handled, actions) = p.command(cmd);
             self.settings_actions(&ui, actions);
@@ -325,6 +351,12 @@ impl App {
     fn hover(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
         ui.global::<FocusState>().set_pointer_mode(true);
+        if let Some(p) = self.profiles.as_mut().filter(|_| self.session.is_none()) {
+            if scope == FocusScopeId::Profiles && p.hover(lane, col) {
+                self.render_profiles(&ui);
+            }
+            return;
+        }
         if let Some(p) = self.settings.as_mut().filter(|_| self.session.is_none()) {
             if scope == FocusScopeId::Settings {
                 p.hover(lane, col);
@@ -391,6 +423,14 @@ impl App {
         let Some(ui) = self.ui() else { return };
         if self.session.is_none() {
             sounds::play(sounds::Sound::Select);
+        }
+        if let Some(p) = self.profiles.as_mut().filter(|_| self.session.is_none()) {
+            if scope == FocusScopeId::Profiles {
+                let ps = self.services.settings().profiles;
+                let action = p.click(lane, col, &ps);
+                self.profiles_action(&ui, action);
+            }
+            return;
         }
         if let Some(p) = self.settings.as_mut().filter(|_| self.session.is_none()) {
             if scope == FocusScopeId::Settings {
@@ -464,7 +504,7 @@ impl App {
     /// Right-click on an element.
     fn context(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
-        if self.session.is_some() || self.surprise_open {
+        if self.session.is_some() || self.surprise_open || self.profiles.is_some() {
             return;
         }
         if self.menu.is_some() {
@@ -531,7 +571,7 @@ impl App {
             }
             HomeAction::Surprise => self.open_surprise(ui),
             HomeAction::Settings => self.open_settings(ui),
-            HomeAction::Profiles => self.open_profile_menu(ui),
+            HomeAction::Profiles => self.open_profiles(ui),
             HomeAction::Fullscreen => toggle_fullscreen(ui),
             HomeAction::Play { item, episode } => self.choose_source(ui, item, episode),
             HomeAction::Details {
@@ -787,12 +827,7 @@ impl App {
                             {
                                 self.switch_profile(ui, MAIN_PROFILE);
                             }
-                            let lib = services::library_path(&self.services.paths, &id);
-                            if let Some(dir) = lib.parent()
-                                && let Err(e) = std::fs::remove_dir_all(dir)
-                            {
-                                tracing::warn!("delete profile {id}: {e}");
-                            }
+                            self.delete_profile_files(&id);
                             render_profile_badge(ui, &self.services);
                         }
                     }
@@ -1198,8 +1233,22 @@ impl App {
         self.last_tick = Instant::now();
         self.play_gen += 1;
         self.trailer_watch = Some(format!("https://www.youtube.com/watch?v={youtube}"));
-        self.trailer_pending = Some(youtube.clone());
         ui.global::<TrailerBridge>().set_open(TRAILER_POPUP);
+        ui.global::<TrailerBridge>().set_web(false);
+        // Windows: YouTube's embedded player (always allowed, unlike the
+        // app's own lookup), else the lookup below.
+        #[cfg(windows)]
+        match trailer_web::TrailerWeb::open(ui, &youtube) {
+            Ok(w) => {
+                self.trailer_web = Some(w);
+                ui.global::<TrailerBridge>().set_web(true);
+                ui.set_player_open(true);
+                self.render_player(ui);
+                return;
+            }
+            Err(e) => tracing::warn!("trailer web view: {e}"),
+        }
+        self.trailer_pending = Some(youtube.clone());
         match &self.requests {
             Some(tx) => {
                 let _ = tx.send(Request::Trailer { youtube });
@@ -1276,7 +1325,11 @@ impl App {
                     self.render_player(ui);
                     return;
                 }
-                let _ = url;
+                // TV: hand it to the YouTube app.
+                if cfg!(target_os = "android") {
+                    self.trailer_fallback(ui, &url);
+                    return;
+                }
                 if let Some(s) = self.session.as_mut() {
                     s.set_status(
                         Some(format!("Couldn't play this trailer here.\n({e})")),
@@ -1288,28 +1341,9 @@ impl App {
         self.render_player(ui);
     }
 
-    /// A trailer the app can't play: the browser on PC; on TV (no browser
-    /// to hand it to) a message in the player.
+    /// A trailer the app can't play: the browser on PC, the YouTube app
+    /// on TV.
     fn trailer_fallback(&mut self, ui: &AppWindow, url: &str) {
-        if cfg!(target_os = "android") {
-            if self.session.is_none() {
-                let mut session =
-                    Session::new("Trailer".into(), String::new(), Vec::new(), None, 0.0);
-                session.live = true;
-                session.trailer = true;
-                session.set_options(self.session_options());
-                self.session = Some(session);
-                ui.set_player_open(true);
-            }
-            if let Some(s) = self.session.as_mut() {
-                s.set_status(
-                    Some("Couldn't play this trailer. Try again later.".into()),
-                    true,
-                );
-            }
-            self.render_player(ui);
-            return;
-        }
         if self.session.as_ref().is_some_and(|s| s.trailer) {
             self.leave_player(ui);
         }
@@ -1888,6 +1922,10 @@ impl App {
         self.pending_url.borrow_mut().take();
         self.previews.close(ui);
         self.trailer_watch = None;
+        #[cfg(windows)]
+        {
+            self.trailer_web = None;
+        }
         ui.global::<TrailerBridge>().set_open(false);
         ui.set_player_open(false);
         self.home.sync(ui);
@@ -3357,17 +3395,164 @@ impl App {
         self.render_menu(ui);
     }
 
-    /// "Who's watching?" from the nav bar's profile button.
-    fn open_profile_menu(&mut self, ui: &AppWindow) {
+    // ---- Who's watching? -----------------------------------------------------
+
+    /// The full-screen profile picker (at start, and from the nav bar).
+    fn open_profiles(&mut self, ui: &AppWindow) {
+        self.close_menu(ui);
         let ps = self.services.settings().profiles;
-        let active = ps.current().id.clone();
-        let list: Vec<(String, bool, bool)> = ps
+        self.profiles = Some(ProfilePage::new(&ps));
+        PROFILES_OPEN.with(|o| o.set(true));
+        self.render_profiles(ui);
+    }
+
+    fn close_profiles(&mut self, ui: &AppWindow) {
+        if self.profiles.take().is_none() {
+            return;
+        }
+        PROFILES_OPEN.with(|o| o.set(false));
+        ui.set_profiles_view(ProfilesView::default());
+        self.sync_top(ui);
+    }
+
+    fn render_profiles(&self, ui: &AppWindow) {
+        let Some(p) = self.profiles.as_ref() else {
+            return;
+        };
+        let ps = self.services.settings().profiles;
+        let tiles: Vec<ProfileTile> = ps
             .list
             .iter()
-            .map(|p| (p.name.clone(), p.kids, p.id == active))
+            .enumerate()
+            .map(|(i, q)| ProfileTile {
+                name: q.name.as_str().into(),
+                initial: profiles::initial(&q.name).into(),
+                icon: profiles::icon_of(q),
+                color: i32::from(profiles::color_of(q, i)),
+                kids: q.kids,
+                current: q.id == ps.active,
+            })
             .collect();
-        self.menu = Some(Menu::profiles(&list, false));
-        self.render_menu(ui);
+        // Rows change in place, so the tiles keep their animations.
+        if self.profile_tiles.row_count() != tiles.len() {
+            self.profile_tiles.set_vec(tiles);
+        } else {
+            for (i, t) in tiles.into_iter().enumerate() {
+                if self.profile_tiles.row_data(i).as_ref() != Some(&t) {
+                    self.profile_tiles.set_row_data(i, t);
+                }
+            }
+        }
+        let mut v = ProfilesView {
+            open: true,
+            manage: p.manage,
+            can_add: p.can_add(&ps),
+            ..Default::default()
+        };
+        if let Some(e) = p.editor.as_ref() {
+            v.editing = true;
+            v.edit_new = e.edit.id.is_none();
+            v.edit_main = e.main;
+            v.edit_icon = e.edit.icon.map_or(-1, i32::from);
+            v.edit_color = i32::from(e.edit.color);
+            v.edit_kids = e.edit.kids;
+            v.name_editing = e.name_editing;
+            v.confirm_delete = e.confirm_delete;
+        }
+        ui.set_profiles_view(v);
+        let (lane, col) = p.focus();
+        set_focus(
+            ui,
+            FocusScopeId::Profiles,
+            focus::Focus::new(lane, col),
+            true,
+        );
+    }
+
+    fn profiles_action(&mut self, ui: &AppWindow, action: ProfilesAction) {
+        match action {
+            ProfilesAction::None => self.render_profiles(ui),
+            ProfilesAction::Close => self.close_profiles(ui),
+            ProfilesAction::Switch(id) => {
+                self.close_profiles(ui);
+                if id != self.active_library {
+                    self.switch_profile(ui, &id);
+                }
+            }
+            ProfilesAction::EditName(name) => {
+                ui.global::<ProfilesBridge>().set_name(name.into());
+                self.render_profiles(ui);
+            }
+            ProfilesAction::Save(edit) => self.save_profile(ui, edit),
+            ProfilesAction::Delete(id) => {
+                use mp_core::settings::settings::MAIN_PROFILE;
+                if id == MAIN_PROFILE {
+                    return;
+                }
+                if self.active_library == id {
+                    self.switch_profile(ui, MAIN_PROFILE);
+                }
+                self.services.update_settings(|s| {
+                    s.remove_profile(&id);
+                });
+                self.delete_profile_files(&id);
+                render_profile_badge(ui, &self.services);
+                let ps = self.services.settings().profiles;
+                if let Some(p) = self.profiles.as_mut() {
+                    p.saved(&ps, None);
+                }
+                self.render_profiles(ui);
+                let _ = self.cloud.send(cloud::Request::SyncSoon);
+            }
+        }
+    }
+
+    /// Save the profile editor: a new profile, or changes to one.
+    fn save_profile(&mut self, ui: &AppWindow, edit: profiles::Edit) {
+        use mp_core::settings::settings::MAIN_PROFILE;
+        let name = ui.global::<ProfilesBridge>().get_name().to_string();
+        let before = self.services.profile();
+        let mut saved_id = edit.id.clone();
+        self.services.update_settings(|s| match &edit.id {
+            Some(id) => {
+                if let Some(p) = s.profiles.list.iter_mut().find(|p| p.id == *id) {
+                    p.name = name.clone();
+                    p.icon = edit.icon;
+                    p.color = Some(edit.color);
+                    if p.id != MAIN_PROFILE {
+                        p.kids = edit.kids;
+                    }
+                }
+            }
+            None => {
+                saved_id = s
+                    .profiles
+                    .add_with(&name, edit.kids, edit.icon, Some(edit.color));
+            }
+        });
+        let after = self.services.profile();
+        if after.kids != before.kids {
+            // The profile in use became (or stopped being) a kids profile.
+            self.profile_changed(ui);
+        } else {
+            render_profile_badge(ui, &self.services);
+        }
+        let ps = self.services.settings().profiles;
+        if let Some(p) = self.profiles.as_mut() {
+            p.saved(&ps, saved_id.as_deref());
+        }
+        self.render_profiles(ui);
+        let _ = self.cloud.send(cloud::Request::SyncSoon);
+    }
+
+    /// Delete a removed profile's library folder.
+    fn delete_profile_files(&self, id: &str) {
+        let lib = services::library_path(&self.services.paths, id);
+        if let Some(dir) = lib.parent()
+            && let Err(e) = std::fs::remove_dir_all(dir)
+        {
+            tracing::warn!("delete profile {id}: {e}");
+        }
     }
 
     /// Use another profile: its own library, and the family catalog for a
@@ -3454,25 +3639,6 @@ impl App {
                     }
                     MenuAction::RemoveFromContinue => self.forget_continue(ui, m.item, false),
                     MenuAction::ResetProgress => self.forget_continue(ui, m.item, true),
-                    MenuAction::Profile(i) => {
-                        let id = self
-                            .services
-                            .settings()
-                            .profiles
-                            .list
-                            .get(i)
-                            .map(|p| p.id.clone());
-                        if let Some(id) = id.filter(|id| *id != self.active_library) {
-                            self.switch_profile(ui, &id);
-                        }
-                    }
-                    MenuAction::ManageProfiles => {
-                        self.open_settings(ui);
-                        if let Some(p) = self.settings.as_mut() {
-                            p.select_section(settings_page::Section::Profiles.index());
-                        }
-                        self.render_settings(ui);
-                    }
                     MenuAction::EpisodePlay
                     | MenuAction::EpisodeChooseSource
                     | MenuAction::EpisodeToggleWatched
@@ -3976,6 +4142,43 @@ impl App {
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
         let Some(ui) = self.ui() else { return };
+        #[cfg(windows)]
+        let web_msgs = match self.trailer_web.as_mut() {
+            Some(w) => {
+                w.place(&ui);
+                w.messages()
+            }
+            None => Vec::new(),
+        };
+        #[cfg(windows)]
+        {
+            for m in web_msgs {
+                match m {
+                    trailer_web::WebMsg::Ready => {
+                        if let Some(s) = self.session.as_mut() {
+                            s.set_status(None, false);
+                        }
+                    }
+                    trailer_web::WebMsg::Ended | trailer_web::WebMsg::Close => {
+                        self.leave_player(&ui);
+                        break;
+                    }
+                    trailer_web::WebMsg::Error(code) => {
+                        // Hide the web view so the message and button show.
+                        self.trailer_web = None;
+                        if let Some(s) = self.session.as_mut() {
+                            s.set_status(
+                                Some(format!(
+                                    "This trailer can't be played here.\n(YouTube error {code})"
+                                )),
+                                true,
+                            );
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         if self.episode_notice_until.is_some_and(|t| now >= t) {
             self.episode_notice_until = None;
             if self.notice == Some(Notice::Episode) {
@@ -4263,14 +4466,6 @@ impl App {
                 let open = self.open_items();
                 self.home.set_catalog(ui, catalog, sources);
                 self.remap_items(open);
-                // First Home of this run: ask who's watching (with 2+ profiles).
-                if std::mem::take(&mut self.ask_profile)
-                    && self.session.is_none()
-                    && self.settings.is_none()
-                    && self.menu.is_none()
-                {
-                    self.open_profile_menu(ui);
-                }
             }
             Event::Browse { query, result, .. } => {
                 let ids = result.map(|metas| {
@@ -4822,6 +5017,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let discover_cards = Rc::new(VecModel::<CardData>::default());
     let surprise_cards = Rc::new(VecModel::<CardData>::default());
+    let profile_tiles = Rc::new(VecModel::<ProfileTile>::default());
     let picker_rows = Rc::new(VecModel::<StreamData>::default());
     ui.global::<SourceList>()
         .set_rows(ModelRc::from(picker_rows.clone()));
@@ -4839,6 +5035,8 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         playing_item: 0,
         trailer_pending: None,
         trailer_watch: None,
+        #[cfg(windows)]
+        trailer_web: None,
         last_tick: Instant::now(),
         requests,
         services: services.clone(),
@@ -4869,6 +5067,8 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         detail_back: Vec::new(),
         active_library: services.profile().id,
         ask_profile: services.settings().profiles.list.len() > 1,
+        profiles: None,
+        profile_tiles: profile_tiles.clone(),
         menu: None,
         discover: None,
         discover_cards: discover_cards.clone(),
@@ -4901,6 +5101,9 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
             a.notice = Some(Notice::Crash);
         }
         a.render_notice(&ui);
+        if std::mem::take(&mut a.ask_profile) {
+            a.open_profiles(&ui);
+        }
         if update::SUPPORTED && services.settings().updates.check_on_start && !mock {
             let _ = a.updates.send(update::Request::Check { quiet: true });
         }
@@ -4926,6 +5129,21 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     ui.set_discover_items(ModelRc::from(discover_cards));
     ui.set_surprise_reel(ModelRc::from(surprise_cards));
+    ui.set_profile_tiles(ModelRc::from(profile_tiles));
+    {
+        let pb = ui.global::<ProfilesBridge>();
+        pb.on_initial_of(|name| profiles::initial(&name).into());
+        let a = app.clone();
+        pb.on_name_done(move || {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(p) = a.profiles.as_mut()
+            {
+                p.name_done();
+                a.render_profiles(&ui);
+            }
+        });
+    }
     {
         let db = ui.global::<DiscoverBridge>();
         let a = app.clone();
@@ -5519,11 +5737,62 @@ fn open_url(url: &str) {
         .spawn();
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    // Android: a VIEW intent (YouTube links open the YouTube app on TVs).
+    #[cfg(target_os = "android")]
+    let r = android_view(url).map_err(|e| e.to_string());
     if let Err(e) = r {
         tracing::warn!("open {url}: {e}");
     }
+}
+
+#[cfg(target_os = "android")]
+fn android_view(url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use jni::objects::{JObject, JValue};
+    let ctx = ndk_context::android_context();
+    // SAFETY: the VM and activity pointers come from the NativeActivity glue
+    // and stay valid for the life of the process.
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast())? };
+    let mut env = vm.attach_current_thread()?;
+    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let s = env.new_string(url)?;
+        let uri = env
+            .call_static_method(
+                "android/net/Uri",
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&s)],
+            )?
+            .l()?;
+        let action = env.new_string("android.intent.action.VIEW")?;
+        let intent = env.new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;Landroid/net/Uri;)V",
+            &[JValue::Object(&action), JValue::Object(&uri)],
+        )?;
+        // FLAG_ACTIVITY_NEW_TASK
+        env.call_method(
+            &intent,
+            "addFlags",
+            "(I)Landroid/content/Intent;",
+            &[JValue::Int(0x1000_0000)],
+        )?;
+        env.call_method(
+            &activity,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )?;
+        Ok(())
+    })();
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+        return Err("no app can open this link".into());
+    }
+    result
 }
 
 /// Show a folder in the file manager.
@@ -5777,18 +6046,16 @@ impl PipGeometry {
     }
 }
 
-/// The nav bar's profile button: the initial of the profile in use.
+/// The nav bar's profile button: the avatar of the profile in use.
 fn render_profile_badge(ui: &AppWindow, services: &Services) {
-    let p = services.profile();
-    let initial: String = p
-        .name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_default();
+    let ps = services.settings().profiles;
+    let i = ps.list.iter().position(|q| q.id == ps.active).unwrap_or(0);
+    let p = ps.current();
     let hb = ui.global::<HomeBridge>();
-    hb.set_profile_initial(initial.into());
+    hb.set_profile_initial(profiles::initial(&p.name).into());
     hb.set_profile_kids(p.kids);
+    hb.set_profile_icon(profiles::icon_of(p));
+    hb.set_profile_color(i32::from(profiles::color_of(p, i)));
 }
 
 /// The window before picture-in-picture.

@@ -3091,7 +3091,7 @@ impl SettingsPage {
         match d {
             ProfileDialog::Manage(id, buttons) => match buttons.get(button) {
                 Some(ProfileButton::Switch) => {
-                    self.settings.profiles.active = id.clone();
+                    self.settings.use_profile(&id);
                     vec![
                         Action::Save { engine: false },
                         Action::Profile(ProfileAction::Switch(id)),
@@ -3150,7 +3150,7 @@ impl SettingsPage {
                 _ => Vec::new(),
             },
             ProfileDialog::ConfirmDelete(id) if button == 0 => {
-                if !self.settings.profiles.remove(&id) {
+                if !self.settings.remove_profile(&id) {
                     return Vec::new();
                 }
                 self.focus = self.focus.min(self.rows().len().saturating_sub(1));
