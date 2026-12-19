@@ -6,7 +6,7 @@ export const site = {
   url: "https://nitebox.app",
   tagline: "A fast, beautiful media center for your PC and TV.",
   description:
-    "Nitebox is a free, open-source media center for Windows and Android TV, built in Rust with its own player. Add-ons, debrid support, skip intro and free end-to-end encrypted sync.",
+    "Nitebox is a free, open-source media center for Windows, Linux and Android TV, built in Rust with its own player. Add-ons, debrid support, skip intro and free end-to-end encrypted sync.",
   repo,
   links: {
     github: `https://github.com/${repo}`,

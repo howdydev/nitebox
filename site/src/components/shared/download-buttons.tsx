@@ -37,6 +37,16 @@ export function DownloadButtons({ className, align = "start" }: Props) {
           get the 32-bit TV app
         </a>
       </p>
+      <p className="text-sm text-muted-foreground">
+        Linux:{" "}
+        <a href={release.linuxAppImage} className="text-foreground underline underline-offset-4 hover:text-primary">
+          AppImage
+        </a>{" "}
+        or{" "}
+        <a href={release.linuxDeb} className="text-foreground underline underline-offset-4 hover:text-primary">
+          .deb
+        </a>
+      </p>
     </div>
   );
 }

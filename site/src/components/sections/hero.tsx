@@ -12,7 +12,7 @@ export function Hero() {
       <Container className="flex flex-col items-center text-center">
         <Badge variant="outline" className="mb-6 gap-2 rounded-full px-3 py-1 text-muted-foreground">
           <span className="size-1.5 rounded-full bg-ember" />
-          Free and open source · Windows and Android TV
+          Free and open source · Windows, Linux and Android TV
         </Badge>
         <h1 className="max-w-4xl text-5xl font-semibold tracking-tight text-balance sm:text-6xl lg:text-7xl lg:leading-[1.05]">
           One glowing box for your
