@@ -9,6 +9,8 @@
 //!   ("James Bond", "Harry Potter"…) as cards with ids `nbcol:<label>`
 //! - `GET /tmdb/catalog/movie/collection/genre=<label>.json`: one series'
 //!   films in release order
+//! - `GET /tmdb/catalog/{movie|series}/person/genre=<tmdb person id>.json`:
+//!   a person's films or series (cast buttons on title pages)
 //! - `GET /tmdb/meta/{movie|series}/{tt…}.json` (series include every episode)
 //! - `/tmdb/kids/…`: the same for kids profiles, family titles only (US
 //!   rating up to PG for films in Family / Animation; Kids genre series)
@@ -515,6 +517,17 @@ async fn build_catalog(
             build_collection(s, &label).await
         };
     }
+    if id == "person" {
+        // The genre is the TMDB person id (cast buttons on title pages).
+        let person: u64 = get("genre")
+            .and_then(|g| g.parse().ok())
+            .ok_or(Error::BadRequest)?;
+        return if skip > 0 {
+            Ok(json!({ "metas": [] }))
+        } else {
+            build_person(s, m, type_, person, kids).await
+        };
+    }
     let genre = match get("genre") {
         Some(g) => Some(
             genres_for(m)
@@ -598,6 +611,68 @@ async fn build_catalog(
         if kids {
             results.retain(|r| kids_title(m, r));
         }
+        let metas: Vec<Value> = futures_util::stream::iter(results)
+            .map(|r| preview(s, m, type_, r))
+            .buffered(8)
+            .filter_map(|p| async move { p })
+            .collect()
+            .await;
+        Ok(json!({ "metas": metas }))
+    })
+    .await
+}
+
+// ---------- people ----------
+
+/// A person's films or series (cast and directing), most popular first.
+async fn build_person(
+    s: &AppState,
+    m: &str,
+    type_: &str,
+    person: u64,
+    kids: bool,
+) -> Result<Value> {
+    let key = format!("person{}:v1:{m}:{person}", if kids { "-kids" } else { "" });
+    cached_output(s, &key, DETAILS_TTL, async {
+        let credits = tmdb(
+            s,
+            &format!("/person/{person}/{m}_credits"),
+            &[("language", LANGUAGE)],
+            DETAILS_TTL,
+        )
+        .await?;
+        let mut seen = std::collections::HashSet::new();
+        let mut results: Vec<Value> = credits["cast"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(
+                credits["crew"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| matches!(c["job"].as_str(), Some("Director" | "Creator"))),
+            )
+            .filter(|r| {
+                r["adult"].as_bool() != Some(true)
+                    && r["poster_path"].as_str().is_some()
+                    // Talk shows and award shows list nearly everyone.
+                    && !(m == "tv"
+                        && r["genre_ids"].as_array().is_some_and(|g| {
+                            g.iter().any(|x| matches!(x.as_u64(), Some(10767 | 10763 | 10764)))
+                        }))
+            })
+            .filter(|r| r["id"].as_u64().is_some_and(|id| seen.insert(id)))
+            .cloned()
+            .collect();
+        if kids {
+            results.retain(|r| kids_title(m, r));
+        }
+        results.sort_by(|a, b| {
+            let p = |r: &Value| r["popularity"].as_f64().unwrap_or(0.0);
+            p(b).total_cmp(&p(a))
+        });
+        results.truncate(60);
         let metas: Vec<Value> = futures_util::stream::iter(results)
             .map(|r| preview(s, m, type_, r))
             .buffered(8)

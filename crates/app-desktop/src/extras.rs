@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use mp_meta::{Enrichment, Keys, Provider, RatingSource, TrailerPlan};
+use mp_meta::{Enrichment, Keys, Provider, RatingSource};
 use mp_settings::secrets::{Account, MetadataService};
 use slint::{Color, Image, ModelRc, SharedString, VecModel};
 
@@ -313,31 +313,6 @@ pub fn apply(view: &mut DetailView, d: &Detail, art: &HashMap<ArtSlot, Image>, i
         })
         .collect();
     view.similar = ModelRc::new(VecModel::from(similar));
-}
-
-/// Open a web page in the system browser.
-pub fn open_url(url: &str) {
-    let result = if cfg!(windows) {
-        // `start` treats the first quoted argument as a window title.
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()
-    } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(url).spawn()
-    } else {
-        std::process::Command::new("xdg-open").arg(url).spawn()
-    };
-    if let Err(e) = result {
-        tracing::warn!("open {url}: {e}");
-    }
-}
-
-/// How to play trailer `n`: in the player through yt-dlp when it is
-/// installed, otherwise in the browser.
-pub fn trailer_plan(e: &Enrichment, n: usize) -> Option<TrailerPlan> {
-    let t = e.trailers.get(n)?;
-    let ytdlp = mp_meta::find_ytdlp();
-    mp_meta::plan_trailer(t, ytdlp.as_deref(), 1080)
 }
 
 #[cfg(test)]

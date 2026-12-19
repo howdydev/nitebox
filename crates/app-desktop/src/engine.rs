@@ -180,6 +180,11 @@ impl Engine {
         self.mpv.load_with(url, opts)
     }
 
+    /// External audio for the next file (mpv only; ExoPlayer gets one URL).
+    pub fn set_audio_file(&self, url: Option<&str>) -> Result<()> {
+        self.mpv.set_audio_file(url)
+    }
+
     pub fn set_string(&self, name: &str, value: &str) -> Result<()> {
         #[cfg(target_os = "android")]
         {

@@ -112,6 +112,26 @@ const KIDS_COLLECTIONS: &[&str] = &[
 /// The catalog that lists one collection's films in watch order.
 pub const COLLECTION_CATALOG: &str = "collection";
 const COLLECTION_PREFIX: &str = "nbcol:";
+/// The catalog that lists one person's films or series; its genre is the
+/// TMDB person id. Not in the manifest: only cast buttons open it.
+pub const PERSON_CATALOG: &str = "person";
+
+/// Discover sources for a person's films and series (cast buttons).
+pub fn person_sources() -> Vec<crate::catalog::CatalogSource> {
+    [("movie", "Films"), ("series", "Series")]
+        .into_iter()
+        .map(|(type_, name)| crate::catalog::CatalogSource {
+            addon_id: ID.to_owned(),
+            addon_name: "Nitebox".to_owned(),
+            type_: type_.to_owned(),
+            id: PERSON_CATALOG.to_owned(),
+            name: name.to_owned(),
+            genres: Vec::new(),
+            genre_required: true,
+            paged: false,
+        })
+        .collect()
+}
 
 /// The collection a card stands for, from its id.
 pub fn collection_of(id: &str) -> Option<&str> {

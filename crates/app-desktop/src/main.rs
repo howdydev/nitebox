@@ -109,6 +109,8 @@ struct App {
     session: Option<Session>,
     /// Item playing, for artwork.
     playing_item: u32,
+    /// YouTube id of the trailer whose streams are being looked up.
+    trailer_pending: Option<String>,
     last_tick: Instant,
     /// Network worker (none when running on the mock catalog).
     requests: Option<std::sync::mpsc::Sender<Request>>,
@@ -977,6 +979,141 @@ impl App {
         self.render_settings(ui);
     }
 
+    /// Play a YouTube trailer in the app's own player: find its streams
+    /// first (the player shows "Loading trailer…" meanwhile).
+    fn play_trailer(&mut self, ui: &AppWindow, title: String, youtube: String) {
+        if self.session.is_some() {
+            return;
+        }
+        let line = if title.is_empty() {
+            String::new()
+        } else {
+            "Trailer".to_owned()
+        };
+        let name = if title.is_empty() {
+            "Trailer".to_owned()
+        } else {
+            title
+        };
+        let mut session = Session::new(name, line, Vec::new(), None, 0.0);
+        session.live = true;
+        session.trailer = true;
+        session.duration = 0.0;
+        session.set_options(self.session_options());
+        session.set_status(Some("Loading trailer…".into()), false);
+        self.session = Some(session);
+        self.last_tick = Instant::now();
+        self.play_gen += 1;
+        self.trailer_pending = Some(youtube.clone());
+        match &self.requests {
+            Some(tx) => {
+                let _ = tx.send(Request::Trailer { youtube });
+            }
+            None => {
+                self.trailer_pending = None;
+                if let Some(s) = self.session.as_mut() {
+                    s.set_status(Some("Couldn't play this trailer.".into()), true);
+                }
+            }
+        }
+        ui.set_player_open(true);
+        self.render_player(ui);
+        ui.window().request_redraw();
+    }
+
+    /// The trailer's streams are in (or not).
+    fn trailer_ready(
+        &mut self,
+        ui: &AppWindow,
+        youtube: String,
+        result: Result<mp_meta::youtube::YouTubeStream, String>,
+    ) {
+        if self.trailer_pending.as_deref() != Some(youtube.as_str())
+            || !self.session.as_ref().is_some_and(|s| s.trailer)
+        {
+            return;
+        }
+        self.trailer_pending = None;
+        match result {
+            Ok(st) => {
+                if let Some(s) = self.session.as_mut() {
+                    s.set_status(None, false);
+                    s.new_video();
+                }
+                self.current_url = st.url.clone();
+                self.load_url(
+                    &st.url,
+                    LoadOptions {
+                        start: None,
+                        http_headers: st.http_headers,
+                        audio_file: st.audio,
+                    },
+                );
+            }
+            Err(_) => {
+                let url = format!("https://www.youtube.com/watch?v={youtube}");
+                // yt-dlp, if the user has it, can still play it in mpv.
+                #[cfg(not(target_os = "android"))]
+                if let Some(ytdlp) = mp_meta::find_ytdlp()
+                    && let Some(mp_meta::TrailerPlan::Player { url, options }) =
+                        mp_meta::plan_trailer(
+                            &mp_meta::Trailer {
+                                name: String::new(),
+                                site: mp_meta::VideoSite::YouTube,
+                                key: youtube.clone(),
+                                kind: String::new(),
+                                official: true,
+                                language: None,
+                            },
+                            Some(&ytdlp),
+                            1080,
+                        )
+                {
+                    for (k, v) in options {
+                        let _ = self.player.set_string(k, &v);
+                    }
+                    if let Some(s) = self.session.as_mut() {
+                        s.set_status(None, false);
+                        s.new_video();
+                    }
+                    self.current_url = url.clone();
+                    self.load_url(&url, LoadOptions::default());
+                    return;
+                }
+                self.trailer_fallback(ui, &url);
+            }
+        }
+        self.render_player(ui);
+    }
+
+    /// A trailer the app can't play: the browser on PC; on TV (no browser
+    /// to hand it to) a message in the player.
+    fn trailer_fallback(&mut self, ui: &AppWindow, url: &str) {
+        if cfg!(target_os = "android") {
+            if self.session.is_none() {
+                let mut session =
+                    Session::new("Trailer".into(), String::new(), Vec::new(), None, 0.0);
+                session.live = true;
+                session.trailer = true;
+                session.set_options(self.session_options());
+                self.session = Some(session);
+                ui.set_player_open(true);
+            }
+            if let Some(s) = self.session.as_mut() {
+                s.set_status(
+                    Some("Couldn't play this trailer. Try again later.".into()),
+                    true,
+                );
+            }
+            self.render_player(ui);
+            return;
+        }
+        if self.session.as_ref().is_some_and(|s| s.trailer) {
+            self.leave_player(ui);
+        }
+        open_url(url);
+    }
+
     /// Play a debrid file or a pasted link (over the settings screen).
     fn open_link(&mut self, ui: &AppWindow, title: String, source: playback::LinkSource) {
         let mut session = Session::new(title.clone(), "Link".into(), Vec::new(), None, 0.0);
@@ -1388,6 +1525,7 @@ impl App {
             let _ = self
                 .player
                 .set_string("http-header-fields", &opts.http_headers);
+            let _ = self.player.set_audio_file(opts.audio_file.as_deref());
             *self.pending_url.borrow_mut() = Some(url.to_owned());
         }
     }
@@ -1512,6 +1650,7 @@ impl App {
             .map(|e| (e.season, e.number));
         if let Some(s) = &self.session
             && s.live
+            && !s.trailer
         {
             if s.real {
                 let _ = self.play.send(playback::Request::Progress {
@@ -1674,6 +1813,42 @@ impl App {
         true
     }
 
+    /// A cast member's films and series in Discover (from the built-in
+    /// catalog), or a search for their name when that is off.
+    fn open_person(&mut self, ui: &AppWindow, name: &str, tmdb_id: Option<u64>) {
+        let builtin_on = self.home.sources.iter().any(|s| s.addon_id == builtin::ID);
+        let Some(id) = tmdb_id.filter(|_| builtin_on) else {
+            if self.open_search(ui)
+                && let Some(a) = self.search.as_mut().map(|s| s.set_query(name))
+            {
+                self.search_action(ui, a);
+            }
+            return;
+        };
+        // Discover sits under the title page: close it to show the list.
+        if self.detail.is_some() {
+            self.detail_back.clear();
+            self.close_detail(ui);
+        }
+        if self.discover.is_some() {
+            self.close_discover(ui);
+        }
+        let id = id.to_string();
+        let mut sources = builtin::person_sources();
+        for s in &mut sources {
+            s.genres = vec![id.clone()];
+        }
+        let mut d = Discover::new(sources, Some(0), Some(name.to_owned()));
+        d.set_genre(Some(id));
+        d.genre_label = Some(name.to_owned());
+        d.cols = ui.get_discover_cols().max(1) as usize;
+        self.discover = Some(d);
+        self.discover_cards.set_vec(Vec::new());
+        self.discover_meta = None;
+        self.discover_load(ui);
+        self.render_discover(ui);
+    }
+
     fn open_discover(
         &mut self,
         ui: &AppWindow,
@@ -1790,7 +1965,13 @@ impl App {
                 if let Some((_, m)) = self.discover_meta.as_ref().filter(|(i, _)| *i == id)
                     && let Some(yt) = m.trailer_youtube_id()
                 {
-                    open_url(&format!("https://www.youtube.com/watch?v={yt}"));
+                    let yt = yt.to_owned();
+                    let title = self
+                        .home
+                        .item(id)
+                        .map(|i| i.title.clone())
+                        .unwrap_or_default();
+                    self.play_trailer(ui, title, yt);
                 }
             }
             DiscoverAction::ToggleList(id) => self.toggle_list(ui, id),
@@ -1988,13 +2169,19 @@ impl App {
                 self.auto_pick_source(ui);
             }
             DetailAction::PlayTrailer(n) => {
-                let Some(e) = d.extras.as_deref() else { return };
-                match extras::trailer_plan(e, n) {
-                    // In-player trailers come with the playback worker;
-                    // until then both plans open the page.
-                    Some(mp_meta::TrailerPlan::Browser { url })
-                    | Some(mp_meta::TrailerPlan::Player { url, .. }) => extras::open_url(&url),
-                    None => {}
+                let Some(t) = d.extras.as_deref().and_then(|e| e.trailers.get(n)).cloned() else {
+                    return;
+                };
+                let title = self
+                    .home
+                    .item(item)
+                    .map(|i| i.title.clone())
+                    .unwrap_or_default();
+                if t.site == mp_meta::VideoSite::YouTube {
+                    self.play_trailer(ui, title, t.key);
+                } else if let Some(url) = t.watch_url() {
+                    // Vimeo and the like: no in-app player for those yet.
+                    self.trailer_fallback(ui, &url);
                 }
             }
             DetailAction::EpisodeMenu { index, at_pointer } => {
@@ -2025,6 +2212,12 @@ impl App {
                     at_pointer,
                 ));
                 self.render_menu(ui);
+            }
+            DetailAction::OpenPerson(n) => {
+                let Some(p) = d.extras.as_deref().and_then(|e| e.cast.get(n)).cloned() else {
+                    return;
+                };
+                self.open_person(ui, &p.name, p.tmdb_id);
             }
             DetailAction::OpenSimilar(n) => {
                 let Some(t) = d.extras.as_deref().and_then(|e| e.similar.get(n)).cloned() else {
@@ -2956,27 +3149,34 @@ impl App {
     /// Add to or remove from My List, saved in the library (and shared
     /// with paired devices).
     fn toggle_list(&mut self, ui: &AppWindow, item: u32) {
+        // Show the change at once; the library write (which can wait on a
+        // sync or progress save holding the database) runs off the UI thread.
         self.home.toggle_list(ui, item);
-        let (Some(lib), Some(it)) = (self.services.library.as_ref(), self.home.item(item)) else {
+        let (Some(lib), Some(it)) = (self.services.library.clone(), self.home.item(item)) else {
             return;
         };
         let Some((kind, id)) = it.source.clone() else {
             return;
         };
         let now = mp_core::library::now_ms();
-        let r = if self.home.in_list(item) {
-            let mut meta = mp_core::library::ItemMeta::new(id, kind, it.title.clone());
+        let add = self.home.in_list(item).then(|| {
+            let mut meta = mp_core::library::ItemMeta::new(id.clone(), kind, it.title.clone());
             meta.poster = it.poster_url.clone();
             meta.background = it.backdrop_url.clone();
             meta.year = (it.year > 0).then(|| it.year.to_string());
-            lib.add_to_library(&meta, now)
-        } else {
-            lib.remove_from_library(&id, now)
-        };
-        if let Err(e) = r {
-            tracing::warn!("my list: {e}");
-        }
-        let _ = self.cloud.send(cloud::Request::SyncSoon);
+            meta
+        });
+        let cloud = self.cloud.clone();
+        std::thread::spawn(move || {
+            let r = match &add {
+                Some(meta) => lib.add_to_library(meta, now),
+                None => lib.remove_from_library(&id, now),
+            };
+            if let Err(e) = r {
+                tracing::warn!("my list: {e}");
+            }
+            let _ = cloud.send(cloud::Request::SyncSoon);
+        });
     }
 
     /// Remove a title from Continue watching, in the library too so it
@@ -3079,6 +3279,7 @@ impl App {
                     LoadOptions {
                         start,
                         http_headers: headers,
+                        audio_file: None,
                     },
                 );
             }
@@ -3158,7 +3359,7 @@ impl App {
         sub_list.extend(subs.iter().map(|t| track_choice(t)));
         s.set_tracks(audio_list, audio_sel, sub_list, sub_sel);
         // No subtitles in the preferred language: look online, once.
-        if s.live && !self.subs_searched {
+        if s.live && !s.trailer && !self.subs_searched {
             self.subs_searched = true;
             let settings = self.services.settings();
             let want = settings
@@ -3383,6 +3584,7 @@ impl App {
         // right away when it pauses or resumes (for Trakt).
         if let Some(s) = self.session.as_ref()
             && s.live
+            && !s.trailer
             && s.real
             && (self.last_progress.elapsed() >= Duration::from_secs(10)
                 || self.last_paused != Some(s.paused))
@@ -3441,26 +3643,30 @@ impl App {
 
     /// Show (or clear) what is playing on Discord.
     fn update_discord(&mut self) {
-        let presence = self.session.as_ref().filter(|s| s.live).map(|s| {
-            let line = s
-                .episode
-                .and_then(|i| s.episodes.get(i))
-                .map(|e| {
-                    if e.title.is_empty() {
-                        format!("S{} E{}", e.season, e.number)
-                    } else {
-                        format!("S{} E{} · {}", e.season, e.number, e.title)
-                    }
-                })
-                .unwrap_or_default();
-            discord::Presence {
-                title: s.title.clone(),
-                line,
-                paused: s.paused,
-                position: s.position,
-                duration: s.duration,
-            }
-        });
+        let presence = self
+            .session
+            .as_ref()
+            .filter(|s| s.live && !s.trailer)
+            .map(|s| {
+                let line = s
+                    .episode
+                    .and_then(|i| s.episodes.get(i))
+                    .map(|e| {
+                        if e.title.is_empty() {
+                            format!("S{} E{}", e.season, e.number)
+                        } else {
+                            format!("S{} E{} · {}", e.season, e.number, e.title)
+                        }
+                    })
+                    .unwrap_or_default();
+                discord::Presence {
+                    title: s.title.clone(),
+                    line,
+                    paused: s.paused,
+                    position: s.position,
+                    duration: s.duration,
+                }
+            });
         self.discord.update(
             self.prefs.discord && experimental::enabled(),
             self.discord_id.as_deref(),
@@ -3611,6 +3817,7 @@ impl App {
                     self.render_discover(ui);
                 }
             }
+            Event::Trailer { youtube, result } => self.trailer_ready(ui, youtube, result),
             Event::OpenTitle(it) => {
                 let id = self.home.add_item(*it);
                 if let Some(d) = self.detail.as_ref() {
@@ -4079,6 +4286,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         load_started: None,
         session: None,
         playing_item: 0,
+        trailer_pending: None,
         last_tick: Instant::now(),
         requests,
         services: services.clone(),
