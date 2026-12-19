@@ -188,6 +188,8 @@ pub enum DetailAction {
     PlayTrailer(usize),
     /// Open "More like this" title `n`.
     OpenSimilar(usize),
+    /// Cast member `n`: their films and series in Discover.
+    OpenPerson(usize),
     /// The ⋯ menu of episode `index` (into [`Detail::episodes`]): the card's
     /// button or right-click (`at_pointer`), or the Menu key.
     EpisodeMenu {
@@ -1013,6 +1015,7 @@ impl Detail {
                 }
             }
             lane => match self.extra_row(lane) {
+                Some(EXTRA_CAST) => DetailAction::OpenPerson(f.col),
                 Some(EXTRA_TRAILERS) => DetailAction::PlayTrailer(f.col),
                 Some(EXTRA_SIMILAR) => DetailAction::OpenSimilar(f.col),
                 _ => DetailAction::None,

@@ -23,6 +23,7 @@ pub mod mdblist;
 pub mod omdb;
 pub mod tmdb;
 pub mod trailer;
+pub mod youtube;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};

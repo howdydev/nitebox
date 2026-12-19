@@ -70,6 +70,9 @@ pub struct Discover {
     grid_memory: usize,
     /// Trailer known for the selected title.
     pub has_trailer: bool,
+    /// Shown instead of the genre value (a person's name when the genre
+    /// is their TMDB id).
+    pub genre_label: Option<String>,
 }
 
 pub fn type_label(t: &str) -> String {
@@ -119,6 +122,7 @@ impl Discover {
             option: 0,
             grid_memory: 0,
             has_trailer: false,
+            genre_label: None,
             sources,
         };
         d.fix_genre();
@@ -181,7 +185,11 @@ impl Discover {
             .map(|t| type_label(t))
             .unwrap_or_default();
         let cat = self.current().map(|s| s.name.clone()).unwrap_or_default();
-        let genre = self.genre.clone().unwrap_or_else(|| "All genres".into());
+        let genre = self
+            .genre_label
+            .clone()
+            .or_else(|| self.genre.clone())
+            .unwrap_or_else(|| "All genres".into());
         [ty, cat, genre]
     }
 
@@ -227,6 +235,9 @@ impl Discover {
                     Some(g) => v.iter().position(|x| x == g).unwrap_or(0),
                     None => 0,
                 };
+                if let Some(label) = &self.genre_label {
+                    return (vec![label.clone()], 0);
+                }
                 (v, sel)
             }
         }

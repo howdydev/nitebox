@@ -38,6 +38,9 @@ pub struct LoadOptions {
     pub start: Option<String>,
     /// mpv `http-header-fields` value ("" for none).
     pub http_headers: String,
+    /// A separate audio file or URL to play with the video (YouTube
+    /// trailers that come as video-only and audio-only files).
+    pub audio_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,7 +186,18 @@ impl Player {
         // always set them (back to defaults when unused).
         self.set_string("start", opts.start.as_deref().unwrap_or("none"))?;
         self.set_string("http-header-fields", &opts.http_headers)?;
+        self.set_audio_file(opts.audio_file.as_deref())?;
         self.load(url)
+    }
+
+    /// Set (or clear) the external audio file for the next file loaded.
+    /// `append` adds one item without splitting it on `:` or `;`.
+    pub fn set_audio_file(&self, url: Option<&str>) -> Result<()> {
+        self.command("change-list", &["audio-files", "clr", ""])?;
+        if let Some(u) = url {
+            self.command("change-list", &["audio-files", "append", u])?;
+        }
+        Ok(())
     }
 
     /// Set any mpv property or option from its string form.

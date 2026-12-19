@@ -98,6 +98,8 @@ pub enum Request {
     },
     /// Find the add-on id of a "More like this" title, then open it.
     OpenSimilar(mp_meta::SimilarTitle),
+    /// Find streams for a YouTube trailer, to play in the app's player.
+    Trailer { youtube: String },
     /// Search every searchable add-on (and TMDB with a key). Replaces any
     /// search still running; waits [`mp_search::DEBOUNCE`] first unless
     /// `now`, so typing doesn't fire a request per key.
@@ -194,6 +196,11 @@ pub enum Event {
     },
     /// A title to open that is not in the home rows ("More like this").
     OpenTitle(Box<catalog::Item>),
+    /// Streams for a YouTube trailer (or why there are none).
+    Trailer {
+        youtube: String,
+        result: Result<mp_meta::youtube::YouTubeStream, String>,
+    },
     /// A search started (after the debounce).
     SearchStarted {
         generation: u64,
@@ -595,6 +602,18 @@ impl Worker {
                     }
                 });
             }
+            Request::Trailer { youtube } => {
+                let http = self.http.clone();
+                rt.spawn(async move {
+                    // ExoPlayer takes one URL: no separate audio file there.
+                    let split = !cfg!(target_os = "android");
+                    let result = mp_meta::youtube::resolve(&http, &youtube, 1080, split).await;
+                    if let Err(e) = &result {
+                        tracing::warn!("trailer {youtube}: {e}");
+                    }
+                    send(Event::Trailer { youtube, result });
+                });
+            }
             Request::OpenSimilar(t) => {
                 let meta = self.meta.clone();
                 rt.spawn(async move {
@@ -666,11 +685,22 @@ impl Worker {
         if src.addon_id == crate::local::ADDON_ID {
             return Ok(crate::local::browse(&src.id, skip));
         }
-        let addons: Vec<_> = self
+        let mut addons: Vec<_> = self
             .enabled_addons()?
             .into_iter()
             .filter(|a| a.manifest.id == src.addon_id)
             .collect();
+        // The person catalog (cast buttons) is not in the built-in manifest.
+        if src.addon_id == crate::builtin::ID && src.id == crate::builtin::PERSON_CATALOG {
+            let cat: mp_core::addons::ManifestCatalog = serde_json::from_value(serde_json::json!({
+                "type": src.type_, "id": src.id, "name": src.name,
+                "extra": [{ "name": "genre", "isRequired": true }],
+            }))
+            .map_err(|e| e.to_string())?;
+            for a in &mut addons {
+                a.manifest.catalogs.push(cat.clone());
+            }
+        }
         let skip_s = skip.to_string();
         let mut extra: Vec<(&str, &str)> = Vec::new();
         if let Some(g) = genre {

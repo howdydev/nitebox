@@ -513,6 +513,8 @@ pub struct Session {
     pub real: bool,
     /// A real item: no mock clock while nothing is loaded.
     pub live: bool,
+    /// A trailer: no progress, subtitles search or presence for it.
+    pub trailer: bool,
     /// Loading or error text over the video.
     pub status: Option<String>,
     pub status_error: bool,
@@ -589,6 +591,7 @@ impl Session {
             wheel_acc: 0.0,
             real: false,
             live: false,
+            trailer: false,
             status: None,
             status_error: false,
             opts: Options::default(),
@@ -1456,6 +1459,11 @@ impl Session {
             if self.sleep == Sleep::EndOfEpisode && self.real && (eof || self.remaining() <= 0.3) {
                 self.fall_asleep(&mut fx);
             }
+        }
+
+        // A trailer that ends goes back to where it was opened.
+        if self.trailer && self.real && eof {
+            fx.push(Effect::Leave);
         }
 
         // Sleep timer: counts real time while the video plays.
