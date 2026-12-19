@@ -124,10 +124,16 @@ export component SurpriseScreen inherits Rectangle {
     in property <bool> covered;
     // The reel stopped on a pick.
     property <bool> landed: root.view.open && !root.view.spinning && root.view.title != "";
-    property <length> card-w: Sizes.poster-w * 1.05;
-    property <length> card-h: self.card-w * 1.5;
+    // Short screens (TVs draw at 960x540 with the scale floored at 0.6, and
+    // lose edges to overscan): drop the overview, keep a safe margin, and let
+    // the reel take only the height that is left, so the buttons always fit.
+    property <bool> compact: root.height < 700px;
+    property <length> safe-y: max(Space.xl, root.height * 0.05);
+    property <length> full-card-h: Sizes.poster-w * 1.05 * 1.5;
+    property <length> reel-h: reel-slot.height;
+    property <length> card-h: min(root.full-card-h, root.reel-h / 1.22);
+    property <length> card-w: self.card-h / 1.5;
     property <length> step: self.card-w + Sizes.card-gap;
-    property <length> reel-h: self.card-h * 1.22;
     // Reel position (absolute, in cards). It follows the target with a long
     // slot-machine slowdown; the base moves with each new reel, so a new
     // spin starts from where the last one stopped.
@@ -235,9 +241,11 @@ export component SurpriseScreen inherits Rectangle {
     VerticalLayout {
         padding-left: Space.page;
         padding-right: Space.page;
-        padding-top: Space.xxl;
-        padding-bottom: Space.xxl;
-        spacing: Space.lg;
+        padding-top: root.safe-y;
+        padding-bottom: root.safe-y;
+        spacing: root.compact ? Space.md : Space.lg;
+        // The reel grows up to full size; anything left over goes below.
+        alignment: start;
 
         HorizontalLayout {
             spacing: Space.md;
@@ -247,11 +255,11 @@ export component SurpriseScreen inherits Rectangle {
                 Text {
                     text: "Surprise me";
                     font-family: Type.family-display;
-                    font-size: Type.headline;
+                    font-size: root.compact ? Type.title : Type.headline;
                     font-weight: Type.bold;
                     color: Palette.text;
                 }
-                Text {
+                if !root.compact: Text {
                     text: "A pick from your rows, based on what you watch";
                     font-family: Type.family-text;
                     font-size: Type.caption;
@@ -284,14 +292,16 @@ export component SurpriseScreen inherits Rectangle {
         }
 
         reel-slot := Rectangle {
-            height: root.reel-h;
+            vertical-stretch: 1;
+            min-height: 0;
+            max-height: root.full-card-h * 1.22;
         }
 
         // The pick. Fixed height, so nothing below moves as text changes.
         VerticalLayout {
             spacing: Space.xs;
             alignment: start;
-            height: Type.title * 1.4 + Type.body * 5.6 + Space.xs * 3;
+            height: root.compact ? Type.title * 1.6 + Type.label * 3 + Space.xs * 2 : Type.title * 1.4 + Type.body * 5.6 + Space.xs * 3;
             Text {
                 text: root.landed ? root.view.title : (root.view.message != "" ? root.view.message : "Picking something for you…");
                 font-family: Type.family-display;
@@ -319,7 +329,7 @@ export component SurpriseScreen inherits Rectangle {
                 horizontal-alignment: center;
                 overflow: elide;
             }
-            HorizontalLayout {
+            if !root.compact: HorizontalLayout {
                 alignment: center;
                 Text {
                     max-width: 1100px * Theme.s;
@@ -372,6 +382,5 @@ export component SurpriseScreen inherits Rectangle {
             }
         }
 
-        Rectangle { vertical-stretch: 1; }
     }
 }
