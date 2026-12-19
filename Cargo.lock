@@ -283,7 +283,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app-desktop"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "dirs 6.0.0",
@@ -1769,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "devtool"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -4558,7 +4558,7 @@ dependencies = [
 
 [[package]]
 name = "mp-addons"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "futures-util",
  "reqwest 0.13.5",
@@ -4573,7 +4573,7 @@ dependencies = [
 
 [[package]]
 name = "mp-cloud"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -4591,7 +4591,7 @@ dependencies = [
 
 [[package]]
 name = "mp-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "mp-addons",
  "mp-debrid",
@@ -4610,7 +4610,7 @@ dependencies = [
 
 [[package]]
 name = "mp-debrid"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "reqwest 0.13.5",
@@ -4625,7 +4625,7 @@ dependencies = [
 
 [[package]]
 name = "mp-library"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "mp-addons",
  "rusqlite",
@@ -4638,7 +4638,7 @@ dependencies = [
 
 [[package]]
 name = "mp-localfiles"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4648,7 +4648,7 @@ dependencies = [
 
 [[package]]
 name = "mp-meta"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "reqwest 0.13.5",
  "serde",
@@ -4662,11 +4662,11 @@ dependencies = [
 
 [[package]]
 name = "mp-net"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "mp-pairing"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "if-addrs",
@@ -4691,7 +4691,7 @@ dependencies = [
 
 [[package]]
 name = "mp-player"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "libmpv2",
  "libmpv2-sys",
@@ -4701,7 +4701,7 @@ dependencies = [
 
 [[package]]
 name = "mp-search"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "futures-util",
  "mp-addons",
@@ -4716,7 +4716,7 @@ dependencies = [
 
 [[package]]
 name = "mp-settings"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "android-native-keyring-store",
  "dirs 6.0.0",
@@ -4733,7 +4733,7 @@ dependencies = [
 
 [[package]]
 name = "mp-skip"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "reqwest 0.13.5",
  "rustfft",
@@ -4748,7 +4748,7 @@ dependencies = [
 
 [[package]]
 name = "mp-streams"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "mp-addons",
@@ -4761,7 +4761,7 @@ dependencies = [
 
 [[package]]
 name = "mp-subtitles"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "mp-addons",
  "reqwest 0.13.5",
@@ -4775,7 +4775,7 @@ dependencies = [
 
 [[package]]
 name = "mp-sync"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "mp-library",
  "reqwest 0.13.5",
@@ -4790,7 +4790,7 @@ dependencies = [
 
 [[package]]
 name = "mp-thumbs"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "image",
  "libmpv2",
@@ -4802,7 +4802,7 @@ dependencies = [
 
 [[package]]
 name = "mp-torrent"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "librqbit",
