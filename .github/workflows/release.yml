@@ -1,7 +1,7 @@
 name: Release build
 
 # Builds the Windows app (zip + Nitebox-Setup-<version>.exe) and the Linux
-# app (AppImage + .deb) and uploads them as workflow artifacts.
+# app (AppImage + .deb + .flatpak) and uploads them as workflow artifacts.
 # Runs on version tags (v*) and on demand. A tag also publishes a GitHub
 # release with both files: the app's updater looks for the latest release
 # and its Nitebox-Setup-*.exe. The tag must match the workspace version
@@ -210,3 +210,48 @@ jobs:
             sleep 30
           done
           gh release upload "$TAG" "$DEB" "$APPIMAGE" --clobber
+
+  flatpak:
+    name: Linux Flatpak
+    # Built from source on the freedesktop runtime (libmpv included), so it
+    # also runs on distros too old for the .deb. Not on Flathub.
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.linux_tag || github.ref }}
+      - name: Crate sources
+        run: |
+          dnf install -y python3-aiohttp python3-tomlkit
+          packaging/flatpak/update-sources.sh
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: Nitebox.flatpak
+          artifact-name: Nitebox-Flatpak
+          manifest-path: packaging/flatpak/app.nitebox.Nitebox.yml
+          cache-key: flatpak-${{ hashFiles('Cargo.lock') }}
+
+  flatpak-attach:
+    name: Attach Flatpak to the release
+    needs: flatpak
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ inputs.linux_tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+    if: inputs.linux_tag != '' || startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Nitebox-Flatpak
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mv Nitebox.flatpak "Nitebox-${TAG#v}-x86_64.flatpak"
+          for i in $(seq 1 90); do
+            gh release view "$TAG" >/dev/null 2>&1 && break
+            sleep 30
+          done
+          gh release upload "$TAG" "Nitebox-${TAG#v}-x86_64.flatpak" --clobber
