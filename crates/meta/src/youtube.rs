@@ -82,9 +82,15 @@ pub async fn resolve(
     {
         return Err("not a YouTube video id".into());
     }
+    // Like yt-dlp: load the watch page first for a visitor id. Without
+    // one YouTube often answers "Sign in to confirm you're not a bot".
+    let visitor = visitor_data(http, id).await;
+    if visitor.is_none() {
+        tracing::debug!("youtube {id}: no visitor id from the watch page");
+    }
     let mut last = String::from("no YouTube client answered");
     for c in CLIENTS {
-        match player(http, c, id).await {
+        match player(http, c, id, visitor.as_deref()).await {
             Ok(v) => match pick(&v, max_height, audio_split) {
                 Some((url, audio)) => {
                     return Ok(YouTubeStream {
@@ -107,8 +113,53 @@ pub async fn resolve(
     Err(last)
 }
 
-async fn player(http: &reqwest::Client, c: &Client, id: &str) -> Result<Value, String> {
+/// Browser identity for the watch page (yt-dlp's `web` client).
+const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
+
+/// `VISITOR_DATA` from the video's watch page. `SOCS=CAI` skips the
+/// cookie consent page (EU/UK), as yt-dlp does.
+async fn visitor_data(http: &reqwest::Client, id: &str) -> Option<String> {
+    let page = http
+        .get(format!(
+            "https://www.youtube.com/watch?v={id}&bpctr=9999999999&has_verified=1"
+        ))
+        .header("User-Agent", WEB_UA)
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Cookie", "SOCS=CAI; PREF=hl=en&tz=UTC")
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .ok()?
+        .text()
+        .await
+        .ok()?;
+    find_visitor(&page)
+}
+
+fn find_visitor(page: &str) -> Option<String> {
+    for key in ["\"VISITOR_DATA\":\"", "\"visitorData\":\""] {
+        if let Some(i) = page.find(key) {
+            let rest = &page[i + key.len()..];
+            let v: String = rest.chars().take_while(|&c| c != '"').collect();
+            if !v.is_empty() && v.len() < 200 {
+                // %3D and the like stay encoded, as YouTube sends them.
+                return Some(v.replace("\\u003d", "=").replace("\\u0026", "&"));
+            }
+        }
+    }
+    None
+}
+
+async fn player(
+    http: &reqwest::Client,
+    c: &Client,
+    id: &str,
+    visitor: Option<&str>,
+) -> Result<Value, String> {
     let mut client = (c.extra)();
+    if let Some(v) = visitor {
+        client["visitorData"] = v.into();
+    }
     client["clientName"] = c.name.into();
     client["clientVersion"] = c.version.into();
     client["userAgent"] = c.user_agent.into();
@@ -121,9 +172,13 @@ async fn player(http: &reqwest::Client, c: &Client, id: &str) -> Result<Value, S
         "contentCheckOk": true,
         "racyCheckOk": true,
     });
-    let r = http
-        .post(PLAYER_URL)
+    let mut req = http.post(PLAYER_URL);
+    if let Some(v) = visitor {
+        req = req.header("X-Goog-Visitor-Id", v);
+    }
+    let r = req
         .header("User-Agent", c.user_agent)
+        .header("Cookie", "SOCS=CAI; PREF=hl=en&tz=UTC")
         .header("X-YouTube-Client-Name", c.id.to_string())
         .header("X-YouTube-Client-Version", c.version)
         .header("Origin", "https://www.youtube.com")
@@ -222,6 +277,16 @@ mod tests {
             Some(("https://m/137".into(), Some("https://m/140".into())))
         );
         assert_eq!(pick(&v, 1080, false), Some(("https://m/18".into(), None)));
+    }
+
+    #[test]
+    fn visitor_from_page() {
+        let page = r#"ytcfg.set({"VISITOR_DATA":"CgtBYmNEZWZHaGlqayi%3D","X":1});"#;
+        assert_eq!(
+            find_visitor(page).as_deref(),
+            Some("CgtBYmNEZWZHaGlqayi%3D")
+        );
+        assert_eq!(find_visitor("nothing"), None);
     }
 
     #[test]

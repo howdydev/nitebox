@@ -15,8 +15,9 @@ import { PlayerScreen } from "screens/player.slint";
 import { SettingsScreen } from "screens/settings.slint";
 import { SeekPreview } from "theme/seek-preview.slint";
 import { Notice } from "components/notice.slint";
+import { TrailerModal, TrailerBridge } from "components/trailer-modal.slint";
 
-export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, ChipData, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingsDialog, SettingsBridge, SurpriseView, Theme, SeekPreview }
+export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, ChipData, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingsDialog, SettingsBridge, SurpriseView, Theme, SeekPreview, TrailerBridge }
 
 export component AppWindow inherits Window {
     title: "Nitebox";
@@ -88,6 +89,8 @@ export component AppWindow inherits Window {
     // Player.
     in property <bool> player-open;
     in property <PlayerView> player;
+    // The player fills the window (not the trailer pop-up over the page).
+    property <bool> full-player: root.player-open && !TrailerBridge.open;
 
     // Corner notice (crash report, update available). Mouse only; the
     // same choices are in Settings > About.
@@ -134,15 +137,15 @@ export component AppWindow inherits Window {
             if (event.text == "a" || event.text == "A") { return root.key(NavKey.audio) ? accept : reject; }
             if (event.text == "n" || event.text == "N") { return root.key(NavKey.next-episode) ? accept : reject; }
             if (event.text == "i" || event.text == "I") { return root.key(NavKey.stats) ? accept : reject; }
-            if (root.player-open && (event.text == "v" || event.text == "V")) { return root.key(NavKey.adjust) ? accept : reject; }
-            if (root.player-open && (event.text == "p" || event.text == "P")) { return root.key(NavKey.pip) ? accept : reject; }
-            if (root.player-open && (event.text == "g" || event.text == "G")) { return root.key(NavKey.sub-earlier) ? accept : reject; }
-            if (root.player-open && (event.text == "h" || event.text == "H")) { return root.key(NavKey.sub-later) ? accept : reject; }
+            if (root.full-player && (event.text == "v" || event.text == "V")) { return root.key(NavKey.adjust) ? accept : reject; }
+            if (root.full-player && (event.text == "p" || event.text == "P")) { return root.key(NavKey.pip) ? accept : reject; }
+            if (root.full-player && (event.text == "g" || event.text == "G")) { return root.key(NavKey.sub-earlier) ? accept : reject; }
+            if (root.full-player && (event.text == "h" || event.text == "H")) { return root.key(NavKey.sub-later) ? accept : reject; }
             if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) { return root.key(NavKey.menu) ? accept : reject; }
             reject
         }
 
-        if !root.player-open: HomeScreen {
+        if !root.full-player: HomeScreen {
             backdrop-a: root.backdrop-a;
             backdrop-b: root.backdrop-b;
             show-b: root.backdrop-show-b;
@@ -164,18 +167,18 @@ export component AppWindow inherits Window {
             y: 0;
             width: root.width;
             height: root.height;
-            visible: root.discover.open && !root.player-open;
+            visible: root.discover.open && !root.full-player;
             view: root.discover;
             items: root.discover-items;
         }
 
-        if !root.player-open && root.search.open: SearchScreen {
+        if !root.full-player && root.search.open: SearchScreen {
             width: root.width;
             height: root.height;
             view: root.search;
         }
 
-        if !root.player-open: DetailScreen {
+        if !root.full-player: DetailScreen {
             width: root.width;
             height: root.height;
             view: root.detail;
@@ -191,14 +194,14 @@ export component AppWindow inherits Window {
             view: root.surprise;
             reel: root.surprise-reel;
             backdrop: root.surprise-backdrop;
-            covered: root.player-open;
+            covered: root.full-player;
         }
 
-        if root.player-open: PlayerScreen {
+        if root.full-player: PlayerScreen {
             view: root.player;
         }
 
-        if root.settings-open && !root.player-open: SettingsScreen {
+        if root.settings-open && !root.full-player: SettingsScreen {
             rows: root.setting-rows;
             focus-row: root.settings-focus;
             sections: root.settings-sections;
@@ -208,6 +211,11 @@ export component AppWindow inherits Window {
             persistent: root.settings-persistent;
             title: root.settings-title;
             key-text <=> root.settings-key;
+        }
+
+        if root.player-open && TrailerBridge.open: TrailerModal {
+            width: root.width;
+            height: root.height;
         }
 
         ContextMenu {

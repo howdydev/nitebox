@@ -19,6 +19,8 @@ mod experimental;
 mod extras;
 mod focus;
 mod gamepad;
+#[cfg(not(target_os = "android"))]
+mod gltex;
 mod glyphs;
 mod home;
 mod input;
@@ -113,6 +115,8 @@ struct App {
     playing_item: u32,
     /// YouTube id of the trailer whose streams are being looked up.
     trailer_pending: Option<String>,
+    /// YouTube page of the trailer playing ("Open on YouTube").
+    trailer_watch: Option<String>,
     last_tick: Instant,
     /// Network worker (none when running on the mock catalog).
     requests: Option<std::sync::mpsc::Sender<Request>>,
@@ -237,6 +241,11 @@ impl App {
 
     fn command_inner(&mut self, cmd: Command) -> bool {
         let Some(ui) = self.ui() else { return false };
+        if cmd == Command::Back && TRAILER_POPUP && self.session.as_ref().is_some_and(|s| s.trailer)
+        {
+            self.leave_player(&ui);
+            return true;
+        }
         if let Some(s) = self.session.as_mut() {
             let (handled, fx) = s.command(cmd);
             self.apply(&ui, fx);
@@ -1006,8 +1015,10 @@ impl App {
     }
 
     /// Play a YouTube trailer in the app's own player: find its streams
-    /// first (the player shows "Loading trailer…" meanwhile).
-    fn play_trailer(&mut self, ui: &AppWindow, title: String, youtube: String) {
+    /// first ("Loading trailer…" meanwhile). On PC it plays in a pop-up
+    /// over the page; on TV full screen. Other screens (Surprise me) call
+    /// this too.
+    pub fn play_trailer(&mut self, ui: &AppWindow, title: String, youtube: String) {
         if self.session.is_some() {
             return;
         }
@@ -1030,7 +1041,9 @@ impl App {
         self.session = Some(session);
         self.last_tick = Instant::now();
         self.play_gen += 1;
+        self.trailer_watch = Some(format!("https://www.youtube.com/watch?v={youtube}"));
         self.trailer_pending = Some(youtube.clone());
+        ui.global::<TrailerBridge>().set_open(TRAILER_POPUP);
         match &self.requests {
             Some(tx) => {
                 let _ = tx.send(Request::Trailer { youtube });
@@ -1076,7 +1089,7 @@ impl App {
                     },
                 );
             }
-            Err(_) => {
+            Err(e) => {
                 let url = format!("https://www.youtube.com/watch?v={youtube}");
                 // yt-dlp, if the user has it, can still play it in mpv.
                 #[cfg(not(target_os = "android"))]
@@ -1104,9 +1117,16 @@ impl App {
                     }
                     self.current_url = url.clone();
                     self.load_url(&url, LoadOptions::default());
+                    self.render_player(ui);
                     return;
                 }
-                self.trailer_fallback(ui, &url);
+                let _ = url;
+                if let Some(s) = self.session.as_mut() {
+                    s.set_status(
+                        Some(format!("Couldn't play this trailer here.\n({e})")),
+                        true,
+                    );
+                }
             }
         }
         self.render_player(ui);
@@ -1706,6 +1726,8 @@ impl App {
         }
         self.pending_url.borrow_mut().take();
         self.previews.close(ui);
+        self.trailer_watch = None;
+        ui.global::<TrailerBridge>().set_open(false);
         ui.set_player_open(false);
         self.home.sync(ui);
         self.sync_top(ui);
@@ -3813,10 +3835,12 @@ impl App {
         self.last_full = Some(full);
         // Hide the pointer with the controls while playing (Slint's own
         // cursor only changes on the next move, which shows them again).
-        let hide_cursor = self
-            .session
-            .as_ref()
-            .is_some_and(|s| !s.overlay && !s.paused && s.panel == session::Panel::None);
+        let hide_cursor = self.session.as_ref().is_some_and(|s| {
+            !s.overlay
+                && !s.paused
+                && s.panel == session::Panel::None
+                && !(s.trailer && TRAILER_POPUP)
+        });
         if hide_cursor != self.cursor_hidden {
             self.cursor_hidden = hide_cursor;
             #[cfg(not(target_os = "android"))]
@@ -4291,6 +4315,24 @@ impl App {
         let Some(s) = self.session.as_ref() else {
             return;
         };
+        if s.trailer && TRAILER_POPUP {
+            let b = ui.global::<TrailerBridge>();
+            b.set_title(s.title.as_str().into());
+            b.set_status(s.status.clone().unwrap_or_default().into());
+            b.set_error(s.status_error);
+            b.set_paused(s.paused);
+            let d = s.duration.max(0.0);
+            b.set_progress(if d > 0.0 {
+                (s.position / d) as f32
+            } else {
+                0.0
+            });
+            b.set_time(if d > 0.0 {
+                format!("{} / {}", clock(s.position), clock(d)).into()
+            } else {
+                "".into()
+            });
+        }
         let art = &self.home.art;
         let thumb = art
             .thumb
@@ -4607,6 +4649,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         session: None,
         playing_item: 0,
         trailer_pending: None,
+        trailer_watch: None,
         last_tick: Instant::now(),
         requests,
         services: services.clone(),
@@ -4721,6 +4764,8 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         let weak = ui.as_weak();
         let player = player.clone();
         let renderer = renderer.clone();
+        #[cfg(not(target_os = "android"))]
+        let video_tex: RefCell<Option<gltex::VideoTexture>> = RefCell::new(None);
         ui.window()
             .set_rendering_notifier(move |state, api| match state {
                 slint::RenderingState::RenderingSetup => {
@@ -4740,6 +4785,10 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         });
                     };
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        *video_tex.borrow_mut() = gltex::VideoTexture::new(get_proc_address);
+                    }
                     match player.create_gl_renderer(get_proc_address, on_update) {
                         Ok(r) => {
                             *renderer.borrow_mut() = Some(r);
@@ -4771,6 +4820,23 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                         && !on_layer
                     {
                         let size = ui.window().size();
+                        // Trailer pop-up: into a texture the pop-up shows.
+                        #[cfg(not(target_os = "android"))]
+                        if ui.global::<TrailerBridge>().get_open() {
+                            if let Some(t) = video_tex.borrow_mut().as_mut() {
+                                let w = (size.width as f32 * 0.8) as u32;
+                                let h = w * 9 / 16;
+                                let img = t.render(w, h, |w, h| {
+                                    if let Err(e) = r.render(w, h) {
+                                        tracing::warn!("render: {e}");
+                                    }
+                                });
+                                if let Some(img) = img {
+                                    ui.global::<TrailerBridge>().set_frame(img);
+                                }
+                            }
+                            return;
+                        }
                         if let Err(e) = r.render(size.width, size.height) {
                             tracing::warn!("render: {e}");
                         }
@@ -4783,6 +4849,12 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 slint::RenderingState::RenderingTeardown => {
+                    #[cfg(not(target_os = "android"))]
+                    if let Some(ui) = weak.upgrade() {
+                        ui.global::<TrailerBridge>()
+                            .set_frame(slint::Image::default());
+                        video_tex.borrow_mut().take();
+                    }
                     renderer.borrow_mut().take();
                     renderer_ready.set(false);
                 }
@@ -5092,6 +5164,46 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let a = app.clone();
+        let b = ui.global::<TrailerBridge>();
+        let a2 = a.clone();
+        b.on_close(move || {
+            if let Ok(mut a) = a2.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && a.session.as_ref().is_some_and(|s| s.trailer)
+            {
+                a.leave_player(&ui);
+            }
+        });
+        let a2 = a.clone();
+        b.on_toggle_pause(move || {
+            if let Ok(mut a) = a2.try_borrow_mut() {
+                a.command(Command::PlayPause);
+            }
+        });
+        let a2 = a.clone();
+        b.on_seek(move |f| {
+            if let Ok(mut a) = a2.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(s) = a.session.as_mut()
+                && s.duration > 0.0
+            {
+                let fx = s.seek_to(f64::from(f) * s.duration);
+                a.apply(&ui, fx);
+                a.render_player(&ui);
+            }
+        });
+        let a2 = a.clone();
+        b.on_open_youtube(move || {
+            if let Ok(mut a) = a2.try_borrow_mut()
+                && let Some(ui) = a.ui()
+            {
+                let url = a.trailer_watch.clone();
+                a.leave_player(&ui);
+                if let Some(u) = url {
+                    open_url(&u);
+                }
+            }
+        });
         ui.global::<SeekPreview>().on_wanted(move |t| {
             if let Ok(mut a) = a.try_borrow_mut()
                 && let Some(ui) = a.ui()
@@ -5233,6 +5345,21 @@ fn open_folder(path: &std::path::Path) {
     let r = std::process::Command::new("xdg-open").arg(path).spawn();
     if let Err(e) = r {
         tracing::warn!("open {}: {e}", path.display());
+    }
+}
+
+/// Trailers play in a pop-up over the page (PC). On Android the video can
+/// sit on its own layer under the window, so trailers play full screen.
+const TRAILER_POPUP: bool = !cfg!(target_os = "android");
+
+/// "1:05" or "1:02:05".
+fn clock(secs: f64) -> String {
+    let t = secs.max(0.0) as u64;
+    let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
     }
 }
 

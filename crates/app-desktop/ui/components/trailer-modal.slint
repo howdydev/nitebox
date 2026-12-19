@@ -1,0 +1,159 @@
+// Trailer pop-up: the video in a rounded panel over the dimmed page.
+// Esc / Back, the close button or a click outside the panel closes it;
+// a click on the video pauses. The video is rendered by mpv into a GL
+// texture (`frame`) by the app, so the page stays visible behind it.
+
+import { Palette, Type, Space, Radius, Motion, Theme } from "../theme/tokens.slint";
+import { Icon } from "icons.slint";
+import { Button, IconButton } from "buttons.slint";
+
+export global TrailerBridge {
+    in property <bool> open;
+    in property <image> frame;
+    in property <string> title;
+    // "Loading trailer…" or why it can't play (`error`).
+    in property <string> status;
+    in property <bool> error;
+    in property <bool> paused;
+    // 0..1, and "0:42 / 2:31".
+    in property <float> progress;
+    in property <string> time;
+    callback close();
+    callback toggle-pause();
+    callback open-youtube();
+    callback seek(float);
+}
+
+export component TrailerModal {
+    property <length> panel-w: min(root.width * 0.78, (root.height * 0.78 - 64px * Theme.s) * 16 / 9);
+    property <length> video-h: self.panel-w * 9 / 16;
+
+    // Scrim: a click outside the panel closes.
+    Rectangle {
+        background: #000000c0;
+        TouchArea {
+            clicked => { TrailerBridge.close(); }
+        }
+    }
+
+    panel := Rectangle {
+        width: root.panel-w;
+        height: root.video-h + 64px * Theme.s;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: Radius.lg;
+        background: Palette.raised;
+        clip: true;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: #000000a0;
+
+        // Swallow clicks on the panel so they don't reach the scrim.
+        TouchArea { }
+
+        video := Rectangle {
+            y: 0;
+            height: root.video-h;
+            background: #000000;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: TrailerBridge.frame;
+                image-fit: contain;
+                visible: TrailerBridge.status == "" || !TrailerBridge.error;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { TrailerBridge.toggle-pause(); }
+            }
+            if TrailerBridge.status != "": VerticalLayout {
+                alignment: center;
+                spacing: Space.md;
+                Text {
+                    horizontal-alignment: center;
+                    text: TrailerBridge.status;
+                    color: TrailerBridge.error ? Palette.text : Palette.text-dim;
+                    font-size: Type.body;
+                    wrap: word-wrap;
+                }
+                if TrailerBridge.error: HorizontalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Open on YouTube";
+                        icon: "link";
+                        clicked => { TrailerBridge.open-youtube(); }
+                    }
+                }
+            }
+            if TrailerBridge.paused && TrailerBridge.status == "": Rectangle {
+                width: 84px * Theme.s;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: #00000099;
+                Icon {
+                    name: "play";
+                    size: 40px * Theme.s;
+                    color: Palette.text;
+                }
+            }
+        }
+
+        // Bar: title, time, seek line, close.
+        HorizontalLayout {
+            y: root.video-h;
+            height: 64px * Theme.s;
+            padding-left: Space.lg;
+            padding-right: Space.sm;
+            spacing: Space.md;
+            alignment: stretch;
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: TrailerBridge.paused ? "play" : "pause";
+                diameter: 44px * Theme.s;
+                icon-size: 22px * Theme.s;
+                clicked => { TrailerBridge.toggle-pause(); }
+            }
+            Text {
+                text: TrailerBridge.title;
+                vertical-alignment: center;
+                color: Palette.text;
+                font-size: Type.body;
+                font-weight: Type.semibold;
+                overflow: elide;
+                min-width: 80px;
+                max-width: root.panel-w * 0.35;
+            }
+            seek := Rectangle {
+                horizontal-stretch: 1;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 4px * Theme.s;
+                    border-radius: self.height / 2;
+                    background: #ffffff33;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(TrailerBridge.progress, 0, 1);
+                        border-radius: parent.border-radius;
+                        background: Palette.accent;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { TrailerBridge.seek(clamp(self.mouse-x / self.width, 0, 1)); }
+                }
+            }
+            Text {
+                text: TrailerBridge.time;
+                vertical-alignment: center;
+                color: Palette.text-dim;
+                font-size: Type.caption;
+            }
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: "close";
+                diameter: 44px * Theme.s;
+                icon-size: 22px * Theme.s;
+                clicked => { TrailerBridge.close(); }
+            }
+        }
+    }
+}
