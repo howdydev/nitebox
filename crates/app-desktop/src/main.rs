@@ -200,6 +200,8 @@ struct App {
     surprise: Surprise,
     surprise_open: bool,
     surprise_cards: Rc<VecModel<CardData>>,
+    /// The pick's trailer (YouTube id), once its details are in.
+    surprise_trailer: Option<(u32, String)>,
 }
 
 /// A non-blocking notice shown over the home screen.
@@ -1797,7 +1799,9 @@ impl App {
 
     /// Re-push the focus of the topmost page (detail, Discover or home).
     fn sync_top(&mut self, ui: &AppWindow) {
-        if self.detail.is_some() {
+        if self.surprise_open {
+            self.render_surprise(ui);
+        } else if self.detail.is_some() {
             self.render_detail(ui);
         } else if self.search.is_some() {
             self.render_search(ui);
@@ -2912,6 +2916,12 @@ impl App {
                 let id = self.home.resolve(&it);
                 self.choose_source(ui, id, None);
             }
+            SurpriseAction::Trailer(it) => {
+                if let Some((_, yt)) = self.surprise_trailer.clone().filter(|(id, _)| *id == it.id)
+                {
+                    self.play_trailer(ui, it.title.clone(), yt);
+                }
+            }
             SurpriseAction::ToggleList(it) => {
                 let id = self.home.resolve(&it);
                 self.toggle_list(ui, id);
@@ -3022,9 +3032,18 @@ impl App {
         if let (Some(tx), false) = (&self.requests, missing.is_empty()) {
             let _ = tx.send(Request::Posters(missing));
         }
+        self.surprise_trailer = None;
         if let Some(p) = self.surprise.pick.as_ref() {
             let id = p.item.id;
             self.home.request_backdrop(id);
+            // Its full details, for the Trailer button.
+            if let (Some((type_, sid)), Some(tx)) = (p.item.source.clone(), &self.requests) {
+                let _ = tx.send(Request::Meta {
+                    item: id,
+                    type_,
+                    id: sid,
+                });
+            }
         }
         self.render_surprise(ui);
     }
@@ -3086,6 +3105,7 @@ impl App {
             base: s.base as i32,
             target: s.target() as i32,
             pick: s.pick_at as i32,
+            has_trailer: s.has_trailer,
             spin_ms: surprise::SPIN.as_millis() as i32,
             chips: ModelRc::new(VecModel::from(chips)),
             ..Default::default()
@@ -3763,6 +3783,10 @@ impl App {
             self.render_surprise(&ui);
         }
         if self.surprise_open && self.surprise.settle() {
+            let id = self.surprise.pick.as_ref().map(|p| p.item.id);
+            if id.is_some() && self.surprise_trailer.as_ref().map(|t| t.0) == id {
+                self.surprise.set_trailer(true);
+            }
             self.render_surprise(&ui);
             self.surprise_backdrop(&ui);
         }
@@ -4105,6 +4129,22 @@ impl App {
                 self.open_detail(ui, id, None, None);
             }
             Event::Meta { item, result } => {
+                if let Ok(m) = result.as_ref()
+                    && self.surprise_open
+                    && self
+                        .surprise
+                        .pick
+                        .as_ref()
+                        .is_some_and(|p| p.item.id == item)
+                    && let Some(yt) = m.trailer_youtube_id()
+                {
+                    self.surprise_trailer = Some((item, yt.to_owned()));
+                    // Shown with the rest of the pick, not mid-spin.
+                    if !self.surprise.spinning() {
+                        self.surprise.set_trailer(true);
+                        self.render_surprise(ui);
+                    }
+                }
                 if let (Some(d), Ok(m)) = (self.discover.as_mut(), result.as_ref())
                     && d.selected_item() == Some(item)
                 {
@@ -4617,6 +4657,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         surprise: Surprise::new(),
         surprise_open: false,
         surprise_cards: surprise_cards.clone(),
+        surprise_trailer: None,
     }));
     {
         let mut a = app.borrow_mut();

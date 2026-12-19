@@ -7,8 +7,8 @@
 //! progress are left out. A poster reel spins and slows down onto the pick
 //! (the animation itself lives in `ui/screens/surprise.slint`).
 //!
-//! Focus lanes: the filter chips, then the buttons (Watch, Spin again,
-//! My List).
+//! Focus lanes: the filter chips, then the buttons (Watch, Trailer when
+//! the pick has one, Spin again, My List).
 
 use crate::catalog::{Item, Kind};
 use crate::focus::{FocusModel, Move};
@@ -20,9 +20,17 @@ pub const CHIP_LANE: usize = 0;
 pub const BUTTON_LANE: usize = 1;
 pub const CHIPS: [&str; 4] = ["Anything", "A movie", "A series", "Under 2 hours"];
 pub const BUTTON_WATCH: usize = 0;
-pub const BUTTON_SPIN: usize = 1;
-pub const BUTTON_LIST: usize = 2;
-pub const BUTTONS: usize = 3;
+/// Buttons without a trailer; the Trailer button goes second when there is one.
+const BUTTONS: usize = 3;
+
+/// A button by what it does (its column depends on the Trailer button).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Button {
+    Watch,
+    Trailer,
+    Spin,
+    List,
+}
 /// The close button (mouse only; Back closes from keys and remotes).
 pub const CLOSE_LANE: usize = 9;
 
@@ -107,6 +115,8 @@ pub enum SurpriseAction {
     Spin,
     /// Open the pick to play it.
     Watch(Box<Item>),
+    /// Play the pick's trailer.
+    Trailer(Box<Item>),
     /// Add the pick to My List, or take it off.
     ToggleList(Box<Item>),
     Close,
@@ -137,6 +147,8 @@ pub struct Surprise {
     pub spin_started: Option<Instant>,
     /// Nothing fits the filter.
     pub empty: bool,
+    /// The pick has a trailer (shows the Trailer button).
+    pub has_trailer: bool,
     recent: VecDeque<u32>,
     rng: u64,
 }
@@ -159,6 +171,7 @@ impl Surprise {
             pick: None,
             spin_started: None,
             empty: false,
+            has_trailer: false,
             recent: VecDeque::new(),
             rng: seed | 1,
         }
@@ -310,7 +323,35 @@ impl Surprise {
         });
         self.spin_started = None;
         self.held_since = Some(Instant::now());
+        self.set_trailer(false);
         self.focus.focus_at(BUTTON_LANE, BUTTON_WATCH);
+    }
+
+    /// Show or hide the Trailer button (the pick's details arrived).
+    pub fn set_trailer(&mut self, on: bool) {
+        if self.has_trailer == on {
+            return;
+        }
+        let (lane, col) = self.focus();
+        let kind = self.button_at(col);
+        self.has_trailer = on;
+        self.focus.set_len(BUTTON_LANE, BUTTONS + usize::from(on));
+        if lane == BUTTON_LANE {
+            // Keep focus on the same button as it shifts.
+            let col = (0..BUTTONS + 1)
+                .find(|&c| self.button_at(c) == kind)
+                .unwrap_or(BUTTON_WATCH);
+            self.focus.focus_at(BUTTON_LANE, col);
+        }
+    }
+
+    fn button_at(&self, col: usize) -> Button {
+        match (col, self.has_trailer) {
+            (0, _) => Button::Watch,
+            (1, true) => Button::Trailer,
+            (1, false) | (2, true) => Button::Spin,
+            _ => Button::List,
+        }
     }
 
     /// A random poster for the reel, not the same as the one before it.
@@ -401,11 +442,15 @@ impl Surprise {
         if self.spinning() {
             return SurpriseAction::None;
         }
-        match (col, self.pick.as_ref()) {
-            (BUTTON_SPIN, _) | (_, None) => SurpriseAction::Spin,
-            (BUTTON_WATCH, Some(p)) => SurpriseAction::Watch(Box::new(p.item.clone())),
-            (BUTTON_LIST, Some(p)) => SurpriseAction::ToggleList(Box::new(p.item.clone())),
-            _ => SurpriseAction::None,
+        let Some(p) = self.pick.as_ref() else {
+            return SurpriseAction::Spin;
+        };
+        let it = Box::new(p.item.clone());
+        match self.button_at(col) {
+            Button::Watch => SurpriseAction::Watch(it),
+            Button::Trailer => SurpriseAction::Trailer(it),
+            Button::Spin => SurpriseAction::Spin,
+            Button::List => SurpriseAction::ToggleList(it),
         }
     }
 }
