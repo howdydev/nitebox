@@ -285,10 +285,12 @@ export component TrackPanel inherits Rectangle {
         scroll-event(e) => { accept }
     }
 
+    // No `alignment: start` here: the list has no preferred height of its
+    // own (its rows are placed by hand), so it must stretch to fill the rest
+    // of the sheet or it collapses to zero and the panel looks empty.
     VerticalLayout {
         padding: Space.lg;
         spacing: Space.xxs;
-        alignment: start;
         Text {
             text: root.title;
             font-family: Type.family-display;
@@ -304,6 +306,7 @@ export component TrackPanel inherits Rectangle {
         Rectangle { height: Space.sm; }
         list := Rectangle {
             vertical-stretch: 1;
+            min-height: 0px;
             clip: true;
             out property <length> content-h: rows.preferred-height;
             // Wheel scrolls the list (rows don't take wheel events).
