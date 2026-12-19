@@ -17,6 +17,7 @@ export const site = {
     androidTv64: `https://github.com/${repo}/releases/download/android-latest/Nitebox-AndroidTV-64bit.apk`,
     androidTv32: `https://github.com/${repo}/releases/download/android-latest/Nitebox-AndroidTV-32bit.apk`,
     privacy: "/privacy/",
+    codeSigning: "/code-signing/",
     contact: "mailto:privacy@nitebox.app",
   },
   releasesApi: `https://api.github.com/repos/${repo}/releases/latest`,
