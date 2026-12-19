@@ -4,9 +4,10 @@
 // transparent apart from its overlay.
 
 import { Theme, Palette, Space } from "theme/tokens.slint";
-import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, ChipData, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingSection, SettingsDialog, SettingsBridge, SurpriseView } from "theme/types.slint";
+import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, ChipData, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingSection, SettingsDialog, SettingsBridge, SurpriseView, ProfilesView, ProfileTile, ProfilesBridge } from "theme/types.slint";
 import { SearchScreen } from "screens/search.slint";
 import { SurpriseScreen } from "screens/surprise.slint";
+import { ProfilesScreen } from "screens/profiles.slint";
 import { DetailScreen } from "screens/detail.slint";
 import { DiscoverScreen } from "screens/discover.slint";
 import { ContextMenu } from "components/context-menu.slint";
@@ -17,7 +18,7 @@ import { SeekPreview } from "theme/seek-preview.slint";
 import { Notice } from "components/notice.slint";
 import { TrailerModal, TrailerBridge } from "components/trailer-modal.slint";
 
-export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, ChipData, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingsDialog, SettingsBridge, SurpriseView, Theme, SeekPreview, TrailerBridge }
+export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, ChipData, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingsDialog, SettingsBridge, SurpriseView, ProfilesView, ProfileTile, ProfilesBridge, Theme, SeekPreview, TrailerBridge }
 
 export component AppWindow inherits Window {
     title: "Nitebox";
@@ -86,6 +87,10 @@ export component AppWindow inherits Window {
     in property <[CardData]> surprise-reel;
     in property <image> surprise-backdrop;
 
+    // "Who's watching?" (over everything but the player).
+    in property <ProfilesView> profiles-view;
+    in property <[ProfileTile]> profile-tiles;
+
     // Player.
     in property <bool> player-open;
     in property <PlayerView> player;
@@ -106,6 +111,8 @@ export component AppWindow inherits Window {
     // Give keys back to the window once the sign-in dialog's field closes.
     changed settings-dialog => { if (!self.settings-dialog.key-entry) { keys.focus(); } }
     changed settings-open => { keys.focus(); }
+    // The profile name field gave the keyboard back.
+    changed profiles-view => { if (!self.profiles-view.name-editing) { keys.focus(); } }
     changed width => { Theme.window-width = self.width; }
     changed height => { Theme.window-height = self.height; }
     init => {
@@ -219,13 +226,22 @@ export component AppWindow inherits Window {
             height: root.height;
         }
 
+        if root.profiles-view.open && !root.full-player: ProfilesScreen {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            view: root.profiles-view;
+            tiles: root.profile-tiles;
+        }
+
         ContextMenu {
             width: root.width;
             height: root.height;
             view: root.menu;
         }
 
-        if root.notice-open && !root.player-open && !root.settings-open && !root.menu.open: notice := Notice {
+        if root.notice-open && !root.player-open && !root.settings-open && !root.menu.open && !root.profiles-view.open: notice := Notice {
             width: min(560px * Theme.s, root.width - 2 * Space.lg);
             x: root.width - self.width - Space.lg;
             y: root.height - self.height - Space.lg;

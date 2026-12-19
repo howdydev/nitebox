@@ -44,6 +44,15 @@ pub const LOCAL_ONLY_SETTINGS: &[&str] = &[
     "settings/profiles/active",
 ];
 
+/// Whether a `settings/...` key stays on this device. The subtitle
+/// settings in use belong to the profile in use here; each profile's own
+/// copy syncs with the profile list instead.
+pub fn is_local_only(key: &str) -> bool {
+    LOCAL_ONLY_SETTINGS.contains(&key)
+        || key.starts_with("settings/subtitles/")
+        || key == "settings/languages/subtitles"
+}
+
 /// Sign-ins that can be copied to another device.
 pub fn syncable_accounts() -> impl Iterator<Item = Account> {
     DebridService::ALL
@@ -139,7 +148,7 @@ pub fn settings_to_data(settings: &Settings) -> SyncData {
     if let Ok(v) = serde_json::to_value(settings) {
         flatten("settings", &v, &mut out);
     }
-    out.retain(|k, _| !LOCAL_ONLY_SETTINGS.contains(&k.as_str()));
+    out.retain(|k, _| !is_local_only(k));
     out
 }
 
@@ -172,7 +181,7 @@ pub fn apply_settings(settings: &Settings, changes: &Changes) -> Settings {
         let Some(path) = key.strip_prefix(SETTINGS_PREFIX) else {
             continue;
         };
-        if LOCAL_ONLY_SETTINGS.contains(&key.as_str()) {
+        if is_local_only(key) {
             continue;
         }
         let parts: Vec<String> = path.split('/').map(unescape).collect();
@@ -188,6 +197,17 @@ pub fn apply_settings(settings: &Settings, changes: &Changes) -> Settings {
         }
     }
     let mut out = serde_json::from_value::<Settings>(doc).unwrap_or_else(|_| settings.clone());
+    // Another device changed the subtitle settings of the profile in use.
+    let theirs = |s: &Settings| {
+        s.profiles
+            .list
+            .iter()
+            .find(|p| p.id == s.profiles.active)
+            .and_then(|p| p.subtitles.clone())
+    };
+    if theirs(&out) != theirs(settings) {
+        out.load_profile_subtitles();
+    }
     out.sanitize();
     out
 }

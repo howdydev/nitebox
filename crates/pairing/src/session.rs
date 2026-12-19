@@ -140,7 +140,7 @@ pub fn sanitize(data: SyncData, sections: &[Section]) -> SyncData {
             Some(s) if !sections.contains(&s) => false,
             Some(Section::Credentials) => secret_keys.contains(k) && v.is_string(),
             Some(Section::Addons) if k == ADDON_ORDER_KEY => v.is_array(),
-            Some(Section::Settings) => !crate::data::LOCAL_ONLY_SETTINGS.contains(&k.as_str()),
+            Some(Section::Settings) => !crate::data::is_local_only(k),
             Some(_) => true,
             None => false,
         })

@@ -76,7 +76,7 @@ pub const MAIN_PROFILE: &str = "main";
 /// Most profiles on one install.
 pub const MAX_PROFILES: usize = 6;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
     /// `main`, or short random letters and digits (also a folder name).
@@ -84,6 +84,26 @@ pub struct Profile {
     pub name: String,
     /// Only family titles in catalogs and search.
     pub kids: bool,
+    /// Avatar picture: an index into the app's built-in icon set, or
+    /// `None` for the name's first letter.
+    pub icon: Option<u8>,
+    /// Avatar colour: an index into the app's colour set, or `None` for one
+    /// picked from the profile's place in the list.
+    pub color: Option<u8>,
+    /// This profile's subtitle settings and languages. The ones in use sit
+    /// in [`Settings::subtitles`] and [`Languages::subtitles`]; they are
+    /// kept here so each profile has its own (see
+    /// [`Settings::use_profile`]). `None` until first saved.
+    pub subtitles: Option<ProfileSubtitles>,
+}
+
+/// One profile's subtitle preferences.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileSubtitles {
+    pub settings: Subtitles,
+    /// Subtitle languages, most wanted first.
+    pub languages: Vec<String>,
 }
 
 impl Default for Profile {
@@ -92,11 +112,14 @@ impl Default for Profile {
             id: MAIN_PROFILE.into(),
             name: "Me".into(),
             kids: false,
+            icon: None,
+            color: None,
+            subtitles: None,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profiles {
     /// Always holds the main profile first (synced between devices).
@@ -129,6 +152,17 @@ impl Profiles {
 
     /// Add a profile; returns its id, or `None` when full.
     pub fn add(&mut self, name: &str, kids: bool) -> Option<String> {
+        self.add_with(name, kids, None, None)
+    }
+
+    /// Add a profile with an avatar; returns its id, or `None` when full.
+    pub fn add_with(
+        &mut self,
+        name: &str,
+        kids: bool,
+        icon: Option<u8>,
+        color: Option<u8>,
+    ) -> Option<String> {
         if self.list.len() >= MAX_PROFILES {
             return None;
         }
@@ -142,6 +176,9 @@ impl Profiles {
             id: id.clone(),
             name: clean_name(name, self.list.len() + 1),
             kids,
+            icon,
+            color,
+            subtitles: None,
         });
         Some(id)
     }
@@ -472,10 +509,68 @@ impl Default for Updates {
 }
 
 impl Settings {
+    /// Use another profile on this device: the subtitle settings in use are
+    /// kept with the old profile and the new one's are put in place (a
+    /// profile without its own yet starts from the current ones).
+    pub fn use_profile(&mut self, id: &str) {
+        if id == self.profiles.active || !self.profiles.list.iter().any(|p| p.id == id) {
+            return;
+        }
+        self.store_profile_subtitles();
+        self.profiles.active = id.to_owned();
+        self.load_profile_subtitles();
+    }
+
+    /// Remove a profile (never the main one); the main profile's subtitle
+    /// settings come back if it was in use.
+    pub fn remove_profile(&mut self, id: &str) -> bool {
+        let was_active = self.profiles.active == id;
+        let removed = self.profiles.remove(id);
+        if was_active && removed {
+            self.load_profile_subtitles();
+        }
+        removed
+    }
+
+    /// Put the profile in use's own subtitle settings in place, if it has
+    /// some (another device may have changed them).
+    pub fn load_profile_subtitles(&mut self) {
+        let active = self.profiles.active.clone();
+        let saved = self
+            .profiles
+            .list
+            .iter()
+            .find(|p| p.id == active)
+            .and_then(|p| p.subtitles.clone());
+        if let Some(s) = saved {
+            self.subtitles = s.settings;
+            if !s.languages.is_empty() {
+                self.languages.subtitles = s.languages;
+            }
+        }
+    }
+
+    /// Keep the subtitle settings in use with the profile in use.
+    fn store_profile_subtitles(&mut self) {
+        let active = self.profiles.active.clone();
+        let current = ProfileSubtitles {
+            settings: self.subtitles.clone(),
+            languages: self.languages.subtitles.clone(),
+        };
+        if let Some(p) = self.profiles.list.iter_mut().find(|p| p.id == active) {
+            p.subtitles = Some(current);
+        }
+    }
+
     /// Pull out-of-range values back into range.
     pub fn sanitize(&mut self) {
         self.version = CURRENT_VERSION;
+        let active = self.profiles.active.clone();
         self.profiles.fix();
+        // The profile in use went away (deleted on another device).
+        if self.profiles.active != active {
+            self.load_profile_subtitles();
+        }
         let p = &mut self.playback;
         p.autoplay_countdown_secs = p.autoplay_countdown_secs.clamp(3, 60);
         p.seek_step_secs = p.seek_step_secs.clamp(1, 120);
@@ -502,6 +597,7 @@ impl Settings {
             let mut seen = std::collections::HashSet::new();
             list.retain(|l| seen.insert(l.clone()));
         }
+        self.store_profile_subtitles();
     }
 }
 
@@ -723,6 +819,28 @@ mod tests {
     }
 
     #[test]
+    fn subtitles_follow_the_profile() {
+        let mut s = Settings::default();
+        let kid = s.profiles.add("Kid", true).unwrap();
+        s.subtitles.style.font_size = 60;
+        s.languages.subtitles = vec!["fr".into()];
+        s.sanitize();
+        s.use_profile(&kid);
+        // A new profile starts from the current settings.
+        assert_eq!(s.subtitles.style.font_size, 60);
+        s.subtitles.style.font_size = 30;
+        s.languages.subtitles = vec!["es".into()];
+        s.sanitize();
+        s.use_profile(MAIN_PROFILE);
+        assert_eq!(s.subtitles.style.font_size, 60);
+        assert_eq!(s.languages.subtitles, vec!["fr".to_owned()]);
+        s.use_profile(&kid);
+        assert_eq!(s.subtitles.style.font_size, 30);
+        assert!(s.remove_profile(&kid));
+        assert_eq!(s.subtitles.style.font_size, 60);
+    }
+
+    #[test]
     fn profiles_keep_main_first() {
         let mut p = Profiles::default();
         let kid = p.add("  Sam ", true).unwrap();
@@ -756,7 +874,7 @@ mod tests {
         s.profiles.list = vec![Profile {
             id: "bad id!".into(),
             name: String::new(),
-            kids: false,
+            ..Profile::default()
         }];
         s.profiles.active = "gone".into();
         s.sanitize();

@@ -108,7 +108,7 @@ impl Services {
             let _ = std::fs::create_dir_all(dir);
         }
         lib.switch_to(&path).map_err(|e| e.to_string())?;
-        self.update_settings(|s| s.profiles.active = id.to_owned());
+        self.update_settings(|s| s.use_profile(id));
         Ok(())
     }
 

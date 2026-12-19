@@ -1,4 +1,5 @@
-import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion } from "../theme/tokens.slint";
+import { Palette, Type, Space, Radius, Sizes, FocusRing, Motion, Theme } from "../theme/tokens.slint";
+import { Avatar } from "avatar.slint";
 import { FocusState, FocusScopeId, HomeBridge } from "../theme/types.slint";
 import { Icon, BrandMark } from "icons.slint";
 import { IconButton } from "buttons.slint";
@@ -157,7 +158,7 @@ export component NavBar {
                 clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.settings-col); }
             }
         }
-        // The profile in use: a round badge with its initial.
+        // The profile in use: its avatar.
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
@@ -165,17 +166,25 @@ export component NavBar {
                 property <bool> focused: FocusState.is(FocusScopeId.home, root.lane, root.settings-col + 1);
                 width: Sizes.control-sm;
                 height: Sizes.control-sm;
-                border-radius: self.height / 2;
-                background: HomeBridge.profile-kids ? #4fb3a9 : Palette.accent-fill;
-                border-width: self.focused ? 2px : 0px;
-                border-color: Palette.text;
-                Text {
-                    text: HomeBridge.profile-initial;
-                    font-size: Type.label;
-                    font-weight: Type.bold;
-                    color: Palette.base;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                Avatar {
+                    width: parent.width;
+                    height: parent.height;
+                    round: true;
+                    icon: HomeBridge.profile-icon;
+                    initial: HomeBridge.profile-initial;
+                    color-index: HomeBridge.profile-color;
+                    transform-scale: profile.focused ? FocusRing.control-scale : 1.0;
+                    animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+                }
+                Rectangle {
+                    x: -FocusRing.gap;
+                    y: -FocusRing.gap;
+                    width: parent.width + FocusRing.gap * 2;
+                    height: parent.height + FocusRing.gap * 2;
+                    border-radius: self.height / 2;
+                    border-width: max(2px, 3px * Theme.s);
+                    border-color: profile.focused ? FocusRing.color : #ff8c1a00;
+                    animate border-color { duration: Motion.fast; }
                 }
                 TouchArea {
                     mouse-cursor: pointer;
