@@ -3,7 +3,7 @@
 // The home screen is opaque and covers the video; the player screen is
 // transparent apart from its overlay.
 
-import { Theme, Palette, Space } from "theme/tokens.slint";
+import { Theme, Palette, Space, Motion } from "theme/tokens.slint";
 import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, ChipData, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingSection, SettingsDialog, SettingsBridge, SurpriseView, ProfilesView, ProfileTile, ProfilesBridge } from "theme/types.slint";
 import { SearchScreen } from "screens/search.slint";
 import { SurpriseScreen } from "screens/surprise.slint";
@@ -97,6 +97,17 @@ export component AppWindow inherits Window {
     // The player fills the window (not the trailer pop-up over the page).
     property <bool> full-player: root.player-open && !TrailerBridge.open;
 
+    // Pages hidden under an opaque page are not drawn at all: Slint would
+    // otherwise paint the whole home screen (backdrop, hero, every row)
+    // under Search, Discover, Settings or a title page on every frame, which
+    // is what made TV boxes lag. The title page fades in, so what is under it
+    // stays until the fade ends (this follows the same fade).
+    property <float> detail-fade: root.detail.open ? 1 : 0;
+    animate detail-fade { duration: Motion.page; easing: Motion.standard; }
+    property <bool> detail-covers: root.detail.open && root.detail-fade > 0.999;
+    property <bool> page-covers: root.settings-open || root.profiles-view.open || root.detail-covers;
+    property <bool> home-covered: root.page-covers || root.discover.open || root.search.open;
+
     // Corner notice (crash report, update available). Mouse only; the
     // same choices are in Settings > About.
     in property <bool> notice-open;
@@ -154,6 +165,7 @@ export component AppWindow inherits Window {
         }
 
         if !root.full-player: HomeScreen {
+            visible: !root.home-covered;
             backdrop-a: root.backdrop-a;
             backdrop-b: root.backdrop-b;
             show-b: root.backdrop-show-b;
@@ -175,12 +187,13 @@ export component AppWindow inherits Window {
             y: 0;
             width: root.width;
             height: root.height;
-            visible: root.discover.open && !root.full-player;
+            visible: root.discover.open && !root.full-player && !root.page-covers && !root.search.open;
             view: root.discover;
             items: root.discover-items;
         }
 
         if !root.full-player && root.search.open: SearchScreen {
+            visible: !root.page-covers;
             width: root.width;
             height: root.height;
             view: root.search;

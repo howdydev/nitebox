@@ -28,6 +28,7 @@ mod langs;
 mod links;
 mod local;
 mod menu;
+mod models;
 mod modal_tick;
 mod perf;
 mod playback;
@@ -1132,12 +1133,15 @@ impl App {
         ui.set_notice_open(!title.is_empty());
         ui.set_notice_title(title.into());
         ui.set_notice_body(body.into());
-        ui.set_notice_buttons(ModelRc::new(VecModel::from(
-            buttons
-                .iter()
-                .map(|b| SharedString::from(*b))
-                .collect::<Vec<_>>(),
-        )));
+        ui.set_notice_buttons(models::keep(
+            &ui.get_notice_buttons(),
+            ModelRc::new(VecModel::from(
+                buttons
+                    .iter()
+                    .map(|b| SharedString::from(*b))
+                    .collect::<Vec<_>>(),
+            )),
+        ));
     }
 
     /// A button on the corner notice was clicked.
@@ -1651,7 +1655,10 @@ impl App {
                 on: r.on,
             })
             .collect();
-        ui.set_setting_rows(ModelRc::new(VecModel::from(rows)));
+        ui.set_setting_rows(models::keep(
+            &ui.get_setting_rows(),
+            ModelRc::new(VecModel::from(rows)),
+        ));
         ui.set_settings_focus(p.focus as i32);
         let sections: Vec<SettingSection> = settings_page::Section::shown()
             .iter()
@@ -1660,7 +1667,10 @@ impl App {
                 icon: s.icon().into(),
             })
             .collect();
-        ui.set_settings_sections(ModelRc::new(VecModel::from(sections)));
+        ui.set_settings_sections(models::keep(
+            &ui.get_settings_sections(),
+            ModelRc::new(VecModel::from(sections)),
+        ));
         ui.set_settings_section(
             settings_page::Section::shown()
                 .iter()
@@ -1697,9 +1707,12 @@ impl App {
             .into(),
             has_qr: !d.qr_text.is_empty(),
             qr: self.qr_image(&d.qr_text),
-            buttons: ModelRc::new(VecModel::from(
-                d.buttons.iter().map(SharedString::from).collect::<Vec<_>>(),
-            )),
+            buttons: models::keep(
+                &ui.get_settings_dialog().buttons,
+                ModelRc::new(VecModel::from(
+                    d.buttons.iter().map(SharedString::from).collect::<Vec<_>>(),
+                )),
+            ),
             button: d.button as i32,
         });
         ui.set_settings_persistent(p.persistent);
@@ -2385,6 +2398,10 @@ impl App {
                 .collect();
             view.p_buttons = ModelRc::new(VecModel::from(buttons));
         }
+        let old = ui.get_discover();
+        view.filters = models::keep(&old.filters, view.filters);
+        view.options = models::keep(&old.options, view.options);
+        view.p_buttons = models::keep(&old.p_buttons, view.p_buttons);
         ui.set_discover(view);
         if self.menu.is_none() && self.detail.is_none() {
             set_focus(ui, FocusScopeId::Discover, d.ui_focus(), true);
@@ -2731,7 +2748,7 @@ impl App {
                 on: d.chips_on.contains(&c),
             })
             .collect();
-        sl.set_chips(ModelRc::new(VecModel::from(chips)));
+        sl.set_chips(models::keep(&sl.get_chips(), ModelRc::new(VecModel::from(chips))));
         let seasons: Vec<SharedString> = d
             .seasons
             .iter()
@@ -2789,6 +2806,13 @@ impl App {
             ..Default::default()
         };
         extras::apply(&mut view, d, &self.extras_art, it);
+        let old = ui.get_detail();
+        view.seasons = models::keep(&old.seasons, view.seasons);
+        view.episodes = models::keep(&old.episodes, view.episodes);
+        view.ratings = models::keep(&old.ratings, view.ratings);
+        view.cast = models::keep(&old.cast, view.cast);
+        view.trailers = models::keep(&old.trailers, view.trailers);
+        view.similar = models::keep(&old.similar, view.similar);
         ui.set_detail(view);
         if self.menu.is_none() {
             set_focus(ui, FocusScopeId::Detail, d.focused(), true);
@@ -3094,6 +3118,7 @@ impl App {
             format!("No answer from {}", names.join(", "))
         };
         let recents: Vec<SharedString> = s.recents.items().iter().map(SharedString::from).collect();
+        let old = ui.get_search();
         ui.set_search(SearchView {
             open: true,
             query: s.query.as_str().into(),
@@ -3109,10 +3134,12 @@ impl App {
             busy: s.searching && status == Status::Results,
             message: message.into(),
             detail: detail.into(),
-            keys: ModelRc::new(VecModel::from(keys)),
-            recents: ModelRc::new(VecModel::from(recents)),
-            lines: ModelRc::new(VecModel::from(lines)),
-            filters: ModelRc::new(VecModel::from(filters)),
+            keys: models::keep(&old.keys, ModelRc::new(VecModel::from(keys))),
+            recents: models::keep(&old.recents, ModelRc::new(VecModel::from(recents))),
+            lines: models::keep_nested(&old.lines, ModelRc::new(VecModel::from(lines)), |l| {
+                &mut l.items
+            }),
+            filters: models::keep(&old.filters, ModelRc::new(VecModel::from(filters))),
             scroll_line: s.scroll as i32,
             footnote: footnote.into(),
         });
@@ -3345,7 +3372,7 @@ impl App {
             pick: s.pick_at as i32,
             has_trailer: s.has_trailer,
             spin_ms: surprise::SPIN.as_millis() as i32,
-            chips: ModelRc::new(VecModel::from(chips)),
+            chips: models::keep(&ui.get_surprise().chips, ModelRc::new(VecModel::from(chips))),
             ..Default::default()
         };
         match s.pick.as_ref() {
@@ -3614,7 +3641,7 @@ impl App {
             at_pointer: m.at_pointer,
             title: m.title.as_str().into(),
             subtitle: m.subtitle.as_str().into(),
-            items: ModelRc::new(VecModel::from(items)),
+            items: models::keep(&ui.get_menu().items, ModelRc::new(VecModel::from(items))),
         });
         set_focus(
             ui,
@@ -4798,6 +4825,7 @@ impl App {
         let subtitle_text = glyphs::safe(&self.player.subtitle_text()).into_owned();
         let look = self.player.subtitle_look();
         let rgba = |(r, g, b, a): (u8, u8, u8, u8)| slint::Color::from_argb_u8(a, r, g, b);
+        let old = ui.get_player();
         ui.set_player(PlayerView {
             title: s.title.clone().into(),
             episode_line: episode_line.into(),
@@ -4805,7 +4833,7 @@ impl App {
             position: s.position as f32,
             duration: s.duration as f32,
             buffered: s.buffered as f32,
-            chapters: ModelRc::new(VecModel::from(chapters)),
+            chapters: models::keep(&old.chapters, ModelRc::new(VecModel::from(chapters))),
             paused: s.paused,
             volume: s.volume as f32,
             muted: s.muted,
@@ -4819,7 +4847,7 @@ impl App {
             next_remaining: next_remaining as f32,
             next_seconds: next_seconds.ceil() as i32,
             stats_visible: s.stats,
-            stats: ModelRc::new(VecModel::from(self.stats(s))),
+            stats: models::keep(&old.stats, ModelRc::new(VecModel::from(self.stats(s)))),
             overlay_visible: s.overlay,
             fullscreen: s.fullscreen,
             panel: match s.panel {
@@ -4846,7 +4874,7 @@ impl App {
             notice: s.notice.clone().into(),
             notice_flash: s.notice_flash > 0.0,
             panel_title: panel_title.into(),
-            panel_items: ModelRc::new(VecModel::from(panel_items)),
+            panel_items: models::keep(&old.panel_items, ModelRc::new(VecModel::from(panel_items))),
             subtitle_label: sub.into(),
             audio_label: audio.into(),
             preview_art: thumb,

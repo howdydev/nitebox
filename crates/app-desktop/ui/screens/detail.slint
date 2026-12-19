@@ -273,7 +273,7 @@ export component DetailScreen inherits Rectangle {
     background: Palette.base;
     opacity: root.view.open ? 1 : 0;
     visible: self.opacity > 0.001;
-    animate opacity { duration: Motion.base; easing: Motion.standard; }
+    animate opacity { duration: Motion.page; easing: Motion.standard; }
 
     property <int> lane: FocusState.base-scope == FocusScopeId.detail ? FocusState.base-lane : 0;
     property <length> content-h: col-end.y;

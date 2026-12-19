@@ -155,6 +155,9 @@ export global Motion {
     // window, so keep it brief (briefer still on weak GPUs).
     out property <duration> crossfade: Theme.lite ? 220ms : 420ms;
     out property <duration> overlay: 420ms;
+    // A page (title page) fading in over another: both are drawn for its
+    // whole length, so keep it short on weak GPUs.
+    out property <duration> page: Theme.lite ? 140ms : 240ms;
     // One sweep of the skeleton shimmer; loaded images fade in over `reveal`.
     out property <duration> shimmer: 1600ms;
     out property <duration> reveal: 420ms;
