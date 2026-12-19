@@ -69,27 +69,6 @@ pub struct Settings {
     /// Who watches: each profile has its own watchlist, progress and
     /// Continue watching.
     pub profiles: Profiles,
-    /// Interface sounds (an experiment that may be dropped again).
-    pub interface: Interface,
-}
-
-/// Interface sounds: focus ticks, clicks and the Surprise me reel.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Interface {
-    /// On or off; `None` follows the device (on for TV, off on PC).
-    pub sounds: Option<bool>,
-    /// Loudness, 0-100 percent.
-    pub sound_volume: u8,
-}
-
-impl Default for Interface {
-    fn default() -> Self {
-        Self {
-            sounds: None,
-            sound_volume: 60,
-        }
-    }
 }
 
 /// The id of the first profile (its library is the original `library.db`).
@@ -310,7 +289,6 @@ impl Default for Settings {
             integrations: Integrations::default(),
             updates: Updates::default(),
             profiles: Profiles::default(),
-            interface: Interface::default(),
         }
     }
 }
@@ -791,7 +769,6 @@ fn from_value_lenient(doc: Value) -> Settings {
         integrations: section(&doc, "integrations"),
         updates: section(&doc, "updates"),
         profiles: section(&doc, "profiles"),
-        interface: section(&doc, "interface"),
     }
 }
 
