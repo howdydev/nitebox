@@ -118,6 +118,10 @@ export component SurpriseScreen inherits Rectangle {
     in property <[CardData]> reel;
     in property <image> backdrop;
 
+    // The Trailer button moves the ones after it along.
+    property <int> trailer-shift: root.view.has-trailer ? 1 : 0;
+    // The player (a trailer) covers everything: let the video show.
+    in property <bool> covered;
     // The reel stopped on a pick.
     property <bool> landed: root.view.open && !root.view.spinning && root.view.title != "";
     property <length> card-w: Sizes.poster-w * 1.05;
@@ -135,7 +139,7 @@ export component SurpriseScreen inherits Rectangle {
     property <length> cx: root.width / 2;
     property <length> cy: reel-slot.y + root.reel-h / 2;
 
-    visible: root.view.open;
+    visible: root.view.open && !root.covered;
     background: root.view.open ? #0c0c0e : transparent;
     animate background { duration: Motion.base; }
 
@@ -342,21 +346,29 @@ export component SurpriseScreen inherits Rectangle {
                 hovered => { FocusState.hover(FocusScopeId.surprise, 1, 0); }
                 clicked => { FocusState.activate(FocusScopeId.surprise, 1, 0); }
             }
-            Button {
-                text: "Spin again";
-                icon: "shuffle";
+            if root.view.has-trailer: Button {
+                text: "Trailer";
+                icon: "film";
                 kind: "secondary";
                 focused: FocusState.is(FocusScopeId.surprise, 1, 1);
                 hovered => { FocusState.hover(FocusScopeId.surprise, 1, 1); }
                 clicked => { FocusState.activate(FocusScopeId.surprise, 1, 1); }
             }
             Button {
+                text: "Spin again";
+                icon: "shuffle";
+                kind: "secondary";
+                focused: FocusState.is(FocusScopeId.surprise, 1, root.trailer-shift + 1);
+                hovered => { FocusState.hover(FocusScopeId.surprise, 1, root.trailer-shift + 1); }
+                clicked => { FocusState.activate(FocusScopeId.surprise, 1, root.trailer-shift + 1); }
+            }
+            Button {
                 text: "My List";
                 icon: root.view.in-list ? "check" : "plus";
                 kind: "secondary";
-                focused: FocusState.is(FocusScopeId.surprise, 1, 2);
-                hovered => { FocusState.hover(FocusScopeId.surprise, 1, 2); }
-                clicked => { FocusState.activate(FocusScopeId.surprise, 1, 2); }
+                focused: FocusState.is(FocusScopeId.surprise, 1, root.trailer-shift + 2);
+                hovered => { FocusState.hover(FocusScopeId.surprise, 1, root.trailer-shift + 2); }
+                clicked => { FocusState.activate(FocusScopeId.surprise, 1, root.trailer-shift + 2); }
             }
         }
 
