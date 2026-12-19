@@ -174,12 +174,9 @@ impl VideoTexture {
         // SAFETY: the texture lives as long as this VideoTexture, which is
         // dropped only at rendering teardown (the image is replaced first).
         Some(unsafe {
-            slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(
-                id,
-                (w, h).into(),
-            )
-            .origin(slint::BorrowedOpenGLTextureOrigin::BottomLeft)
-            .build()
+            slint::BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(id, (w, h).into())
+                .origin(slint::BorrowedOpenGLTextureOrigin::BottomLeft)
+                .build()
         })
     }
 }

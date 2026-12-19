@@ -42,6 +42,8 @@ mod sources;
 mod subcues;
 mod profiles;
 mod surprise;
+#[cfg(windows)]
+mod trailer_web;
 mod upcoming;
 mod update;
 
@@ -129,6 +131,9 @@ struct App {
     trailer_pending: Option<String>,
     /// YouTube page of the trailer playing ("Open on YouTube").
     trailer_watch: Option<String>,
+    /// Windows: the trailer in YouTube's embedded player.
+    #[cfg(windows)]
+    trailer_web: Option<trailer_web::TrailerWeb>,
     last_tick: Instant,
     /// Network worker (none when running on the mock catalog).
     requests: Option<std::sync::mpsc::Sender<Request>>,
@@ -1212,8 +1217,22 @@ impl App {
         self.last_tick = Instant::now();
         self.play_gen += 1;
         self.trailer_watch = Some(format!("https://www.youtube.com/watch?v={youtube}"));
-        self.trailer_pending = Some(youtube.clone());
         ui.global::<TrailerBridge>().set_open(TRAILER_POPUP);
+        ui.global::<TrailerBridge>().set_web(false);
+        // Windows: YouTube's embedded player (always allowed, unlike the
+        // app's own lookup), else the lookup below.
+        #[cfg(windows)]
+        match trailer_web::TrailerWeb::open(ui, &youtube) {
+            Ok(w) => {
+                self.trailer_web = Some(w);
+                ui.global::<TrailerBridge>().set_web(true);
+                ui.set_player_open(true);
+                self.render_player(ui);
+                return;
+            }
+            Err(e) => tracing::warn!("trailer web view: {e}"),
+        }
+        self.trailer_pending = Some(youtube.clone());
         match &self.requests {
             Some(tx) => {
                 let _ = tx.send(Request::Trailer { youtube });
@@ -1290,7 +1309,11 @@ impl App {
                     self.render_player(ui);
                     return;
                 }
-                let _ = url;
+                // TV: hand it to the YouTube app.
+                if cfg!(target_os = "android") {
+                    self.trailer_fallback(ui, &url);
+                    return;
+                }
                 if let Some(s) = self.session.as_mut() {
                     s.set_status(
                         Some(format!("Couldn't play this trailer here.\n({e})")),
@@ -1302,28 +1325,9 @@ impl App {
         self.render_player(ui);
     }
 
-    /// A trailer the app can't play: the browser on PC; on TV (no browser
-    /// to hand it to) a message in the player.
+    /// A trailer the app can't play: the browser on PC, the YouTube app
+    /// on TV.
     fn trailer_fallback(&mut self, ui: &AppWindow, url: &str) {
-        if cfg!(target_os = "android") {
-            if self.session.is_none() {
-                let mut session =
-                    Session::new("Trailer".into(), String::new(), Vec::new(), None, 0.0);
-                session.live = true;
-                session.trailer = true;
-                session.set_options(self.session_options());
-                self.session = Some(session);
-                ui.set_player_open(true);
-            }
-            if let Some(s) = self.session.as_mut() {
-                s.set_status(
-                    Some("Couldn't play this trailer. Try again later.".into()),
-                    true,
-                );
-            }
-            self.render_player(ui);
-            return;
-        }
         if self.session.as_ref().is_some_and(|s| s.trailer) {
             self.leave_player(ui);
         }
@@ -1902,6 +1906,10 @@ impl App {
         self.pending_url.borrow_mut().take();
         self.previews.close(ui);
         self.trailer_watch = None;
+        #[cfg(windows)]
+        {
+            self.trailer_web = None;
+        }
         ui.global::<TrailerBridge>().set_open(false);
         ui.set_player_open(false);
         self.home.sync(ui);
@@ -4117,6 +4125,43 @@ impl App {
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
         let Some(ui) = self.ui() else { return };
+        #[cfg(windows)]
+        let web_msgs = match self.trailer_web.as_mut() {
+            Some(w) => {
+                w.place(&ui);
+                w.messages()
+            }
+            None => Vec::new(),
+        };
+        #[cfg(windows)]
+        {
+            for m in web_msgs {
+                match m {
+                    trailer_web::WebMsg::Ready => {
+                        if let Some(s) = self.session.as_mut() {
+                            s.set_status(None, false);
+                        }
+                    }
+                    trailer_web::WebMsg::Ended | trailer_web::WebMsg::Close => {
+                        self.leave_player(&ui);
+                        break;
+                    }
+                    trailer_web::WebMsg::Error(code) => {
+                        // Hide the web view so the message and button show.
+                        self.trailer_web = None;
+                        if let Some(s) = self.session.as_mut() {
+                            s.set_status(
+                                Some(format!(
+                                    "This trailer can't be played here.\n(YouTube error {code})"
+                                )),
+                                true,
+                            );
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         if self.episode_notice_until.is_some_and(|t| now >= t) {
             self.episode_notice_until = None;
             if self.notice == Some(Notice::Episode) {
@@ -4971,6 +5016,8 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         playing_item: 0,
         trailer_pending: None,
         trailer_watch: None,
+        #[cfg(windows)]
+        trailer_web: None,
         last_tick: Instant::now(),
         requests,
         services: services.clone(),
@@ -5671,11 +5718,62 @@ fn open_url(url: &str) {
         .spawn();
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    // Android: a VIEW intent (YouTube links open the YouTube app on TVs).
+    #[cfg(target_os = "android")]
+    let r = android_view(url).map_err(|e| e.to_string());
     if let Err(e) = r {
         tracing::warn!("open {url}: {e}");
     }
+}
+
+#[cfg(target_os = "android")]
+fn android_view(url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use jni::objects::{JObject, JValue};
+    let ctx = ndk_context::android_context();
+    // SAFETY: the VM and activity pointers come from the NativeActivity glue
+    // and stay valid for the life of the process.
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast())? };
+    let mut env = vm.attach_current_thread()?;
+    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let s = env.new_string(url)?;
+        let uri = env
+            .call_static_method(
+                "android/net/Uri",
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&s)],
+            )?
+            .l()?;
+        let action = env.new_string("android.intent.action.VIEW")?;
+        let intent = env.new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;Landroid/net/Uri;)V",
+            &[JValue::Object(&action), JValue::Object(&uri)],
+        )?;
+        // FLAG_ACTIVITY_NEW_TASK
+        env.call_method(
+            &intent,
+            "addFlags",
+            "(I)Landroid/content/Intent;",
+            &[JValue::Int(0x1000_0000)],
+        )?;
+        env.call_method(
+            &activity,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&intent)],
+        )?;
+        Ok(())
+    })();
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+        return Err("no app can open this link".into());
+    }
+    result
 }
 
 /// Show a folder in the file manager.

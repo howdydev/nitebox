@@ -15,6 +15,9 @@ export global TrailerBridge {
     in property <string> status;
     in property <bool> error;
     in property <bool> paused;
+    // YouTube's own player (Windows web view) covers the video area and
+    // has its own controls: the bar keeps only the title and close.
+    in property <bool> web;
     // 0..1, and "0:42 / 2:31".
     in property <float> progress;
     in property <string> time;
@@ -105,7 +108,7 @@ export component TrailerModal {
             padding-right: Space.sm;
             spacing: Space.md;
             alignment: stretch;
-            IconButton {
+            if !TrailerBridge.web: IconButton {
                 y: (parent.height - self.height) / 2;
                 icon: TrailerBridge.paused ? "play" : "pause";
                 diameter: 44px * Theme.s;
@@ -122,7 +125,8 @@ export component TrailerModal {
                 min-width: 80px;
                 max-width: root.panel-w * 0.35;
             }
-            seek := Rectangle {
+            if TrailerBridge.web: Rectangle { horizontal-stretch: 1; }
+            if !TrailerBridge.web: Rectangle {
                 horizontal-stretch: 1;
                 Rectangle {
                     y: (parent.height - self.height) / 2;
@@ -141,7 +145,7 @@ export component TrailerModal {
                     clicked => { TrailerBridge.seek(clamp(self.mouse-x / self.width, 0, 1)); }
                 }
             }
-            Text {
+            if !TrailerBridge.web: Text {
                 text: TrailerBridge.time;
                 vertical-alignment: center;
                 color: Palette.text-dim;
