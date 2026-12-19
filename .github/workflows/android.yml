@@ -2,13 +2,14 @@
 # release key from secrets ANDROID_RELEASE_KEYSTORE_B64 (PKCS12, base64) and
 # ANDROID_RELEASE_KEYSTORE_PASS.
 #
-# Every push to main publishes them on the "android-latest" pre-release, at
+# Every push to main publishes a test build on the "android-latest"
+# pre-release (the app's updater ignores it; releases come from v* tags), at
 # URLs that never change (type one into Downloader on a TV):
 #   https://github.com/howdydev/nitebox/releases/download/android-latest/Nitebox-AndroidTV-32bit.apk
 #   https://github.com/howdydev/nitebox/releases/download/android-latest/Nitebox-AndroidTV-64bit.apk
 # 32bit = armeabi-v7a (runs on every Android TV), 64bit = arm64-v8a.
-# The app then updates itself from there (src/update.rs).
-# A v* tag also attaches it to that version's release. Branches only build
+# A v* tag attaches the APKs to that version's release (versioned and fixed
+# names); installed apps update only from there (src/update.rs). Branches only build
 # when the Android crate changes (artifact "nitebox-android").
 #
 # armeabi-v7a has no prebuilt Skia from rust-skia, so the first run builds
@@ -106,8 +107,9 @@ jobs:
           path: crates/app-android/target/apk/nitebox-release-*.apk
           if-no-files-found: error
 
-      # A fixed download link for sideloading (Downloader app, adb): the
-      # "android-latest" pre-release always holds the newest main build.
+      # Test channel: the "android-latest" pre-release always holds the newest
+      # main build, for installing by hand. The in-app updater ignores it and
+      # follows tagged releases only.
       - name: Publish to the android-latest pre-release
         if: github.ref == 'refs/heads/main'
         env:
@@ -115,9 +117,9 @@ jobs:
         run: |
           cp crates/app-android/target/apk/nitebox-release-armeabi-v7a.apk Nitebox-AndroidTV-32bit.apk
           cp crates/app-android/target/apk/nitebox-release-arm64-v8a.apk Nitebox-AndroidTV-64bit.apk
-          notes="Newest Nitebox for Android TV, rebuilt from main. Not sure? Use 32-bit, it works on all Android TVs: https://github.com/howdydev/nitebox/releases/download/android-latest/Nitebox-AndroidTV-32bit.apk . 64-bit is a little faster on 64-bit devices (Shield, phones). The app updates itself after that."
-          # The tag always moves to this build (the in-app updater compares
-          # its commit), also when the release was deleted but the tag kept.
+          notes="Test build of main, not a release. It does not update itself; for the normal app use the latest release (nitebox.app)."
+          # The tag always moves to this build, also when the release was
+          # deleted but the tag kept.
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/tags/android-latest"
           if gh release view android-latest >/dev/null 2>&1; then
             gh release edit android-latest --notes "$notes"
@@ -145,4 +147,8 @@ jobs:
             gh release view "$tag" >/dev/null 2>&1 && break
             sleep 30
           done
-          gh release upload "$tag" Nitebox-AndroidTV-"$tag"-*.apk --clobber
+          # Fixed names too: the in-app updater and the nitebox.app/tv links use
+          # releases/latest/download/Nitebox-AndroidTV-{32,64}bit.apk.
+          cp "Nitebox-AndroidTV-$tag-32bit.apk" Nitebox-AndroidTV-32bit.apk
+          cp "Nitebox-AndroidTV-$tag-64bit.apk" Nitebox-AndroidTV-64bit.apk
+          gh release upload "$tag" Nitebox-AndroidTV-*.apk --clobber

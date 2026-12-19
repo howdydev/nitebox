@@ -116,10 +116,7 @@ pub fn spawn() -> (std_mpsc::Sender<Request>, std_mpsc::Receiver<Status>) {
                             let _ = ev_tx.send(Status::Checking);
                         }
                         let status = match rt.block_on(latest(&http)) {
-                            Ok(Some(rel))
-                                if cfg!(target_os = "android")
-                                    || is_newer(&rel.version, env!("CARGO_PKG_VERSION")) =>
-                            {
+                            Ok(Some(rel)) if is_newer(&rel.version, env!("CARGO_PKG_VERSION")) => {
                                 Status::Available(rel)
                             }
                             Ok(_) => Status::UpToDate,
@@ -156,78 +153,41 @@ pub fn spawn() -> (std_mpsc::Sender<Request>, std_mpsc::Receiver<Status>) {
     (req_tx, ev_rx)
 }
 
-/// Android: the newest build of main, on the "android-latest" pre-release,
-/// if it isn't this build (one APK per ABI). Builds are told apart by commit: CI compiles
-/// `GITHUB_SHA` in; a local build never offers updates.
+/// Android: the latest published release, if it has the APK for the ABI this
+/// build runs as (what the device installed). Test builds of main on the
+/// "android-latest" pre-release are never offered; they are installed by hand.
 #[cfg(target_os = "android")]
 async fn latest(http: &reqwest::Client) -> Result<Option<Release>, String> {
-    let Some(mine) = option_env!("GITHUB_SHA") else {
-        return Ok(None);
-    };
-    let get = |path: String| {
-        http.get(format!("https://api.github.com/repos/{REPO}/{path}"))
-            .header("Accept", "application/vnd.github+json")
-            .timeout(Duration::from_secs(20))
-            .send()
-    };
-    let r = get("git/ref/tags/android-latest".into())
-        .await
-        .map_err(|e| format!("couldn't reach GitHub ({e})"))?;
-    if !r.status().is_success() {
-        return Err(format!("GitHub answered {}", r.status().as_u16()));
-    }
-    let v: serde_json::Value = r.json().await.map_err(|e| e.to_string())?;
-    let Some(sha) = v["object"]["sha"].as_str() else {
-        return Ok(None);
-    };
-    if sha.eq_ignore_ascii_case(mine) {
-        return Ok(None);
-    }
-    let r = get("releases/tags/android-latest".into())
-        .await
-        .map_err(|e| format!("couldn't reach GitHub ({e})"))?;
-    if !r.status().is_success() {
-        return Err(format!("GitHub answered {}", r.status().as_u16()));
-    }
-    let v: serde_json::Value = r.json().await.map_err(|e| e.to_string())?;
-    // The APK for the ABI this build runs as (what the device installed).
-    // Older builds published nitebox-android-<abi>.apk; accept both.
-    let names: [&str; 2] = if cfg!(target_arch = "aarch64") {
-        [
-            "Nitebox-AndroidTV-64bit.apk",
-            "nitebox-android-arm64-v8a.apk",
-        ]
+    let v = latest_json(http).await?;
+    Ok(parse_release(&v, is_android_asset))
+}
+
+/// `Nitebox-AndroidTV-32bit.apk` / `-64bit.apk`, or the versioned names of
+/// older releases (`Nitebox-AndroidTV-v0.6.1-32bit.apk`).
+#[cfg(target_os = "android")]
+fn is_android_asset(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let bits = if cfg!(target_arch = "aarch64") {
+        "-64bit.apk"
     } else {
-        [
-            "Nitebox-AndroidTV-32bit.apk",
-            "nitebox-android-armeabi-v7a.apk",
-        ]
+        "-32bit.apk"
     };
-    let assets = v["assets"].as_array();
-    let Some(asset) = names
-        .iter()
-        .find_map(|n| assets.and_then(|a| a.iter().find(|a| a["name"].as_str() == Some(*n))))
-    else {
-        return Ok(None);
-    };
-    let want = asset["name"].as_str().unwrap_or(names[0]);
-    Ok(Some(Release {
-        version: format!("build {}", &sha[..7.min(sha.len())]),
-        notes: v["body"].as_str().unwrap_or_default().to_owned(),
-        page: v["html_url"].as_str().unwrap_or_default().to_owned(),
-        asset_url: asset["browser_download_url"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-        asset_name: want.to_owned(),
-        size: asset["size"].as_u64().unwrap_or(0),
-        digest: asset["digest"].as_str().map(str::to_owned),
-    }))
+    n.starts_with("nitebox-androidtv-") && n.ends_with(bits)
 }
 
 /// The latest published release, if it has a Windows installer.
 #[cfg(not(target_os = "android"))]
 async fn latest(http: &reqwest::Client) -> Result<Option<Release>, String> {
+    let v = latest_json(http).await?;
+    Ok(parse_release(&v, |n| {
+        let n = n.to_ascii_lowercase();
+        n.starts_with("nitebox-setup") && n.ends_with(".exe")
+    }))
+}
+
+/// GitHub's "latest release": the newest tagged release that is neither a
+/// draft nor a pre-release.
+async fn latest_json(http: &reqwest::Client) -> Result<serde_json::Value, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let resp = http
         .get(&url)
@@ -243,25 +203,21 @@ async fn latest(http: &reqwest::Client) -> Result<Option<Release>, String> {
         403 | 429 => return Err("GitHub is limiting requests, try again later".into()),
         s => return Err(format!("GitHub answered {s}")),
     }
-    let v: serde_json::Value = resp
-        .json()
+    resp.json()
         .await
-        .map_err(|e| format!("unexpected answer from GitHub ({e})"))?;
-    Ok(parse_release(&v))
+        .map_err(|e| format!("unexpected answer from GitHub ({e})"))
 }
 
-fn parse_release(v: &serde_json::Value) -> Option<Release> {
+fn parse_release(v: &serde_json::Value, wanted: impl Fn(&str) -> bool) -> Option<Release> {
     if v["draft"].as_bool() == Some(true) || v["prerelease"].as_bool() == Some(true) {
         return None;
     }
     let tag = v["tag_name"].as_str()?;
     let version = tag.trim_start_matches(['v', 'V']).to_owned();
-    let asset = v["assets"].as_array()?.iter().find(|a| {
-        a["name"].as_str().is_some_and(|n| {
-            let n = n.to_ascii_lowercase();
-            n.starts_with("nitebox-setup") && n.ends_with(".exe")
-        })
-    })?;
+    let asset = v["assets"]
+        .as_array()?
+        .iter()
+        .find(|a| a["name"].as_str().is_some_and(&wanted))?;
     Some(Release {
         version,
         notes: v["body"].as_str().unwrap_or_default().to_owned(),
@@ -626,11 +582,15 @@ mod tests {
                 {"name": "Nitebox-Setup-0.2.0.exe", "browser_download_url": "https://a/exe", "size": 5, "digest": "sha256:ab"}
             ]
         });
-        let r = parse_release(&v).unwrap();
+        let exe = |n: &str| n.to_ascii_lowercase().ends_with(".exe");
+        let r = parse_release(&v, exe).unwrap();
         assert_eq!(r.version, "0.2.0");
         assert_eq!(r.asset_url, "https://a/exe");
         assert_eq!(r.digest.as_deref(), Some("sha256:ab"));
         let none = serde_json::json!({"tag_name": "v1", "assets": []});
-        assert!(parse_release(&none).is_none());
+        assert!(parse_release(&none, exe).is_none());
+        let pre = serde_json::json!({"tag_name": "android-latest", "prerelease": true,
+            "assets": [{"name": "a.exe", "browser_download_url": "https://a/exe"}]});
+        assert!(parse_release(&pre, exe).is_none());
     }
 }
