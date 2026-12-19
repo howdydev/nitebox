@@ -16,7 +16,7 @@ flatpak run app.nitebox.Nitebox
 The **Flatpak** workflow (Actions tab, run by hand) does the same and
 uploads a `.flatpak` bundle.
 
-## Submit to Flathub
+## Submit to Flathub (see "Flathub status" below first)
 
 1. Fork https://github.com/flathub/flathub and branch from `new-pr`.
 2. Add `app.nitebox.Nitebox.yml` and `cargo-sources.json`. In the
@@ -26,3 +26,11 @@ uploads a `.flatpak` bundle.
 
 Verifying the app id on Flathub needs a file served from
 `https://nitebox.app/.well-known/org.flathub.VerifiedApps.txt`.
+
+## Flathub status
+
+Not submitted. Flathub's rules say the manifest must be written without AI
+tools, AI tools must not open or write the submission, AI-written app code
+must be disclosed, and very new projects are usually turned down. See
+https://docs.flathub.org/docs/for-app-authors/requirements. This manifest is
+for local builds and the `.flatpak` bundle only.
