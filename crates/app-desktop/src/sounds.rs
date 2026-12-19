@@ -9,7 +9,7 @@
 //!
 //! Every sound is synthesised here at start-up (no sample files, so no
 //! licences). Sounds never play while a video (or trailer) is showing.
-//! Windows plays them with `PlaySound`, Android through a `SoundPool`;
+//! Windows mixes them onto a `waveOut` stream, Android plays them through a `SoundPool`;
 //! other systems stay silent for now.
 
 use std::f32::consts::TAU;
@@ -101,8 +101,23 @@ pub fn play(sound: Sound) {
             .name("ui-sounds".into())
             .spawn(move || {
                 let mut out = backend::Out::new();
-                while let Ok((s, v)) = rx.recv() {
-                    out.play(s, v);
+                let mut busy = false;
+                loop {
+                    let msg = if busy {
+                        match rx.recv_timeout(Duration::from_millis(3)) {
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                            r => r.ok(),
+                        }
+                    } else {
+                        match rx.recv() {
+                            Ok(m) => Some(m),
+                            Err(_) => return,
+                        }
+                    };
+                    if let Some((s, v)) = msg {
+                        out.play(s, v);
+                    }
+                    busy = out.pump();
                 }
             });
         Mutex::new(tx)
@@ -196,6 +211,10 @@ fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
 }
 
 // ---- synthesis -------------------------------------------------------------
+//
+// The aim is the feel of a TV console's interface: soft, warm, short taps
+// (a resonant filtered-noise click with a little low body), a touch of room
+// reverb on the bigger sounds, and nothing that reads as a "beep".
 
 const RATE: u32 = 44_100;
 
@@ -211,19 +230,21 @@ impl Noise {
     }
 }
 
-/// State-variable filter (band-pass output).
+/// State-variable filter.
+#[derive(Default)]
 struct Svf {
     low: f32,
     band: f32,
 }
 
 impl Svf {
-    fn band(&mut self, input: f32, freq: f32, q: f32) -> f32 {
-        let f = 2.0 * (std::f32::consts::PI * freq / RATE as f32).sin();
+    /// One step; returns (low-pass, band-pass).
+    fn step(&mut self, input: f32, freq: f32, q: f32) -> (f32, f32) {
+        let f = 2.0 * (std::f32::consts::PI * freq.min(RATE as f32 / 6.0) / RATE as f32).sin();
         let high = input - self.low - self.band / q;
         self.band += f * high;
         self.low += f * self.band;
-        self.band
+        (self.low, self.band)
     }
 }
 
@@ -231,14 +252,108 @@ fn buf(secs: f32) -> Vec<f32> {
     vec![0.0; (secs * RATE as f32) as usize]
 }
 
-/// A sine "ping" with an exponential decay, starting at `at` seconds.
-fn ping(out: &mut [f32], at: f32, freq: f32, decay: f32, gain: f32) {
-    let start = (at * RATE as f32) as usize;
+fn at_sample(at: f32) -> usize {
+    (at * RATE as f32) as usize
+}
+
+/// A soft tap: a very short noise burst ringing through a resonant
+/// band-pass at `freq`, like a fingertip on wood (low Q) or glass (high Q).
+fn tap(out: &mut [f32], at: f32, freq: f32, q: f32, decay: f32, gain: f32, seed: u32) {
+    let mut n = Noise(seed | 1);
+    let mut f = Svf::default();
+    let start = at_sample(at);
+    // Band-pass gain grows with Q; level it out.
+    let norm = 2.0 / q.sqrt();
     for (i, s) in out.iter_mut().enumerate().skip(start) {
         let t = (i - start) as f32 / RATE as f32;
-        // 2 ms fade-in: no click at the start.
-        let attack = (t / 0.002).min(1.0);
-        *s += gain * attack * (-t / decay).exp() * (TAU * freq * t).sin();
+        let burst = if t < 0.0015 {
+            n.next() * (1.0 - t / 0.0015)
+        } else {
+            0.0
+        };
+        let env = (-t / decay).exp();
+        if env < 1e-4 && t > 0.002 {
+            break;
+        }
+        *s += gain * norm * env * f.step(burst, freq, q).1;
+    }
+}
+
+/// A low sine "body" gliding from `f0` to `f1`, with a soft attack.
+fn body(out: &mut [f32], at: f32, f0: f32, f1: f32, decay: f32, gain: f32) {
+    let start = at_sample(at);
+    let mut phase = 0.0f32;
+    for (i, s) in out.iter_mut().enumerate().skip(start) {
+        let t = (i - start) as f32 / RATE as f32;
+        let glide = (t / (decay * 2.0)).min(1.0);
+        let freq = f0 + (f1 - f0) * glide;
+        phase += TAU * freq / RATE as f32;
+        let env = (t / 0.0025).min(1.0) * (-t / decay).exp();
+        if env < 1e-4 && t > 0.01 {
+            break;
+        }
+        *s += gain * env * phase.sin();
+    }
+}
+
+/// A warm pad note: slow attack, long decay, two slightly detuned voices
+/// and a quiet octave.
+fn bloom(out: &mut [f32], at: f32, freq: f32, attack: f32, decay: f32, gain: f32) {
+    let start = at_sample(at);
+    for (i, s) in out.iter_mut().enumerate().skip(start) {
+        let t = (i - start) as f32 / RATE as f32;
+        let env = (t / attack).min(1.0).powf(1.5) * (-t / decay).exp();
+        let v = (TAU * freq * t).sin()
+            + 0.7 * (TAU * freq * 1.003 * t).sin()
+            + 0.18 * (TAU * freq * 2.0 * t).sin();
+        *s += gain * env * v / 1.88;
+    }
+}
+
+/// Gentle one-pole low-pass over the whole sound: takes the edge off.
+fn soften(v: &mut [f32], cutoff: f32) {
+    let a = 1.0 - (-TAU * cutoff / RATE as f32).exp();
+    let mut y = 0.0f32;
+    for s in v.iter_mut() {
+        y += a * (*s - y);
+        *s = y;
+    }
+}
+
+/// A small, dark room (Schroeder: four combs, two all-passes), mixed in
+/// at `wet`. Grows the sound by `tail` seconds.
+fn room(v: &mut Vec<f32>, wet: f32, tail: f32) {
+    v.extend(std::iter::repeat_n(0.0, at_sample(tail)));
+    let dry = v.clone();
+    let mut combs: Vec<(Vec<f32>, usize, f32)> = [1116usize, 1188, 1277, 1356]
+        .iter()
+        .map(|&d| (vec![0.0; d], 0, 0.0))
+        .collect();
+    let mut passes: Vec<(Vec<f32>, usize)> =
+        [556usize, 441].iter().map(|&d| (vec![0.0; d], 0)).collect();
+    for (i, x) in dry.iter().enumerate() {
+        let mut sum = 0.0;
+        for (line, pos, damp) in combs.iter_mut() {
+            let out = line[*pos];
+            *damp = out * 0.55 + *damp * 0.45;
+            line[*pos] = x + *damp * 0.8;
+            *pos = (*pos + 1) % line.len();
+            sum += out;
+        }
+        let mut y = sum * 0.25;
+        for (line, pos) in passes.iter_mut() {
+            let b = line[*pos];
+            line[*pos] = y + b * 0.5;
+            y = b - y * 0.5;
+            *pos = (*pos + 1) % line.len();
+        }
+        v[i] = x + wet * y;
+    }
+    // Fade the last of the tail out.
+    let n = v.len();
+    let fade = at_sample(tail * 0.5).min(n);
+    for (k, s) in v.iter_mut().skip(n - fade).enumerate() {
+        *s *= 1.0 - k as f32 / fade as f32;
     }
 }
 
@@ -246,100 +361,85 @@ fn ping(out: &mut [f32], at: f32, freq: f32, decay: f32, gain: f32) {
 fn synth(sound: Sound) -> Vec<f32> {
     match sound {
         Sound::Move => {
-            // Soft, short and high: a felt "tick" more than a beep.
-            let mut v = buf(0.05);
-            ping(&mut v, 0.0, 2350.0, 0.009, 0.32);
-            ping(&mut v, 0.0, 1180.0, 0.012, 0.18);
+            // Barely there: a soft, dry "tk".
+            let mut v = buf(0.04);
+            tap(&mut v, 0.0, 1450.0, 7.0, 0.006, 0.42, 11);
+            body(&mut v, 0.0, 640.0, 590.0, 0.008, 0.10);
+            soften(&mut v, 5200.0);
             v
         }
         Sound::Select => {
-            // Two notes a fifth apart: a light, confident click.
-            let mut v = buf(0.16);
-            ping(&mut v, 0.0, 1320.0, 0.022, 0.34);
-            ping(&mut v, 0.028, 1980.0, 0.035, 0.26);
-            ping(&mut v, 0.0, 660.0, 0.018, 0.2);
+            // A rounder "tock" with a little room around it.
+            let mut v = buf(0.12);
+            tap(&mut v, 0.0, 880.0, 9.0, 0.018, 0.45, 23);
+            tap(&mut v, 0.0, 2300.0, 5.0, 0.004, 0.12, 29);
+            body(&mut v, 0.0, 470.0, 420.0, 0.03, 0.26);
+            soften(&mut v, 4200.0);
+            room(&mut v, 0.16, 0.35);
             v
         }
         Sound::Back => {
-            // A short downward glide.
-            let mut v = buf(0.09);
-            let mut phase = 0.0f32;
-            for (i, s) in v.iter_mut().enumerate() {
-                let t = i as f32 / RATE as f32;
-                let freq = 980.0 - 3800.0 * t;
-                phase += TAU * freq / RATE as f32;
-                let env = (t / 0.003).min(1.0) * (-t / 0.022).exp();
-                *s = 0.32 * env * phase.sin();
-            }
+            // Like Select but lower and shorter: a step back.
+            let mut v = buf(0.1);
+            tap(&mut v, 0.0, 620.0, 8.0, 0.014, 0.4, 37);
+            body(&mut v, 0.0, 380.0, 320.0, 0.026, 0.24);
+            soften(&mut v, 3600.0);
+            room(&mut v, 0.12, 0.3);
             v
         }
         Sound::Ratchet => {
-            // A woody tooth: filtered noise burst plus a hard little ping.
-            let mut v = buf(0.03);
-            let mut n = Noise(0x1234_5678);
-            let mut f = Svf {
-                low: 0.0,
-                band: 0.0,
-            };
-            for (i, s) in v.iter_mut().enumerate() {
-                let t = i as f32 / RATE as f32;
-                let env = (-t / 0.0035).exp();
-                *s = 0.9 * env * f.band(n.next(), 3200.0, 3.0);
-            }
-            ping(&mut v, 0.0, 1750.0, 0.006, 0.28);
+            // A small dry wooden tooth.
+            let mut v = buf(0.025);
+            tap(&mut v, 0.0, 2100.0, 5.0, 0.0035, 0.42, 41);
+            tap(&mut v, 0.0, 1050.0, 6.0, 0.005, 0.2, 43);
+            soften(&mut v, 6000.0);
             v
         }
         Sound::Land => land(),
     }
 }
 
-/// Whoosh into a soft low hit and a rising shimmer.
+/// The reel lands: a soft air movement, a deep warm hit, then a chord that
+/// blooms in a room, with one quiet glassy tap on top.
 fn land() -> Vec<f32> {
-    let mut v = buf(1.9);
+    let mut v = buf(1.6);
+    // Air: noise through a low-pass that opens and closes, ~0.4 s.
     let mut n = Noise(0x0bad_cafe);
-    let mut f = Svf {
-        low: 0.0,
-        band: 0.0,
-    };
-    // Whoosh: band-passed noise sweeping up then fading, ~0.45 s.
-    let whoosh = (0.45 * RATE as f32) as usize;
-    for (i, s) in v.iter_mut().enumerate().take(whoosh) {
-        let p = i as f32 / whoosh as f32;
-        let freq = 500.0 + 3500.0 * p * p;
-        let env = (p / 0.35).min(1.0) * (1.0 - p).powf(1.6);
-        *s += 0.55 * env * f.band(n.next(), freq, 1.4);
+    let mut f = Svf::default();
+    let air = at_sample(0.4);
+    for (i, s) in v.iter_mut().enumerate().take(air) {
+        let p = i as f32 / air as f32;
+        let cutoff = 300.0 + 2200.0 * (std::f32::consts::PI * p).sin();
+        let env = (p / 0.45).min(1.0).powf(2.0) * (1.0 - p).powf(1.2);
+        *s += 0.3 * env * f.step(n.next(), cutoff, 0.8).0;
     }
-    // The hit: a deep sine thump.
-    let hit = 0.16;
-    let start = (hit * RATE as f32) as usize;
-    for (i, s) in v.iter_mut().enumerate().skip(start) {
-        let t = (i - start) as f32 / RATE as f32;
-        let freq = 95.0 - 40.0 * (t / 0.25).min(1.0);
-        let env = (t / 0.004).min(1.0) * (-t / 0.16).exp();
-        *s += 0.42 * env * (TAU * freq * t).sin();
+    let hit = 0.17;
+    body(&mut v, hit, 110.0, 58.0, 0.14, 0.5);
+    tap(&mut v, hit, 420.0, 4.0, 0.03, 0.25, 53);
+    // A major chord (A), low and warm.
+    for (freq, gain) in [
+        (220.0, 0.16),
+        (277.18, 0.12),
+        (329.63, 0.12),
+        (440.0, 0.09),
+        (659.25, 0.05),
+    ] {
+        bloom(&mut v, hit, freq, 0.03, 0.55, gain);
     }
-    // Shimmer: a quick major arpeggio, each note with a gentle beating
-    // partner for sparkle.
-    for (k, freq) in [1046.5f32, 1318.5, 1568.0, 2093.0, 2637.0]
-        .into_iter()
-        .enumerate()
-    {
-        let at = hit + 0.045 * k as f32;
-        let gain = 0.11 - 0.012 * k as f32;
-        ping(&mut v, at, freq, 0.42, gain);
-        ping(&mut v, at, freq * 1.004, 0.42, gain * 0.6);
-        ping(&mut v, at, freq * 2.0, 0.18, gain * 0.25);
-    }
-    // Fade the tail out cleanly.
-    let n = v.len();
-    let tail = (0.3 * RATE as f32) as usize;
-    for (i, s) in v.iter_mut().enumerate().skip(n - tail) {
-        *s *= (n - i) as f32 / tail as f32;
-    }
+    tap(&mut v, hit + 0.02, 1760.0, 40.0, 0.25, 0.06, 59);
+    soften(&mut v, 3800.0);
+    room(&mut v, 0.32, 0.6);
     v
 }
 
+/// Volume percent to a gain that sounds even across the range.
+fn gain_of(volume: u8) -> f32 {
+    let v = f32::from(volume.min(100)) / 100.0;
+    v * v
+}
+
 /// 16-bit mono WAV, scaled by `gain` (0..1).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn wav(samples: &[f32], gain: f32) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + data_len as usize);
@@ -362,48 +462,169 @@ fn wav(samples: &[f32], gain: f32) -> Vec<u8> {
     out
 }
 
-/// Volume percent to a gain that sounds even across the range.
-fn gain_of(volume: u8) -> f32 {
-    let v = f32::from(volume.min(100)) / 100.0;
-    v * v
-}
-
 // ---- output ----------------------------------------------------------------
 
+/// Windows: our own little mixer on a `waveOut` stream, so sounds overlap
+/// instead of cutting each other off. The device opens on the first sound
+/// and closes again after a few quiet seconds.
 #[cfg(windows)]
 mod backend {
-    use super::{Sound, gain_of, synth, wav};
-    use std::collections::HashMap;
-    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+    use super::{RATE, Sound, gain_of, synth};
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Media::Audio::{
+        CALLBACK_NULL, HWAVEOUT, WAVE_FORMAT_PCM, WAVE_MAPPER, WAVEFORMATEX, WAVEHDR, WHDR_DONE,
+        waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader,
+        waveOutWrite,
+    };
 
-    /// `PlaySound` with `SND_MEMORY | SND_ASYNC` reads the buffer while it
-    /// plays, so buffers live for the whole run: one per sound and volume
-    /// step (at most a few dozen small ones).
+    /// 4 x 10 ms buffers: ~40 ms from a key press to the speaker.
+    const BUFFERS: usize = 4;
+    const FRAMES: usize = (RATE / 100) as usize;
+    const IDLE_CLOSE: Duration = Duration::from_secs(3);
+    const HDR: u32 = std::mem::size_of::<WAVEHDR>() as u32;
+
+    struct Device {
+        handle: HWAVEOUT,
+        // Boxed so the driver's pointers stay valid.
+        headers: Vec<Box<WAVEHDR>>,
+        data: Vec<Box<[i16; FRAMES]>>,
+        submitted: [bool; BUFFERS],
+    }
+
     pub struct Out {
-        cache: HashMap<(usize, u8), &'static [u8]>,
+        sounds: Vec<Vec<f32>>,
+        /// Playing: (sound, position, gain).
+        voices: Vec<(usize, usize, f32)>,
+        device: Option<Device>,
+        quiet_since: Instant,
     }
 
     impl Out {
         pub fn new() -> Self {
             Self {
-                cache: HashMap::new(),
+                sounds: Sound::ALL.iter().map(|s| synth(*s)).collect(),
+                voices: Vec::new(),
+                device: None,
+                quiet_since: Instant::now(),
             }
         }
 
         pub fn play(&mut self, sound: Sound, volume: u8) {
-            let step = volume.min(100) / 5 * 5;
-            let bytes = *self
-                .cache
-                .entry((sound.index(), step))
-                .or_insert_with(|| Box::leak(wav(&synth(sound), gain_of(step)).into_boxed_slice()));
-            // SAFETY: `bytes` is a complete WAV image that is never freed.
-            unsafe {
-                PlaySoundW(
-                    bytes.as_ptr().cast(),
-                    std::ptr::null_mut(),
-                    SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
-                );
+            if self.device.is_none() {
+                self.device = open();
             }
+            // The same sound again (ratchet teeth): let the old one fade
+            // under it rather than pile up.
+            self.voices.retain(|v| v.0 != sound.index() || v.1 > 400);
+            self.voices.push((sound.index(), 0, gain_of(volume)));
+            self.pump();
+        }
+
+        /// Keep the stream fed. True while it needs feeding.
+        pub fn pump(&mut self) -> bool {
+            let Some(mut dev) = self.device.take() else {
+                return false;
+            };
+            for b in 0..BUFFERS {
+                // WAVEHDR is packed, so read the flags through a raw pointer.
+                // The driver sets WHDR_DONE from its own thread.
+                let p = &raw const dev.headers[b].dwFlags;
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+                // SAFETY: points into a live header.
+                let flags = unsafe { p.read_unaligned() };
+                if dev.submitted[b] && flags & WHDR_DONE == 0 {
+                    continue;
+                }
+                self.mix(&mut dev.data[b]);
+                // SAFETY: a prepared header over a buffer that outlives it.
+                unsafe { waveOutWrite(dev.handle, &mut *dev.headers[b], HDR) };
+                dev.submitted[b] = true;
+            }
+            if !self.voices.is_empty() {
+                self.quiet_since = Instant::now();
+            }
+            if self.quiet_since.elapsed() >= IDLE_CLOSE {
+                close(dev);
+                return false;
+            }
+            self.device = Some(dev);
+            true
+        }
+
+        fn mix(&mut self, out: &mut [i16; FRAMES]) {
+            let mut acc = [0.0f32; FRAMES];
+            for (idx, pos, gain) in self.voices.iter_mut() {
+                let src = &self.sounds[*idx];
+                let n = FRAMES.min(src.len().saturating_sub(*pos));
+                for (a, s) in acc.iter_mut().zip(&src[*pos..*pos + n]) {
+                    *a += s * *gain;
+                }
+                *pos += FRAMES;
+            }
+            let sounds = &self.sounds;
+            self.voices.retain(|v| v.1 < sounds[v.0].len());
+            for (o, a) in out.iter_mut().zip(acc) {
+                // Soft limit, so overlaps never crackle.
+                let v = a / (1.0 + a.abs() * 0.3);
+                *o = (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            }
+        }
+    }
+
+    impl Drop for Out {
+        fn drop(&mut self) {
+            if let Some(dev) = self.device.take() {
+                close(dev);
+            }
+        }
+    }
+
+    fn open() -> Option<Device> {
+        let fmt = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            nChannels: 1,
+            nSamplesPerSec: RATE,
+            nAvgBytesPerSec: RATE * 2,
+            nBlockAlign: 2,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        let mut handle: HWAVEOUT = std::ptr::null_mut();
+        // SAFETY: plain FFI with valid pointers.
+        let r = unsafe { waveOutOpen(&mut handle, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) };
+        if r != 0 {
+            tracing::warn!("ui sounds: waveOutOpen failed ({r})");
+            return None;
+        }
+        let mut data: Vec<Box<[i16; FRAMES]>> =
+            (0..BUFFERS).map(|_| Box::new([0i16; FRAMES])).collect();
+        let mut headers = Vec::with_capacity(BUFFERS);
+        for d in data.iter_mut() {
+            let mut h = Box::new(WAVEHDR {
+                lpData: d.as_mut_ptr().cast(),
+                dwBufferLength: (FRAMES * 2) as u32,
+                ..Default::default()
+            });
+            // SAFETY: header and buffer live until `close`.
+            unsafe { waveOutPrepareHeader(handle, &mut *h, HDR) };
+            headers.push(h);
+        }
+        Some(Device {
+            handle,
+            headers,
+            data,
+            submitted: [false; BUFFERS],
+        })
+    }
+
+    fn close(mut dev: Device) {
+        // SAFETY: reset returns every buffer before they are unprepared.
+        unsafe {
+            waveOutReset(dev.handle);
+            for h in dev.headers.iter_mut() {
+                waveOutUnprepareHeader(dev.handle, &mut **h, HDR);
+            }
+            waveOutClose(dev.handle);
         }
     }
 }
@@ -497,6 +718,10 @@ mod backend {
             });
         }
 
+        pub fn pump(&mut self) -> bool {
+            false
+        }
+
         pub fn play(&mut self, sound: Sound, volume: u8) {
             if !self.tried {
                 self.init();
@@ -535,9 +760,13 @@ mod backend {
             Self
         }
 
+        pub fn pump(&mut self) -> bool {
+            false
+        }
+
         pub fn play(&mut self, _sound: Sound, _volume: u8) {
-            // Still build every sound, so tests cover the synthesis.
-            let _ = (super::synth, super::wav, super::gain_of, Sound::index);
+            // Keeps the synthesis compiled (and tested) here too.
+            let _ = (super::synth, super::gain_of, Sound::index);
         }
     }
 }
@@ -550,7 +779,7 @@ mod tests {
     fn sounds_are_short_and_well_formed() {
         for s in Sound::ALL {
             let v = synth(s);
-            assert!(!v.is_empty() && v.len() < 2 * RATE as usize, "{s:?}");
+            assert!(!v.is_empty() && v.len() < 3 * RATE as usize, "{s:?}");
             assert!(v.iter().all(|x| x.is_finite()), "{s:?}");
         }
         let w = wav(&synth(Sound::Move), 0.5);
