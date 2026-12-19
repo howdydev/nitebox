@@ -292,6 +292,10 @@ pub struct Playback {
     pub android_player: AndroidPlayer,
     /// Night mode: even out loud and quiet sounds (dynamic range compression).
     pub night_mode: bool,
+    /// Dialogue boost: lift voices over music and effects.
+    pub dialogue_boost: bool,
+    /// A notice when a new episode of a followed show is out.
+    pub new_episode_reminders: bool,
 }
 
 /// Android's playback engine.
@@ -320,6 +324,8 @@ impl Default for Playback {
             pause_on_minimize: true,
             android_player: AndroidPlayer::Exo,
             night_mode: false,
+            dialogue_boost: false,
+            new_episode_reminders: true,
         }
     }
 }

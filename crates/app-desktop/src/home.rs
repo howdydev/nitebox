@@ -14,19 +14,21 @@ use std::sync::mpsc;
 pub const NAV_LANE: usize = 0;
 pub const HERO_LANE: usize = 1;
 pub const FIRST_ROW_LANE: usize = 2;
-pub const TABS: [&str; 6] = [
+pub const TABS: [&str; 7] = [
     "Home",
     "Discover",
     "Movies",
     "Series",
+    "Calendar",
     "Watchlist",
     "Library",
 ];
 pub const TAB_DISCOVER: usize = 1;
 pub const TAB_MOVIES: usize = 2;
 pub const TAB_SERIES: usize = 3;
-pub const TAB_WATCHLIST: usize = 4;
-pub const TAB_LIBRARY: usize = 5;
+pub const TAB_CALENDAR: usize = 4;
+pub const TAB_WATCHLIST: usize = 5;
+pub const TAB_LIBRARY: usize = 6;
 /// Nav bar buttons after the tabs: search, Surprise me, fullscreen (not on
 /// Android, which is always fullscreen), settings.
 const TV: bool = cfg!(target_os = "android");
@@ -227,6 +229,8 @@ pub struct Home {
     /// Genre preset for each shown row's "See all" (genre rows on Movies
     /// and Series).
     row_genres: Vec<Option<String>>,
+    /// The Calendar tab: episodes of followed shows by air day.
+    calendar_rows: Vec<Row>,
 }
 
 pub const EXTRA_ID_BASE: u32 = 1_000_000;
@@ -274,6 +278,7 @@ impl Home {
             extra_items: Vec::new(),
             sources: Vec::new(),
             row_genres: Vec::new(),
+            calendar_rows: Vec::new(),
         };
         h.full_rows = catalog.rows.clone();
         let catalog = Catalog {
@@ -430,12 +435,18 @@ impl Home {
                                 item,
                                 progress: None,
                                 episode: None,
+                                ..Default::default()
                             })
                             .collect(),
                     });
                     genres.push(source.map(|_| genre));
                 }
                 (preview(rows), genres)
+            }
+            TAB_CALENDAR => {
+                let rows = self.calendar_rows.clone();
+                let n = rows.len();
+                (rows, vec![None; n])
             }
             TAB_WATCHLIST => {
                 // Watchlist page: series and movies saved by the user,
@@ -454,6 +465,7 @@ impl Home {
                             item,
                             progress: None,
                             episode: None,
+                            ..Default::default()
                         })
                         .collect()
                 };
@@ -513,6 +525,7 @@ impl Home {
                             item,
                             progress: None,
                             episode: None,
+                            ..Default::default()
                         })
                         .collect::<Vec<_>>()
                 };
@@ -576,6 +589,8 @@ impl Home {
                 } else {
                     "Your watchlist is empty. Add titles from a poster's ⋯ menu or a title's page."
                 }
+            } else if empty && tab == TAB_CALENDAR {
+                "No upcoming episodes. Watch a series or add one to your Watchlist, and its new episodes will show up here."
             } else if empty && tab == TAB_LIBRARY {
                 "Your library is empty. Add titles to your Watchlist from a poster's menu or a title's page, and what you start watching will show up here."
             } else if empty {
@@ -594,6 +609,8 @@ impl Home {
         self.sources = sources;
         self.full_rows = catalog.rows.clone();
         self.row_genres.clear();
+        // Card ids change with every catalog: the calendar follows shortly.
+        self.calendar_rows.clear();
         let catalog = Catalog {
             rows: preview(catalog.rows),
             ..catalog
@@ -706,6 +723,14 @@ impl Home {
             self.show_tab(ui, self.active_tab, false);
         }
         self.sync_hero(ui);
+    }
+
+    /// The Calendar tab's rows (sent after each catalog).
+    pub fn set_calendar(&mut self, ui: &AppWindow, rows: Vec<Row>) {
+        self.calendar_rows = rows;
+        if self.active_tab == TAB_CALENDAR {
+            self.show_tab(ui, TAB_CALENDAR, false);
+        }
     }
 
     pub fn toggle_list(&mut self, ui: &AppWindow, id: u32) {
@@ -835,6 +860,7 @@ impl Home {
                 item: id,
                 progress: None,
                 episode: None,
+                ..Default::default()
             },
             false,
         )
@@ -866,7 +892,9 @@ impl Home {
         } else {
             &self.art.poster
         };
-        let subtitle = if landscape {
+        let subtitle = if let Some(l) = &e.label {
+            l.clone()
+        } else if landscape {
             let left = e.progress.map(|p| {
                 if item.runtime_min == 0 {
                     return format!("{}% watched", (p * 100.0).round());
@@ -888,7 +916,9 @@ impl Home {
                 .collect::<Vec<_>>()
                 .join(" · ")
         };
-        let badge = if !landscape && item.year >= 2026 {
+        let badge = if let Some(b) = e.badge {
+            b
+        } else if !landscape && item.year >= 2026 {
             "NEW"
         } else {
             ""

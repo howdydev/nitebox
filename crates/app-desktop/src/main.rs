@@ -39,6 +39,7 @@ mod skipfind;
 mod sources;
 mod subcues;
 mod surprise;
+mod upcoming;
 mod update;
 
 // The Android build (crates/app-android) uses this file as its crate root.
@@ -195,6 +196,9 @@ struct App {
     crash_new: Vec<crash::Report>,
     /// The notice in the corner (crash report or update), if any.
     notice: Option<Notice>,
+    /// The new-episode reminder's text, and when it hides by itself.
+    episode_notice: (String, String),
+    episode_notice_until: Option<Instant>,
     /// "Surprise me", and whether it is open. Kept while closed so the reel
     /// carries on from where it stopped.
     surprise: Surprise,
@@ -207,6 +211,8 @@ struct App {
 enum Notice {
     Crash,
     Update,
+    /// New episodes of followed shows aired (hides by itself).
+    Episode,
 }
 
 impl App {
@@ -724,12 +730,18 @@ impl App {
                     apply_player_settings(&self.player, &new);
                     self.prefs = Prefs::of(&new);
                     if let Some(s) = self.session.as_mut()
-                        && s.adjust.night != new.playback.night_mode
+                        && (s.adjust.night != new.playback.night_mode
+                            || s.adjust.dialogue != new.playback.dialogue_boost)
                     {
                         s.adjust.night = new.playback.night_mode;
-                        let _ = self
-                            .player
-                            .set_string("af", night_af(new.playback.night_mode));
+                        s.adjust.dialogue = new.playback.dialogue_boost;
+                        let _ = self.player.set_string(
+                            "af",
+                            &session::audio_filters(
+                                new.playback.night_mode,
+                                new.playback.dialogue_boost,
+                            ),
+                        );
                     }
                     if engine {
                         let _ = self.play.send(playback::Request::Reconfigure);
@@ -911,6 +923,122 @@ impl App {
         }
     }
 
+    /// The mpv `af` list for the session's (else the saved) night mode and
+    /// dialogue boost.
+    fn audio_filters(&self) -> String {
+        match &self.session {
+            Some(s) => session::audio_filters(s.adjust.night, s.adjust.dialogue),
+            None => {
+                let p = &self.services.settings().playback;
+                session::audio_filters(p.night_mode, p.dialogue_boost)
+            }
+        }
+    }
+
+    /// The series playing now (its add-on id), not for trailers or films.
+    fn playing_show(&self) -> Option<String> {
+        let s = self.session.as_ref()?;
+        if s.trailer {
+            return None;
+        }
+        let item = self.home.item(self.playing_item)?;
+        match (&item.kind, &item.source) {
+            (catalog::Kind::Series { .. }, Some((_, id))) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Before a file loads: the languages remembered for this show, else the
+    /// ones from Settings (undoing the last show's).
+    fn apply_show_languages(&self) {
+        let remembered = self.playing_show().and_then(|id| {
+            let lib = self.services.library.as_ref()?;
+            let (a, s) = show_languages_kv(&id);
+            let prefs = ShowLanguages {
+                audio: lib.kv_get(&a).ok().flatten(),
+                subtitles: lib.kv_get(&s).ok().flatten(),
+            };
+            (prefs != ShowLanguages::default()).then_some(prefs)
+        });
+        for (k, v) in language_opts(&self.services.settings(), remembered.as_ref()) {
+            if let Err(e) = self.player.set_string(k, &v) {
+                tracing::debug!("mpv {k}={v}: {e}");
+            }
+        }
+    }
+
+    /// The user picked an audio (`audio`) or subtitle track while watching a
+    /// series: remember its language for the show's next episodes.
+    fn remember_show_language(&self, audio: bool, track: Option<i64>) {
+        let Some(id) = self.playing_show() else {
+            return;
+        };
+        let Some(lib) = self.services.library.as_ref() else {
+            return;
+        };
+        let lang = match track {
+            None if !audio => Some("off".to_owned()),
+            None => None,
+            Some(t) => self
+                .player
+                .tracks()
+                .into_iter()
+                .find(|x| {
+                    x.id == t
+                        && x.kind
+                            == if audio {
+                                TrackKind::Audio
+                            } else {
+                                TrackKind::Subtitle
+                            }
+                })
+                .and_then(|x| x.lang)
+                .map(|l| l.trim().to_lowercase())
+                .filter(|l| !l.is_empty() && l != "und"),
+        };
+        let Some(lang) = lang else { return };
+        let (a, s) = show_languages_kv(&id);
+        if let Err(e) = lib.kv_set(if audio { &a } else { &s }, &lang) {
+            tracing::warn!("show languages: {e}");
+        }
+    }
+
+    /// After the calendar loads: a corner notice when episodes of followed
+    /// shows aired since the last reminder (once per day's episodes).
+    fn episode_reminder(&mut self, ui: &AppWindow, entries: &[upcoming::CalendarEntry]) {
+        let Some(lib) = self.services.library.as_ref() else {
+            return;
+        };
+        let today = upcoming::today();
+        let last = lib
+            .kv_get(upcoming::REMINDED_KV)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok());
+        // First run: only what aired today, not the whole past week.
+        let last = last.unwrap_or(today - 1);
+        if last >= today {
+            return;
+        }
+        let reminder = upcoming::reminder(entries, last, today);
+        if let Err(e) = lib.kv_set(upcoming::REMINDED_KV, &today.to_string()) {
+            tracing::warn!("calendar reminder: {e}");
+        }
+        let Some((title, body)) = reminder else {
+            return;
+        };
+        if !self.services.settings().playback.new_episode_reminders
+            || self.notice.is_some()
+            || self.session.is_some()
+        {
+            return;
+        }
+        self.episode_notice = (title, body);
+        self.episode_notice_until = Some(Instant::now() + Duration::from_secs(15));
+        self.notice = Some(Notice::Episode);
+        self.render_notice(ui);
+    }
+
     /// Show (or hide) the corner notice.
     fn render_notice(&self, ui: &AppWindow) {
         let (title, body, buttons): (String, String, &[&str]) = match self.notice {
@@ -932,6 +1060,11 @@ impl App {
                 update::Status::Failed(e) => ("Update failed".into(), e.clone(), &["Close"]),
                 _ => (String::new(), String::new(), &[]),
             },
+            Some(Notice::Episode) => (
+                self.episode_notice.0.clone(),
+                self.episode_notice.1.clone(),
+                &["Calendar", "Dismiss"],
+            ),
             None => (String::new(), String::new(), &[]),
         };
         ui.set_notice_open(!title.is_empty());
@@ -959,6 +1092,13 @@ impl App {
                 self.open_about(ui, settings_page::AboutDialog::Crash);
             }
             (Some(Notice::Crash), _) => self.crash_action(C::Dismiss),
+            (Some(Notice::Episode), 0) => {
+                self.notice = None;
+                self.episode_notice_until = None;
+                if self.session.is_none() && self.settings.is_none() {
+                    self.home.show_tab(ui, home::TAB_CALENDAR, false);
+                }
+            }
             (Some(Notice::Update), 0)
                 if matches!(self.update_status, update::Status::Available(_)) =>
             {
@@ -1500,6 +1640,7 @@ impl App {
             autoplay_next: p.autoplay_next,
             countdown: f64::from(p.autoplay_countdown_secs),
             night_mode: p.night_mode,
+            dialogue_boost: p.dialogue_boost,
             sub_size_pct: settings_page::sub_size_pct(
                 self.services.settings().subtitles.style.font_size,
             ),
@@ -1519,14 +1660,18 @@ impl App {
                 let r = match e {
                     Effect::SetSpeed(v) => self.player.set_speed(v),
                     Effect::SetProp(k, v) => self.player.set_string(k, &v),
-                    Effect::SetNightMode(on) => self.player.set_string("af", night_af(on)),
                     _ => Ok(()),
                 };
                 if let Err(e) = r {
                     tracing::debug!("{e}");
                 }
             }
+            let af = session::audio_filters(s.adjust.night, s.adjust.dialogue);
+            if let Err(e) = self.player.set_string("af", &af) {
+                tracing::debug!("{e}");
+            }
         }
+        self.apply_show_languages();
         self.loaded = false;
         self.load_started = Some(Instant::now());
         self.subs_searched = false;
@@ -3697,8 +3842,14 @@ impl App {
                         Ok(())
                     }
                 }
-                Effect::SetAudioTrack(id) => self.player.set_audio_track(id),
-                Effect::SetSubtitleTrack(id) => self.player.set_subtitle_track(id),
+                Effect::SetAudioTrack(id) => {
+                    self.remember_show_language(true, id);
+                    self.player.set_audio_track(id)
+                }
+                Effect::SetSubtitleTrack(id) => {
+                    self.remember_show_language(false, id);
+                    self.player.set_subtitle_track(id)
+                }
                 Effect::SetProp(k, v) => self.player.set_string(k, &v),
                 Effect::SetNightMode(on) => {
                     // Remember it for next time (Settings > Audio & subtitles).
@@ -3706,7 +3857,14 @@ impl App {
                         self.services
                             .update_settings(|s| s.playback.night_mode = on);
                     }
-                    self.player.set_string("af", night_af(on))
+                    self.player.set_string("af", &self.audio_filters())
+                }
+                Effect::SetDialogueBoost(on) => {
+                    if self.services.settings().playback.dialogue_boost != on {
+                        self.services
+                            .update_settings(|s| s.playback.dialogue_boost = on);
+                    }
+                    self.player.set_string("af", &self.audio_filters())
                 }
                 Effect::SetPip(on) => {
                     self.set_pip(ui, on);
@@ -3758,6 +3916,13 @@ impl App {
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
         let Some(ui) = self.ui() else { return };
+        if self.episode_notice_until.is_some_and(|t| now >= t) {
+            self.episode_notice_until = None;
+            if self.notice == Some(Notice::Episode) {
+                self.notice = None;
+                self.render_notice(&ui);
+            }
+        }
         if self.surprise_open && self.surprise.settle() {
             self.render_surprise(&ui);
             self.surprise_backdrop(&ui);
@@ -4014,6 +4179,10 @@ impl App {
                 self.home.set_mode(ui, Mode::Empty);
             }
             Event::MyList(ids) => self.home.set_my_list(ui, ids),
+            Event::Calendar(rows, entries) => {
+                self.home.set_calendar(ui, rows);
+                self.episode_reminder(ui, &entries);
+            }
             Event::Home(catalog, sources) => {
                 ui.set_install_busy(false);
                 ui.set_install_message(SharedString::new());
@@ -4228,6 +4397,7 @@ impl App {
                         "Subtitle delay" => "Sub delay",
                         "Audio delay" => "Audio delay",
                         "Night mode" => "Night mode",
+                        "Dialogue boost" => "Dialogue",
                         _ => "Zoom",
                     },
                     value,
@@ -4610,6 +4780,8 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         crash_dir: crash_dir.clone(),
         crash_new: crash::pending(&crash_dir),
         notice: None,
+        episode_notice: (String::new(), String::new()),
+        episode_notice_until: None,
         surprise: Surprise::new(),
         surprise_open: false,
         surprise_cards: surprise_cards.clone(),
@@ -5428,11 +5600,6 @@ fn render_profile_badge(ui: &AppWindow, services: &Services) {
     hb.set_profile_kids(p.kids);
 }
 
-/// mpv `af` value for night mode on / off.
-fn night_af(on: bool) -> &'static str {
-    if on { session::NIGHT_FILTER } else { "" }
-}
-
 /// The window before picture-in-picture.
 #[derive(Debug, Clone, Copy)]
 struct PipRestore {
@@ -5532,26 +5699,7 @@ fn apply_player_settings(player: &engine::Engine, settings: &mp_core::settings::
     if let Some(f) = &st.font {
         opts.push(("sub-font", f.clone()));
     }
-    let langs = &settings.languages;
-    // No audio preference saved (older settings): English, as the
-    // Settings screen shows.
-    let audio = if langs.audio.is_empty() {
-        vec!["en".to_owned()]
-    } else {
-        langs.audio.clone()
-    };
-    opts.push(("alang", settings_page::mpv_langs(&audio)));
-    if !langs.subtitles.is_empty() {
-        opts.push(("slang", settings_page::mpv_langs(&langs.subtitles)));
-    }
-    opts.push((
-        "sid",
-        if settings.subtitles.auto_enable {
-            "auto".into()
-        } else {
-            "no".into()
-        },
-    ));
+    opts.extend(language_opts(settings, None));
     for (k, v) in opts {
         if let Err(e) = player.set_string(k, &v) {
             tracing::debug!("mpv {k}={v}: {e}");
@@ -5580,4 +5728,65 @@ fn codec_name(c: &str) -> String {
         other => return other.to_uppercase(),
     }
     .to_owned()
+}
+
+/// Audio and subtitle language for one show, remembered when the user picks
+/// a track while watching it (library key/value, per profile).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ShowLanguages {
+    /// Audio language code, as the file names it.
+    audio: Option<String>,
+    /// Subtitle language code, or "off".
+    subtitles: Option<String>,
+}
+
+/// Library keys for a show's remembered (audio, subtitle) language.
+fn show_languages_kv(show_id: &str) -> (String, String) {
+    (
+        format!("showlang.audio:{show_id}"),
+        format!("showlang.subs:{show_id}"),
+    )
+}
+
+/// mpv `alang` / `slang` / `sid` from Settings, with a show's remembered
+/// languages first.
+fn language_opts(
+    settings: &mp_core::settings::Settings,
+    show: Option<&ShowLanguages>,
+) -> Vec<(&'static str, String)> {
+    let langs = &settings.languages;
+    // No audio preference saved (older settings): English, as the
+    // Settings screen shows.
+    let mut audio = if langs.audio.is_empty() {
+        vec!["en".to_owned()]
+    } else {
+        langs.audio.clone()
+    };
+    let mut subs = langs.subtitles.clone();
+    let mut sid = if settings.subtitles.auto_enable {
+        "auto"
+    } else {
+        "no"
+    };
+    if let Some(show) = show {
+        if let Some(a) = &show.audio {
+            audio.retain(|l| l != a);
+            audio.insert(0, a.clone());
+        }
+        match show.subtitles.as_deref() {
+            Some("off") => sid = "no",
+            Some(l) => {
+                subs.retain(|x| x != l);
+                subs.insert(0, l.to_owned());
+                sid = "auto";
+            }
+            None => {}
+        }
+    }
+    let mut opts = vec![("alang", settings_page::mpv_langs(&audio))];
+    if !subs.is_empty() {
+        opts.push(("slang", settings_page::mpv_langs(&subs)));
+    }
+    opts.push(("sid", sid.to_owned()));
+    opts
 }

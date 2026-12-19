@@ -32,6 +32,8 @@ pub enum Command {
     /// Subtitles 0.1 s earlier / later (G / H).
     SubEarlier,
     SubLater,
+    /// Dialogue boost on / off (D).
+    DialogueBoost,
     /// Options for the focused item (context menu). Play / pause in the player.
     Menu,
 }
@@ -58,6 +60,7 @@ impl From<NavKey> for Command {
             NavKey::Pip => Self::Pip,
             NavKey::SubEarlier => Self::SubEarlier,
             NavKey::SubLater => Self::SubLater,
+            NavKey::Dialogue => Self::DialogueBoost,
             NavKey::Menu => Self::Menu,
         }
     }

@@ -176,6 +176,18 @@ pub enum ContinueKind {
     NextUp { after: VideoRef },
 }
 
+/// A series the user follows: watched at least one episode of, or saved to
+/// their library. Smart continue watching and the calendar start here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FollowedSeries {
+    pub item: ItemMeta,
+    /// The latest finished episode, with when it was finished.
+    pub last: Option<(VideoRef, i64)>,
+    /// Removed from continue watching at this time.
+    pub dismissed_at: Option<i64>,
+    pub in_library: bool,
+}
+
 /// Library listing order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LibrarySort {

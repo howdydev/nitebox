@@ -149,6 +149,10 @@ pub enum Event {
     /// My List from the library (item ids in the home catalog), sent right
     /// after `Home`.
     MyList(Vec<u32>),
+    /// Upcoming and recent episodes of followed shows, sent after `MyList`:
+    /// the Calendar tab's rows (items in the home catalog) and the episodes
+    /// behind them (for the new-episode reminder).
+    Calendar(Vec<catalog::Row>, Vec<crate::upcoming::CalendarEntry>),
     Installed {
         name: String,
     },
@@ -956,22 +960,84 @@ impl Worker {
             .iter()
             .map(ContinueEntry::from_library)
             .collect();
-        // "Next episode" entries: find the real next episode (cached meta);
-        // drop the ones whose series has no next episode yet.
-        let resume: Vec<ContinueEntry> =
-            futures_util::future::join_all(resume.into_iter().map(|mut c| async move {
-                if c.next_after.is_some() {
-                    match self.meta(&c.meta.kind, &c.meta.id).await {
-                        Ok(m) if !c.resolve_next(&m) => return None,
-                        _ => {}
-                    }
-                }
-                Some(c)
+        // Smart continue watching: "next episode" entries get the real next
+        // episode that is out (cached meta); shows with nothing new to
+        // watch drop off. A followed show whose new episode came out after
+        // the user caught up (or removed it from the row) comes back with
+        // a "New episode" badge, at the front.
+        let today = crate::upcoming::today();
+        let followed = self
+            .library
+            .as_ref()
+            .and_then(|l| {
+                l.followed_series(crate::upcoming::MAX_FOLLOWED)
+                    .map_err(|e| tracing::warn!("followed series: {e}"))
+                    .ok()
+            })
+            .unwrap_or_default();
+        let mut want: Vec<(String, String)> = resume
+            .iter()
+            .filter(|c| c.next_after.is_some())
+            .map(|c| (c.meta.kind.clone(), c.meta.id.clone()))
+            .collect();
+        for f in &followed {
+            if !want.iter().any(|(_, id)| *id == f.item.id) {
+                want.push((f.item.kind.clone(), f.item.id.clone()));
+            }
+        }
+        let metas: std::collections::HashMap<String, MetaItem> =
+            futures_util::future::join_all(want.into_iter().map(|(kind, id)| async move {
+                let m = self.meta(&kind, &id).await.ok()?;
+                Some((id, m))
             }))
             .await
             .into_iter()
             .flatten()
             .collect();
+        let mut resume: Vec<ContinueEntry> = resume
+            .into_iter()
+            .filter_map(|mut c| match metas.get(&c.meta.id) {
+                Some(m) if !c.resolve_next(m, today) => None,
+                _ => Some(c),
+            })
+            .collect();
+        for f in &followed {
+            let (Some((last, at)), Some(dismissed)) = (&f.last, f.dismissed_at) else {
+                continue;
+            };
+            if resume.iter().any(|c| c.meta.id == f.item.id) {
+                continue;
+            }
+            let Some(m) = metas.get(&f.item.id) else {
+                continue;
+            };
+            let mut c = ContinueEntry::from_library(&mp_core::library::ContinueWatching {
+                item: f.item.clone(),
+                kind: mp_core::library::ContinueKind::NextUp {
+                    after: last.clone(),
+                },
+                updated_at: *at,
+            });
+            if !c.resolve_next(m, today) || !c.new_episode {
+                continue;
+            }
+            // Only an episode that came out after it was removed.
+            let out = crate::upcoming::episodes(m)
+                .into_iter()
+                .find(|e| Some((e.season, e.episode)) == c.episode)
+                .and_then(|e| e.day);
+            if out.is_some_and(|d| d > crate::upcoming::local_day(dismissed)) {
+                resume.push(c);
+            }
+        }
+        // New episodes first, the rest as before (most recent first).
+        resume.sort_by_key(|c| !c.new_episode);
+        resume.truncate(catalog::MAX_ROW_LEN);
+        let shows: Vec<(mp_core::library::ItemMeta, MetaItem)> = followed
+            .iter()
+            .filter_map(|f| Some((f.item.clone(), metas.get(&f.item.id)?.clone())))
+            .collect();
+        let calendar = crate::upcoming::calendar(&shows, today);
         let catalog = Catalog::from_parts(
             resume,
             pages
@@ -1015,6 +1081,45 @@ impl Worker {
             })
             .collect();
 
+        // The calendar's shows join the catalog too, one row per group
+        // ("Today", "This week"...).
+        let mut calendar_rows: Vec<catalog::Row> = crate::upcoming::GROUPS
+            .iter()
+            .map(|t| catalog::Row {
+                title: (*t).to_owned(),
+                style: catalog::RowStyle::Landscape,
+                entries: Vec::new(),
+                source: None,
+            })
+            .collect();
+        for e in &calendar {
+            let m = e.show.clone();
+            let item = catalog.intern(mp_core::addons::MetaPreview {
+                id: m.id,
+                type_: m.kind,
+                name: m.name,
+                poster: m.poster,
+                poster_shape: None,
+                description: None,
+                release_info: m.year,
+                imdb_rating: None,
+                genres: Vec::new(),
+                background: m.background,
+                logo: None,
+                runtime: None,
+            });
+            let row = &mut calendar_rows[crate::upcoming::group(e.day, today)];
+            if row.entries.len() < catalog::MAX_ROW_LEN {
+                row.entries.push(catalog::Entry {
+                    item,
+                    episode: Some((e.season, e.episode)),
+                    label: Some(e.label(today)),
+                    ..Default::default()
+                });
+            }
+        }
+        calendar_rows.retain(|r| !r.entries.is_empty());
+
         // Poster jobs in row order, so the visible rows fill in first.
         let mut seen = std::collections::HashSet::new();
         let jobs: Vec<(u32, String)> = catalog
@@ -1022,6 +1127,11 @@ impl Worker {
             .iter()
             .flat_map(|r| r.entries.iter().map(|e| e.item))
             .chain(my_list.iter().copied())
+            .chain(
+                calendar_rows
+                    .iter()
+                    .flat_map(|r| r.entries.iter().map(|e| e.item)),
+            )
             .filter(|id| seen.insert(*id))
             .filter_map(|id| {
                 catalog
@@ -1038,11 +1148,14 @@ impl Worker {
         // Continue watching cards are 16:9: the title's backdrop, or (for
         // entries saved without one) the backdrop from the add-on meta,
         // else the poster.
+        let mut thumb_seen = std::collections::HashSet::new();
         let thumb_jobs: Vec<CardThumbJob> = catalog
             .rows
             .iter()
+            .chain(calendar_rows.iter())
             .filter(|r| r.style == catalog::RowStyle::Landscape)
             .flat_map(|r| r.entries.iter().map(|e| e.item))
+            .filter(|id| thumb_seen.insert(*id))
             .filter_map(|id| catalog.item(id))
             .map(|i| {
                 (
@@ -1053,7 +1166,10 @@ impl Worker {
                 )
             })
             .collect();
-        if !send(Event::Home(catalog, sources)) || !send(Event::MyList(my_list)) {
+        if !send(Event::Home(catalog, sources))
+            || !send(Event::MyList(my_list))
+            || !send(Event::Calendar(calendar_rows, calendar))
+        {
             return;
         }
         let w = self.clone();
