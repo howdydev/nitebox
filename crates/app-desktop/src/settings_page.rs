@@ -43,6 +43,9 @@ pub enum RowId {
     NightMode,
     DialogueBoost,
     EpisodeReminders,
+    /// Interface sounds on / off, and how loud (see sounds.rs).
+    UiSounds,
+    UiSoundVolume,
     SubAuto,
     SubLanguage,
     SubSize,
@@ -362,6 +365,8 @@ pub enum LocalAction {
 }
 
 const COUNTDOWNS: &[u32] = &[5, 10, 15, 20, 30];
+/// Interface sound volume steps, percent.
+const UI_SOUND_VOLUMES: &[u8] = &[20, 40, 60, 80, 100];
 
 /// Subtitle background: label, border style, mpv colour (`#AARRGGBB`).
 const SUB_BACKS: &[(&str, SubtitleBorder, &str)] = &[
@@ -807,6 +812,8 @@ impl SettingsPage {
                 (RowId::SubStyle, ""),
                 (RowId::SubColor, ""),
                 (RowId::SubPosition, ""),
+                (RowId::UiSounds, "Interface sounds"),
+                (RowId::UiSoundVolume, ""),
             ],
             Section::Play => {
                 let mut rows = vec![(RowId::PlayLink, "")];
@@ -1063,6 +1070,15 @@ impl SettingsPage {
                 s.playback.dialogue_boost,
                 "Lifts voices above music and effects. Also in the player: press D",
             ),
+            RowId::UiSounds => switch(
+                "Interface sounds",
+                crate::sounds::enabled(s),
+                "Soft ticks and clicks as you move around. Never during a video",
+            ),
+            RowId::UiSoundVolume => {
+                let v = format!("{}%", s.interface.sound_volume);
+                choice("Sound volume", &v, "How loud the interface sounds are")
+            }
             RowId::EpisodeReminders => switch(
                 "New episode reminders",
                 s.playback.new_episode_reminders,
@@ -2319,6 +2335,14 @@ impl SettingsPage {
             RowId::DialogueBoost => s.playback.dialogue_boost = !s.playback.dialogue_boost,
             RowId::EpisodeReminders => {
                 s.playback.new_episode_reminders = !s.playback.new_episode_reminders
+            }
+            RowId::UiSounds => s.interface.sounds = Some(!crate::sounds::enabled(s)),
+            RowId::UiSoundVolume => {
+                let i = nearest(
+                    UI_SOUND_VOLUMES.iter().map(|&v| u32::from(v)),
+                    u32::from(s.interface.sound_volume),
+                );
+                s.interface.sound_volume = UI_SOUND_VOLUMES[wrap(i, dir, UI_SOUND_VOLUMES.len())];
             }
             RowId::Discord => s.integrations.discord_presence = !s.integrations.discord_presence,
             RowId::UpdateOnStart => s.updates.check_on_start = !s.updates.check_on_start,

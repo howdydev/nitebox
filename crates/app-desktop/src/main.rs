@@ -31,6 +31,7 @@ mod menu;
 mod modal_tick;
 mod perf;
 mod playback;
+mod profiles;
 mod search;
 mod seek_preview;
 mod sentry;
@@ -38,9 +39,9 @@ mod services;
 mod session;
 mod settings_page;
 mod skipfind;
+mod sounds;
 mod sources;
 mod subcues;
-mod profiles;
 mod surprise;
 #[cfg(windows)]
 mod trailer_web;
@@ -60,6 +61,7 @@ use menu::{Menu, MenuAction, MenuOutcome, MenuState};
 use mp_core::player::{GlRenderer, LoadOptions, Player, TrackInfo, TrackKind};
 use mp_core::subtitles::Language;
 use playback::EpisodePick;
+use profiles::{ProfilePage, ProfilesAction};
 use search::{Search, SearchAction, Status};
 use seek_preview::SeekPreviews;
 use services::Services;
@@ -70,7 +72,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use profiles::{ProfilePage, ProfilesAction};
 use surprise::{Surprise, SurpriseAction};
 
 slint::include_modules!();
@@ -256,13 +257,25 @@ impl App {
         if cmd != Command::Back {
             android::cancel_exit_prompt();
         }
+        let before = self.focus_key();
+        let was_playing = self.session.is_some();
         let handled = self.command_inner(cmd);
+        if !was_playing && self.session.is_none() {
+            sounds::after_command(cmd, self.focus_key() != before, handled);
+        }
         if let Some(ui) = self.ui() {
             let g = ui.global::<FocusState>();
             g.set_pointer_mode(false);
             g.set_key_seq(g.get_key_seq().wrapping_add(1));
         }
         handled
+    }
+
+    /// Where focus is now (for the UI sounds: did a key move it?).
+    fn focus_key(&self) -> Option<(FocusScopeId, i32, i32, bool)> {
+        let ui = self.ui()?;
+        let g = ui.global::<FocusState>();
+        Some((g.get_scope(), g.get_lane(), g.get_col(), g.get_active()))
     }
 
     fn command_inner(&mut self, cmd: Command) -> bool {
@@ -408,6 +421,9 @@ impl App {
 
     fn click(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
+        if self.session.is_none() {
+            sounds::play(sounds::Sound::Select);
+        }
         if let Some(p) = self.profiles.as_mut().filter(|_| self.session.is_none()) {
             if scope == FocusScopeId::Profiles {
                 let ps = self.services.settings().profiles;
@@ -3102,6 +3118,7 @@ impl App {
             return;
         }
         self.surprise.stop();
+        sounds::stop_spin();
         let mut v = ui.get_surprise();
         v.open = false;
         ui.set_surprise(v);
@@ -4169,7 +4186,9 @@ impl App {
                 self.render_notice(&ui);
             }
         }
+        sounds::set_quiet(self.session.is_some());
         if self.surprise_open && self.surprise.release() {
+            sounds::spin(surprise::SPIN, self.surprise.travel());
             self.render_surprise(&ui);
         }
         if self.surprise_open && self.surprise.settle() {
@@ -6057,6 +6076,8 @@ struct Prefs {
 
 impl Prefs {
     fn of(s: &mp_core::settings::Settings) -> Self {
+        // Every settings change passes through here.
+        sounds::configure(s);
         Self {
             pause_on_minimize: s.playback.pause_on_minimize,
             discord: s.integrations.discord_presence,

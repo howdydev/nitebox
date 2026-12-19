@@ -300,9 +300,7 @@ impl ProfilePage {
                     .enumerate()
                     .map(|(i, p)| color_of(p, i))
                     .collect();
-                let color = (0..COLORS as u8)
-                    .find(|c| !used.contains(c))
-                    .unwrap_or(0);
+                let color = (0..COLORS as u8).find(|c| !used.contains(c)).unwrap_or(0);
                 (
                     Edit {
                         id: None,
