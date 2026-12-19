@@ -164,6 +164,8 @@ export component SettingsScreen inherits Rectangle {
     in property <[SettingRow]> rows;
     in property <int> focus-row;
     in property <SettingsDialog> dialog;
+    // Top of the on-screen keyboard (the window height when none is up).
+    in property <length> keyboard-top: 9999px;
     in property <bool> persistent;
     in property <string> title: "Settings";
     in-out property <string> key-text;
@@ -326,7 +328,10 @@ export component SettingsScreen inherits Rectangle {
             width: min(root.width - Space.page * 2, 760px * Theme.s);
             height: content.preferred-height;
             x: (root.width - self.width) / 2;
-            y: (root.height - self.height) / 2;
+            // Above the on-screen keyboard (TV), so the field and what is
+            // typed in it stay in view.
+            y: min((root.height - self.height) / 2, root.keyboard-top - self.height - Space.lg);
+            animate y { duration: Motion.base; easing: Motion.standard; }
             border-radius: Radius.lg;
             background: Palette.raised;
             drop-shadow-blur: Theme.lite ? 0px : 40px * Theme.s;
@@ -435,15 +440,30 @@ export component SettingsScreen inherits Rectangle {
                     height: Sizes.control;
                     border-radius: self.height / 2;
                     background: Palette.surface-hi;
-                    border-width: key-input.has-focus ? FocusRing.width : 1px;
-                    border-color: key-input.has-focus ? FocusRing.color : Palette.outline-strong;
-                    FocusScope {
+                    border-width: key-input.has-focus || field-scope.has-focus ? FocusRing.width : 1px;
+                    border-color: key-input.has-focus ? FocusRing.color : (field-scope.has-focus ? Palette.text-dim : Palette.outline-strong);
+                    field-scope := FocusScope {
                         x: Space.lg;
                         y: 0;
                         width: parent.width - Space.lg * 2;
                         height: parent.height;
                         capture-key-pressed(event) => {
                             if (event.text == Key.Escape) { SettingsBridge.close-dialog(); return accept; }
+                            // TV remote: Back, Up or Down leave the field,
+                            // which hides the on-screen keyboard; OK goes
+                            // back in, a second Back closes the dialog.
+                            if (key-input.has-focus && (event.text == Key.Back || event.text == Key.UpArrow || event.text == Key.DownArrow)) {
+                                self.focus();
+                                return accept;
+                            }
+                            if (event.text == Key.Back) { SettingsBridge.close-dialog(); return accept; }
+                            reject
+                        }
+                        key-pressed(event) => {
+                            if (!key-input.has-focus && (event.text == Key.Return || event.text == "\n")) {
+                                key-input.focus();
+                                return accept;
+                            }
                             reject
                         }
                         // Full height and centred, like the add-on URL field

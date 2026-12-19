@@ -4,12 +4,10 @@ import { Button } from "buttons.slint";
 import { Icon } from "icons.slint";
 
 // First run (no add-ons installed) and loading states of the home screen.
-// The app ships no content sources: the user adds an add-on by URL.
+// The app ships no content sources: the user adds add-ons in Settings.
 //
-// Focus: lane `lane` holds the URL field (col 0) and Install (col 1). When
-// the shared focus is on the field, it takes keyboard focus so typing,
-// Left/Right and Enter work; Up/Down/Tab/Esc are handed back to Rust
-// through HomeBridge.field-key so they still move the shared focus.
+// Focus: lane `lane` holds the Open Settings button (col 0). Add-ons are
+// added from Settings, so first run doesn't ask for a URL.
 export component EmptyState {
     in property <bool> loading;
     in property <bool> busy;
@@ -19,7 +17,6 @@ export component EmptyState {
     in property <int> lane;
     callback release-focus();
 
-    property <bool> field-focused: !root.loading && FocusState.is(FocusScopeId.home, root.lane, 0);
 
     VerticalLayout {
         alignment: center;
@@ -70,7 +67,7 @@ export component EmptyState {
                             color: Palette.accent;
                         }
                         Text {
-                            text: "Add your first add-on";
+                            text: "Welcome to Nitebox";
                             font-family: Type.family-display;
                             font-size: Type.headline;
                             font-weight: Type.heavy;
@@ -79,7 +76,7 @@ export component EmptyState {
                             wrap: word-wrap;
                         }
                         Text {
-                            text: "Nitebox comes with no add-ons and no content sources. Paste the manifest URL of a Stremio-compatible add-on you trust (it usually ends in /manifest.json). Its catalogs will appear here.";
+                            text: "Nitebox comes with no content sources. When you're ready, add a Stremio-compatible add-on you trust in Settings > Add-ons.";
                             font-family: Type.family-text;
                             font-size: Type.body;
                             color: Palette.text-dim;
@@ -87,104 +84,14 @@ export component EmptyState {
                         }
 
                         HorizontalLayout {
-                            spacing: Space.md;
-
-                            // URL field.
-                            field := Rectangle {
-                                horizontal-stretch: 1;
-                                height: Sizes.control;
-                                border-radius: self.height / 2;
-                                background: input.has-focus ? Palette.surface-hi : (field-touch.has-hover ? Palette.surface-hi : Palette.surface);
-                                border-width: root.field-focused ? FocusRing.width : 1px;
-                                border-color: root.field-focused ? FocusRing.color : (root.error ? Palette.danger : Palette.outline-strong);
-                                animate background, border-color { duration: Motion.fast; }
-
-                                field-touch := TouchArea {
-                                    mouse-cursor: text;
-                                    clicked => { FocusState.activate(FocusScopeId.home, root.lane, 0); }
-                                    pointer-event(e) => {
-                                        if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.field-focused) {
-                                            FocusState.hover(FocusScopeId.home, root.lane, 0);
-                                        }
-                                    }
-                                }
-
-                                keys := FocusScope {
-                                    x: Space.lg;
-                                    y: 0;
-                                    width: parent.width - Space.lg * 2;
-                                    height: parent.height;
-                                    property <bool> want-focus: root.field-focused;
-                                    changed want-focus => {
-                                        if (self.want-focus) {
-                                            input.focus();
-                                        } else if (input.has-focus) {
-                                            input.clear-focus();
-                                            root.release-focus();
-                                        }
-                                    }
-                                    init => {
-                                        if (self.want-focus) { input.focus(); }
-                                    }
-                                    // Navigation keys go to the shared focus
-                                    // model before the text field sees them.
-                                    capture-key-pressed(event) => {
-                                        if (event.text == Key.UpArrow) { return HomeBridge.field-key(NavKey.up) ? accept : reject; }
-                                        if (event.text == Key.DownArrow) { return HomeBridge.field-key(NavKey.down) ? accept : reject; }
-                                        if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) { return HomeBridge.field-key(NavKey.prev) ? accept : reject; }
-                                        if (event.text == Key.Tab) { return HomeBridge.field-key(NavKey.next) ? accept : reject; }
-                                        if (event.text == Key.Escape) { return HomeBridge.field-key(NavKey.back) ? accept : reject; }
-                                        // Right at the end of the text moves on to Install.
-                                        if (event.text == Key.RightArrow && input.cursor-position-byte-offset >= input.text.character-count && !event.modifiers.shift) {
-                                            return HomeBridge.field-key(NavKey.right) ? accept : reject;
-                                        }
-                                        reject
-                                    }
-
-                                    input := TextInput {
-                                        y: 0;
-                                        width: parent.width;
-                                        height: parent.height;
-                                        vertical-alignment: center;
-                                        text <=> root.url;
-                                        single-line: true;
-                                        enabled: !root.busy;
-                                        font-family: Type.family-text;
-                                        font-size: Type.label;
-                                        color: Palette.text;
-                                        selection-background-color: Palette.accent-soft;
-                                        input-type: InputType.text;
-                                        accepted => { HomeBridge.install(); }
-                                        changed has-focus => {
-                                            // Clicking into the field moves the shared focus too.
-                                            if (self.has-focus && !root.field-focused) {
-                                                FocusState.hover(FocusScopeId.home, root.lane, 0);
-                                            }
-                                        }
-                                    }
-                                    Text {
-                                        visible: root.url == "";
-                                        y: 0;
-                                        width: parent.width;
-                                        height: parent.height;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        text: "https://example.org/manifest.json";
-                                        font-family: Type.family-text;
-                                        font-size: Type.label;
-                                        color: Palette.text-mute;
-                                    }
-                                }
-                            }
-
+                            alignment: start;
                             Button {
-                                horizontal-stretch: 0;
-                                text: root.busy ? "Installing…" : "Install";
-                                icon: root.busy ? "" : "plus";
+                                text: "Open Settings";
+                                icon: "settings";
                                 kind: "primary";
-                                focused: FocusState.is(FocusScopeId.home, root.lane, 1);
-                                hovered => { FocusState.hover(FocusScopeId.home, root.lane, 1); }
-                                clicked => { FocusState.activate(FocusScopeId.home, root.lane, 1); }
+                                focused: FocusState.is(FocusScopeId.home, root.lane, 0);
+                                hovered => { FocusState.hover(FocusScopeId.home, root.lane, 0); }
+                                clicked => { FocusState.activate(FocusScopeId.home, root.lane, 0); }
                             }
                         }
 

@@ -521,6 +521,30 @@ public final class NiteboxExo {
         });
     }
 
+    /**
+     * Hide the on-screen keyboard. Slint only hides it when a focused text
+     * field loses focus; a field that is removed (a dialog closing) leaves
+     * it up with nothing to close it.
+     */
+    public static void hideKeyboard() {
+        post(() -> {
+            if (sActivity == null) {
+                return;
+            }
+            android.view.View decor = sActivity.getWindow().getDecorView();
+            android.view.inputmethod.InputMethodManager imm =
+                    (android.view.inputmethod.InputMethodManager) sActivity.getSystemService(
+                            android.content.Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(decor.getWindowToken(), 0);
+            }
+            android.view.View focused = sActivity.getCurrentFocus();
+            if (focused != null) {
+                focused.clearFocus();
+            }
+        });
+    }
+
     /** Back on the home screen: leave like the Home button does. */
     public static void moveTaskToBack() {
         post(() -> {

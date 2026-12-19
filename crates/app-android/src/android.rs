@@ -461,6 +461,10 @@ pub mod exo {
     pub fn move_task_to_back() {
         call("moveTaskToBack", "()V", &[]);
     }
+    /// Hide the on-screen keyboard (a text field went away).
+    pub fn hide_keyboard() {
+        call("hideKeyboard", "()V", &[]);
+    }
     pub fn show_exit_toast() {
         call("showExitToast", "()V", &[]);
     }

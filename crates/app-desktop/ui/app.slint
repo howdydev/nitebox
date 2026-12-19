@@ -218,6 +218,7 @@ export component AppWindow inherits Window {
             dialog: root.settings-dialog;
             persistent: root.settings-persistent;
             title: root.settings-title;
+            keyboard-top: root.virtual-keyboard-size.height > 0 ? root.virtual-keyboard-position.y : root.height;
             key-text <=> root.settings-key;
         }
 

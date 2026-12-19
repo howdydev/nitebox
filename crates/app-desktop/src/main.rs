@@ -558,7 +558,6 @@ impl App {
     fn home_action(&mut self, ui: &AppWindow, action: HomeAction) {
         match action {
             HomeAction::None => {}
-            HomeAction::Install => self.install(ui),
             HomeAction::Discover {
                 source,
                 title,
@@ -774,6 +773,9 @@ impl App {
     fn close_settings(&mut self, ui: &AppWindow) {
         if self.settings.take().is_some_and(|p| p.dialog.is_some()) {
             let _ = self.accounts.send(accounts::Request::Cancel);
+        }
+        if self.entry_dialog.take().is_some() {
+            hide_keyboard();
         }
         ui.set_settings_open(false);
         ui.set_settings_key(SharedString::new());
@@ -1607,6 +1609,11 @@ impl App {
             .map(|k| format!("{k:?}"));
         if entry != self.entry_dialog {
             ui.set_settings_key(SharedString::new());
+            // TV: the field (and its focus) went away; the keyboard doesn't
+            // go with it on its own.
+            if self.entry_dialog.is_some() {
+                hide_keyboard();
+            }
             self.entry_dialog = entry;
         }
         if let Some(t) = self
@@ -5147,6 +5154,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                 && let Some(p) = a.profiles.as_mut()
             {
                 p.name_done();
+                hide_keyboard();
                 a.render_profiles(&ui);
             }
         });
@@ -5389,6 +5397,10 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         let hb = ui.global::<HomeBridge>();
         let a = app.clone();
         hb.on_field_key(move |k| {
+            // Leaving the add-on URL field: hide the TV keyboard.
+            if matches!(k, NavKey::Back | NavKey::Up | NavKey::Down) {
+                hide_keyboard();
+            }
             a.try_borrow_mut()
                 .is_ok_and(|mut a| a.command(Command::from(k)))
         });
@@ -5828,6 +5840,13 @@ fn clock(secs: f64) -> String {
     } else {
         format!("{m}:{s:02}")
     }
+}
+
+/// Android: hide the on-screen keyboard. Slint hides it only when a
+/// focused text field loses focus, not when the field is removed.
+fn hide_keyboard() {
+    #[cfg(target_os = "android")]
+    android::exo::hide_keyboard();
 }
 
 fn plural(n: usize) -> &'static str {

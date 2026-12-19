@@ -177,8 +177,6 @@ pub enum HomeAction {
         progress: Option<f32>,
         at_pointer: bool,
     },
-    /// Install the add-on whose manifest URL is in the field.
-    Install,
     /// Open the search screen.
     Search,
     /// "Surprise me": spin for something to watch.
@@ -332,7 +330,7 @@ impl Home {
                 );
             }
             Mode::Loading => lens.push(0),
-            Mode::Empty => lens.extend([0, 2]),
+            Mode::Empty => lens.extend([0, 1]),
         }
         self.focus = FocusModel::new(lens);
         match mode {
@@ -1054,13 +1052,7 @@ impl Home {
                 tracing::info!("this tab is not implemented yet");
                 HomeAction::None
             }
-            EMPTY_LANE if self.mode == Mode::Empty => {
-                if f.col == 1 {
-                    HomeAction::Install
-                } else {
-                    HomeAction::None
-                }
-            }
+            EMPTY_LANE if self.mode == Mode::Empty => HomeAction::Settings,
             HERO_LANE => match f.col {
                 0 => HomeAction::Play {
                     item: self.hero_item,
