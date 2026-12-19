@@ -487,8 +487,13 @@ pub mod exo {
     }
 
     /// Night mode: a compressor on ExoPlayer's audio session.
-    pub fn set_night(on: bool) {
-        call("setNight", "(Z)V", &[JValue::Bool(on as u8)]);
+    /// Night mode (compressor) and dialogue boost (speech EQ).
+    pub fn set_audio_fx(night: bool, dialogue: bool) {
+        call(
+            "setAudioFx",
+            "(ZZ)V",
+            &[JValue::Bool(night as u8), JValue::Bool(dialogue as u8)],
+        );
     }
     pub fn error() -> String {
         get_string("error")

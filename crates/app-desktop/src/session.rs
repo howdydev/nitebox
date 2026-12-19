@@ -82,6 +82,23 @@ pub const NOTICE_FLASH: f64 = 1.6;
 /// mpv audio filter for night mode: a compressor tames loud peaks, then
 /// dynaudnorm lifts quiet passages (dialogue) a little.
 pub const NIGHT_FILTER: &str = "lavfi=[acompressor=threshold=0.063:ratio=4:attack=5:release=200:makeup=2,dynaudnorm=f=250:g=15:p=0.9:m=8]";
+/// mpv audio filter for dialogue boost: cut rumble and the low-mid boom
+/// that buries voices, lift the speech presence range (1-4 kHz), then a
+/// limiter so the lift never clips.
+pub const DIALOGUE_FILTER: &str = "lavfi=[highpass=f=90,equalizer=f=250:t=q:w=1.2:g=-4,equalizer=f=2500:t=q:w=1.4:g=6,alimiter=limit=0.95:level=disabled]";
+
+/// The mpv `af` list for night mode and dialogue boost (either, both or
+/// neither; dialogue first so the compressor evens out the boosted voices).
+pub fn audio_filters(night: bool, dialogue: bool) -> String {
+    let mut f: Vec<&str> = Vec::new();
+    if dialogue {
+        f.push(DIALOGUE_FILTER);
+    }
+    if night {
+        f.push(NIGHT_FILTER);
+    }
+    f.join(",")
+}
 /// Default next-episode countdown, seconds.
 pub const NEXT_COUNTDOWN: f64 = 12.0;
 /// How long a seek target overrides stale positions reported by mpv.
@@ -195,7 +212,8 @@ pub mod adj {
     pub const SUB_DELAY: usize = 4;
     pub const AUDIO_DELAY: usize = 5;
     pub const NIGHT: usize = 6;
-    pub const RESET: usize = 7;
+    pub const DIALOGUE: usize = 7;
+    pub const RESET: usize = 8;
 }
 
 /// Per-session picture and subtitle adjustments (reset for each title).
@@ -211,6 +229,8 @@ pub struct Adjust {
     pub audio_delay: f64,
     /// Night mode (a saved preference, so Reset leaves it alone).
     pub night: bool,
+    /// Dialogue boost (saved like night mode).
+    pub dialogue: bool,
     /// The subtitle size set in Settings, in percent: the panel shows the
     /// size as Settings does (that size times the in-player scale).
     pub sub_base: u32,
@@ -226,6 +246,7 @@ impl Default for Adjust {
             sub_delay: 0.0,
             audio_delay: 0.0,
             night: false,
+            dialogue: false,
             sub_base: 100,
         }
     }
@@ -265,9 +286,11 @@ impl Adjust {
             adj::SUB_DELAY => self.sub_delay = delay(self.sub_delay),
             adj::AUDIO_DELAY => self.audio_delay = delay(self.audio_delay),
             adj::NIGHT => self.night = !self.night,
+            adj::DIALOGUE => self.dialogue = !self.dialogue,
             adj::RESET => {
                 *self = Self {
                     night: self.night,
+                    dialogue: self.dialogue,
                     sub_base: self.sub_base,
                     ..Self::default()
                 }
@@ -325,6 +348,11 @@ impl Adjust {
                 if self.night { "On" } else { "Off" }.into(),
                 self.night,
             ),
+            (
+                "Dialogue boost".into(),
+                if self.dialogue { "On" } else { "Off" }.into(),
+                self.dialogue,
+            ),
             ("Reset all".into(), String::new(), false),
         ]
     }
@@ -348,6 +376,7 @@ pub struct Options {
     pub autoplay_next: bool,
     pub countdown: f64,
     pub night_mode: bool,
+    pub dialogue_boost: bool,
     /// Settings > Subtitles > Size, in percent.
     pub sub_size_pct: u32,
 }
@@ -362,6 +391,7 @@ impl Default for Options {
             autoplay_next: true,
             countdown: NEXT_COUNTDOWN,
             night_mode: false,
+            dialogue_boost: false,
             sub_size_pct: 100,
         }
     }
@@ -388,6 +418,8 @@ pub enum Effect {
     SetPip(bool),
     /// Night mode audio on or off (the caller also saves the preference).
     SetNightMode(bool),
+    /// Dialogue boost on or off (the caller also saves the preference).
+    SetDialogueBoost(bool),
     Leave,
     /// Leave the player for the title page's source picker.
     ChangeSource,
@@ -620,6 +652,7 @@ impl Session {
     pub fn set_options(&mut self, opts: Options) {
         self.opts = opts;
         self.adjust.night = opts.night_mode;
+        self.adjust.dialogue = opts.dialogue_boost;
         self.adjust.sub_base = opts.sub_size_pct;
     }
 
@@ -1019,6 +1052,10 @@ impl Session {
                 self.toggle_pip(&mut fx);
                 return (true, fx);
             }
+            Command::DialogueBoost => {
+                self.step_adjust(adj::DIALOGUE, 1, &mut fx);
+                return (true, fx);
+            }
             Command::SubEarlier | Command::SubLater => {
                 let dir = if cmd == Command::SubLater { 1 } else { -1 };
                 self.step_adjust(adj::SUB_DELAY, dir, &mut fx);
@@ -1209,11 +1246,17 @@ impl Session {
 
     fn step_adjust(&mut self, row: usize, dir: i32, fx: &mut Vec<Effect>) {
         let night = self.adjust.night;
+        let dialogue = self.adjust.dialogue;
         self.adjust.step(row, dir);
         if self.adjust.night != night {
             fx.push(Effect::SetNightMode(self.adjust.night));
             let on = if self.adjust.night { "on" } else { "off" };
             self.flash(format!("Night mode {on}"));
+        }
+        if self.adjust.dialogue != dialogue {
+            fx.push(Effect::SetDialogueBoost(self.adjust.dialogue));
+            let on = if self.adjust.dialogue { "on" } else { "off" };
+            self.flash(format!("Dialogue boost {on}"));
         }
         if row == adj::SUB_DELAY {
             let d = self.adjust.sub_delay;
@@ -1241,6 +1284,7 @@ impl Session {
         let mut fx = vec![
             Effect::SetSpeed(SPEEDS[self.speed]),
             Effect::SetNightMode(self.adjust.night),
+            Effect::SetDialogueBoost(self.adjust.dialogue),
         ];
         fx.extend(
             self.adjust

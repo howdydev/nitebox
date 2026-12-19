@@ -528,6 +528,51 @@ impl Library {
         Ok(list)
     }
 
+    /// Series the user follows (see [`FollowedSeries`]), most recently
+    /// watched first, then saved ones; at most `limit`.
+    pub fn followed_series(&self, limit: usize) -> Result<Vec<FollowedSeries>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {ITEM_COLS}, items.cw_dismissed_at, w.video_id, w.season, w.episode, w.watched_at
+             FROM items LEFT JOIN watched w ON w.item_id = items.id
+               AND w.watched_at = (SELECT MAX(watched_at) FROM watched w2 WHERE w2.item_id = items.id)
+             WHERE items.kind = 'series'
+               AND (items.in_library = 1 OR w.item_id IS NOT NULL)
+             ORDER BY w.watched_at IS NULL, w.watched_at DESC, items.added_at DESC
+             LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map([limit as i64], |r| {
+            let item = item_from_row(r)?;
+            let video_id: Option<String> = r.get(10)?;
+            let at: Option<i64> = r.get(13)?;
+            let last = video_id.zip(at).map(|(video_id, at)| {
+                (
+                    VideoRef {
+                        video_id,
+                        season: r.get(11).ok().flatten(),
+                        episode: r.get(12).ok().flatten(),
+                    },
+                    at,
+                )
+            });
+            Ok(FollowedSeries {
+                item: item.meta,
+                last,
+                dismissed_at: r.get(9)?,
+                in_library: item.in_library,
+            })
+        })?;
+        let mut out: Vec<FollowedSeries> = Vec::new();
+        for row in rows {
+            let f = row?;
+            // Two episodes finished in the same millisecond: keep one.
+            if !out.iter().any(|o| o.item.id == f.item.id) {
+                out.push(f);
+            }
+        }
+        Ok(out)
+    }
+
     /// Hide an item from continue watching until it is played again.
     pub fn dismiss_continue_watching(&self, item_id: &str, at: i64) -> Result<()> {
         self.conn().execute(

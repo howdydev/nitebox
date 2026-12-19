@@ -191,7 +191,10 @@ impl Engine {
             // Languages and default subtitles apply to both engines.
             match name {
                 "sid" => self.subs_auto.set(value != "no"),
-                "af" => crate::android::exo::set_night(!value.is_empty()),
+                "af" => crate::android::exo::set_audio_fx(
+                    value.contains(crate::session::NIGHT_FILTER),
+                    value.contains(crate::session::DIALOGUE_FILTER),
+                ),
                 "sub-delay" => self.subs.borrow_mut().delay = value.parse().unwrap_or(0.0),
                 n if n.starts_with("sub-") => {
                     self.subs

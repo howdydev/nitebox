@@ -67,6 +67,8 @@ public final class NiteboxExo {
     static final StringBuilder sCueLog = new StringBuilder();
     // Night mode: compress loud scenes on the player's audio session.
     static boolean sNight = false;
+    // Dialogue boost: a speech EQ on the same DynamicsProcessing effect.
+    static boolean sDialogue = false;
     static int sSession = C.AUDIO_SESSION_ID_UNSET;
     static DynamicsProcessing sDrc;
 
@@ -433,9 +435,10 @@ public final class NiteboxExo {
         }
     }
 
-    public static void setNight(boolean on) {
+    public static void setAudioFx(boolean night, boolean dialogue) {
         post(() -> {
-            sNight = on;
+            sNight = night;
+            sDialogue = dialogue;
             applyNight();
         });
     }
@@ -446,19 +449,28 @@ public final class NiteboxExo {
             sDrc.release();
             sDrc = null;
         }
-        if (!sNight || sSession == C.AUDIO_SESSION_ID_UNSET || sSession == 0) {
+        if ((!sNight && !sDialogue) || sSession == C.AUDIO_SESSION_ID_UNSET || sSession == 0) {
             return;
         }
         try {
             int channels = 8;
             DynamicsProcessing.Config cfg = new DynamicsProcessing.Config.Builder(
                     DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, channels,
-                    false, 0, true, 1, false, 0, true).build();
+                    sDialogue, 4, sNight, 1, false, 0, true).build();
             DynamicsProcessing drc = new DynamicsProcessing(0, sSession, cfg);
-            // One full-range band: 4:1 above -30 dB, then lift the result
-            // so quiet dialogue gets louder; the limiter catches peaks.
-            drc.setMbcBandAllChannelsTo(0, new DynamicsProcessing.MbcBand(
-                    true, 20000f, 5f, 200f, 4f, -30f, 6f, -90f, 1f, 0f, 9f));
+            if (sDialogue) {
+                // Speech EQ: less rumble and low-mid boom, more 1-4 kHz.
+                drc.setPreEqBandAllChannelsTo(0, new DynamicsProcessing.EqBand(true, 120f, -6f));
+                drc.setPreEqBandAllChannelsTo(1, new DynamicsProcessing.EqBand(true, 500f, -3f));
+                drc.setPreEqBandAllChannelsTo(2, new DynamicsProcessing.EqBand(true, 4000f, 6f));
+                drc.setPreEqBandAllChannelsTo(3, new DynamicsProcessing.EqBand(true, 20000f, 1f));
+            }
+            if (sNight) {
+                // One full-range band: 4:1 above -30 dB, then lift the result
+                // so quiet dialogue gets louder; the limiter catches peaks.
+                drc.setMbcBandAllChannelsTo(0, new DynamicsProcessing.MbcBand(
+                        true, 20000f, 5f, 200f, 4f, -30f, 6f, -90f, 1f, 0f, 9f));
+            }
             drc.setLimiterAllChannelsTo(new DynamicsProcessing.Limiter(
                     true, true, 0, 1f, 60f, 10f, -2f, 0f));
             drc.setEnabled(true);

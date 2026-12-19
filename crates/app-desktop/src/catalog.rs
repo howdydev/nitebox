@@ -67,13 +67,17 @@ pub enum RowStyle {
     Landscape,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Entry {
     pub item: u32,
     /// Watch progress 0..1 for "continue watching".
     pub progress: Option<f32>,
     /// Season / episode to resume, for series.
     pub episode: Option<(u32, u32)>,
+    /// Card subtitle in place of the usual one (calendar: "S2 · E5 · Fri 20 Dec").
+    pub label: Option<String>,
+    /// Card badge in place of the usual one ("NEW EPISODE").
+    pub badge: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -605,6 +609,7 @@ fn entries(ids: &[u32]) -> Vec<Entry> {
             item,
             progress: None,
             episode: None,
+            ..Default::default()
         })
         .collect()
 }
@@ -615,6 +620,7 @@ pub fn mock() -> Catalog {
         item,
         progress: Some(progress),
         episode,
+        ..Default::default()
     };
     let rows = vec![
         Row {
@@ -764,25 +770,34 @@ pub struct ContinueEntry {
     /// "Next episode" entries: the episode finished last. The real next
     /// one comes from the episode list ([`ContinueEntry::resolve_next`]).
     pub next_after: Option<(u32, u32)>,
+    /// The next episode came out after the user caught up: "New episode"
+    /// badge, and the card moves to the front of the row.
+    pub new_episode: bool,
+    /// When it was last active (the library's order).
+    pub updated_at: i64,
 }
 
 impl ContinueEntry {
     /// Set the episode after `next_after` from the series' real episode
-    /// list (S1 finale -> S2 E1). `false`: there is none, drop the entry.
-    pub fn resolve_next(&mut self, meta: &mp_core::addons::MetaItem) -> bool {
+    /// list (S1 finale -> S2 E1), counting only episodes out by `today`
+    /// (a local day number, [`crate::upcoming::today`]). `false`: none is
+    /// out yet (or the show has ended), drop the entry: the calendar shows
+    /// what is coming. Marks [`ContinueEntry::new_episode`] when the next
+    /// one came out after the user finished the last.
+    pub fn resolve_next(&mut self, meta: &mp_core::addons::MetaItem, today: i64) -> bool {
         let Some(after) = self.next_after else {
             return true;
         };
-        let mut eps: Vec<(u32, u32)> = meta
-            .videos
-            .iter()
-            .filter_map(|v| Some((v.season?, v.episode?)))
-            .filter(|e| e.0 > 0)
-            .collect();
-        eps.sort_unstable();
-        match eps.into_iter().find(|&e| e > after) {
+        let next = crate::upcoming::episodes(meta)
+            .into_iter()
+            .filter(|e| e.day.is_none_or(|d| d <= today))
+            .find(|e| (e.season, e.episode) > after);
+        match next {
             Some(e) => {
-                self.episode = Some(e);
+                self.episode = Some((e.season, e.episode));
+                self.new_episode = e
+                    .day
+                    .is_some_and(|d| d > crate::upcoming::local_day(self.updated_at));
                 true
             }
             None => false,
@@ -802,6 +817,8 @@ impl ContinueEntry {
                     (p.duration_ms / 60_000).clamp(0, 6000) as u16
                 },
                 next_after: None,
+                new_episode: false,
+                updated_at: cw.updated_at,
             },
             ContinueKind::NextUp { after } => Self {
                 meta: cw.item.clone(),
@@ -809,6 +826,8 @@ impl ContinueEntry {
                 episode: after.season.zip(after.episode).map(|(s, e)| (s, e + 1)),
                 runtime_min: 0,
                 next_after: after.season.zip(after.episode),
+                new_episode: false,
+                updated_at: cw.updated_at,
             },
         }
     }
@@ -843,6 +862,8 @@ impl Catalog {
                 item: id,
                 progress: c.progress,
                 episode: c.episode,
+                badge: c.new_episode.then_some(crate::upcoming::NEW_EPISODE_BADGE),
+                ..Default::default()
             });
         }
         if !entries.is_empty() {
@@ -873,6 +894,7 @@ impl Catalog {
                     item: id,
                     progress: None,
                     episode: None,
+                    ..Default::default()
                 });
             }
             if !entries.is_empty() {

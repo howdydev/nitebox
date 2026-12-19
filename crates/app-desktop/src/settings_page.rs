@@ -41,6 +41,8 @@ pub enum RowId {
     AudioLanguage2,
     /// Even out loud and quiet sounds.
     NightMode,
+    DialogueBoost,
+    EpisodeReminders,
     SubAuto,
     SubLanguage,
     SubSize,
@@ -786,6 +788,7 @@ impl SettingsPage {
                 (RowId::NextEpisode, "Next episode"),
                 (RowId::Autoplay, ""),
                 (RowId::Countdown, ""),
+                (RowId::EpisodeReminders, "Calendar"),
                 (RowId::PauseMinimized, "Window"),
                 (RowId::AndroidPlayer, "Player"),
             ]
@@ -797,6 +800,7 @@ impl SettingsPage {
                 (RowId::AudioLanguage, "Audio"),
                 (RowId::AudioLanguage2, ""),
                 (RowId::NightMode, ""),
+                (RowId::DialogueBoost, ""),
                 (RowId::SubAuto, "Subtitles"),
                 (RowId::SubLanguage, ""),
                 (RowId::SubSize, ""),
@@ -1053,6 +1057,16 @@ impl SettingsPage {
                 "Night mode",
                 s.playback.night_mode,
                 "Quieter explosions, clearer dialogue",
+            ),
+            RowId::DialogueBoost => switch(
+                "Dialogue boost",
+                s.playback.dialogue_boost,
+                "Lifts voices above music and effects. Also in the player: press D",
+            ),
+            RowId::EpisodeReminders => switch(
+                "New episode reminders",
+                s.playback.new_episode_reminders,
+                "A notice when a new episode of a show you watch is out",
             ),
             RowId::AudioLanguage => {
                 let code = s.languages.audio.first().map_or("en", String::as_str);
@@ -2302,6 +2316,10 @@ impl SettingsPage {
                 s.playback.android_player = step(ANDROID_PLAYERS, &s.playback.android_player, dir)
             }
             RowId::NightMode => s.playback.night_mode = !s.playback.night_mode,
+            RowId::DialogueBoost => s.playback.dialogue_boost = !s.playback.dialogue_boost,
+            RowId::EpisodeReminders => {
+                s.playback.new_episode_reminders = !s.playback.new_episode_reminders
+            }
             RowId::Discord => s.integrations.discord_presence = !s.integrations.discord_presence,
             RowId::UpdateOnStart => s.updates.check_on_start = !s.updates.check_on_start,
             RowId::SendCrashReports => {
