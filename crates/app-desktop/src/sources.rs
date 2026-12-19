@@ -843,6 +843,78 @@ impl Worker {
         Ok(rows)
     }
 
+    /// "For you" Home rows from what this profile watched: one row from
+    /// the most recent titles, and "Because you watched …" for the latest
+    /// one. Titles already started are left out. Empty without a watch
+    /// history or when the built-in catalog is off or fails.
+    async fn for_you(
+        &self,
+        addons: &[mp_core::addons::InstalledAddon],
+    ) -> Vec<(String, CatalogPage)> {
+        let Some(lib) = self.library.as_ref() else {
+            return Vec::new();
+        };
+        let Some(builtin) = addons
+            .iter()
+            .find(|a| a.enabled && a.manifest.id == crate::builtin::ID)
+        else {
+            return Vec::new();
+        };
+        let recent: Vec<_> = lib
+            .recent_titles(crate::builtin::FOR_YOU_SEEDS)
+            .map_err(|e| tracing::warn!("for you: {e}"))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(m, _)| {
+                m.id.starts_with("tt") && matches!(m.kind.as_str(), "movie" | "series")
+            })
+            .collect();
+        let Some((latest, _)) = recent.first() else {
+            return Vec::new();
+        };
+        let started = lib.started_ids().unwrap_or_default();
+        let mut addon = builtin.clone();
+        addon.manifest.catalogs = vec![crate::builtin::for_you_catalog()];
+        let addon = [addon];
+        let fetch = |seeds: String| {
+            let addon = &addon;
+            let started = &started;
+            async move {
+                let agg = self
+                    .agg
+                    .catalogs(
+                        addon,
+                        "movie",
+                        Some(crate::builtin::FOR_YOU_CATALOG),
+                        &[("genre", seeds.as_str())],
+                    )
+                    .await;
+                for e in &agg.errors {
+                    tracing::warn!("for you: {e}");
+                }
+                let mut page = agg.results.into_iter().next()?.value;
+                page.metas.retain(|m| !started.contains(&m.id));
+                (page.metas.len() >= 3).then_some(page)
+            }
+        };
+        let all: Vec<&str> = recent.iter().map(|(m, _)| m.id.as_str()).collect();
+        let (mixed, because) = futures_util::join!(fetch(all.join(",")), async {
+            if recent.len() < 2 {
+                None
+            } else {
+                fetch(latest.id.clone()).await
+            }
+        });
+        let mut rows = Vec::new();
+        if let Some(p) = mixed {
+            rows.push(("For you".to_owned(), p));
+        }
+        if let Some(p) = because {
+            rows.push((format!("Because you watched {}", latest.name), p));
+        }
+        rows
+    }
+
     async fn load_home(
         &self,
         rt: &tokio::runtime::Runtime,
@@ -876,12 +948,13 @@ impl Worker {
                 }
             }
         }
-        let results = futures_util::future::join_all(
-            types
-                .iter()
-                .map(|t| async { (t.clone(), self.agg.catalogs(&addons, t, None, &[]).await) }),
-        )
-        .await;
+        let (results, for_you) =
+            futures_util::join!(
+                futures_util::future::join_all(types.iter().map(|t| async {
+                    (t.clone(), self.agg.catalogs(&addons, t, None, &[]).await)
+                }),),
+                self.for_you(&addons)
+            );
 
         // Every browsable catalog, in add-on order (Discover, See all).
         let mut sources: Vec<CatalogSource> = addons
@@ -937,12 +1010,17 @@ impl Worker {
         } else {
             crate::local::catalog_sources()
         };
+        let first = local_pages.len();
         for (i, (title, catalog_id, page)) in local_pages.into_iter().enumerate() {
             let src = local_sources
                 .iter()
                 .position(|s| s.id == catalog_id)
                 .map(|j| sources.len() + j);
             pages.insert(i, (0, 0, title, src, page));
+        }
+        // "For you" rows right after the local ones (or Continue watching).
+        for (i, (title, page)) in for_you.into_iter().enumerate() {
+            pages.insert(first + i, (0, 0, title, None, page));
         }
         sources.extend(local_sources);
         for e in &errors {

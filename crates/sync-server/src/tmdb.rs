@@ -11,6 +11,9 @@
 //!   films in release order
 //! - `GET /tmdb/catalog/{movie|series}/person/genre=<tmdb person id>.json`:
 //!   a person's films or series (cast buttons on title pages)
+//! - `GET /tmdb/catalog/movie/foryou/genre=<tt…,tt…>.json`: "For you",
+//!   films and series like the given titles (what the user watched, most
+//!   recent first), from TMDB recommendations; the cards mix both types
 //! - `GET /tmdb/meta/{movie|series}/{tt…}.json` (series include every episode)
 //! - `/tmdb/kids/…`: the same for kids profiles, family titles only (US
 //!   rating up to PG for films in Family / Animation; Kids genre series)
@@ -517,6 +520,14 @@ async fn build_catalog(
             build_collection(s, &label).await
         };
     }
+    if id == "foryou" {
+        let seeds = get("genre").ok_or(Error::BadRequest)?;
+        return if skip > 0 {
+            Ok(json!({ "metas": [] }))
+        } else {
+            build_for_you(s, &seeds, kids).await
+        };
+    }
     if id == "person" {
         // The genre is the TMDB person id (cast buttons on title pages).
         let person: u64 = get("genre")
@@ -679,6 +690,171 @@ async fn build_person(
             .filter_map(|p| async move { p })
             .collect()
             .await;
+        Ok(json!({ "metas": metas }))
+    })
+    .await
+}
+
+// ---------- for you ----------
+
+/// Most titles "For you" starts from.
+const MAX_SEEDS: usize = 8;
+/// Cards in a "For you" row.
+const FOR_YOU_LEN: usize = 40;
+
+/// The seeds from `tt1,tt2,…`: IMDb ids only, no repeats, at most
+/// [`MAX_SEEDS`], in the order given (most recent first).
+fn for_you_seeds(list: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in list.split(',').map(str::trim) {
+        let ok = id.len() > 2
+            && id.len() <= 12
+            && id.starts_with("tt")
+            && id[2..].chars().all(|c| c.is_ascii_digit());
+        if ok && !out.iter().any(|o| o == id) {
+            out.push(id.to_owned());
+        }
+        if out.len() == MAX_SEEDS {
+            break;
+        }
+    }
+    out
+}
+
+/// A seed's TMDB media type and id, from its IMDb id.
+async fn find_imdb(s: &AppState, imdb: &str) -> Option<(&'static str, u64)> {
+    let v = tmdb(
+        s,
+        &format!("/find/{imdb}"),
+        &[("external_source", "imdb_id")],
+        IDS_TTL,
+    )
+    .await
+    .ok()?;
+    for (key, m) in [("movie_results", "movie"), ("tv_results", "tv")] {
+        if let Some(id) = v[key][0]["id"].as_u64() {
+            return Some((m, id));
+        }
+    }
+    None
+}
+
+/// A film's US rating is G or PG (kids profiles).
+async fn kids_rated(s: &AppState, tmdb_id: u64) -> bool {
+    let Ok(v) = tmdb(s, &format!("/movie/{tmdb_id}/release_dates"), &[], IDS_TTL).await else {
+        return false;
+    };
+    v["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["iso_3166_1"] == "US")
+        .flat_map(|r| r["release_dates"].as_array().into_iter().flatten())
+        .filter_map(|d| d["certification"].as_str().filter(|c| !c.is_empty()))
+        .any(|c| matches!(c, "G" | "PG"))
+}
+
+/// Films and series like the seeds: each seed's TMDB recommendations
+/// (similar titles when it has none), scored by how many seeds lead to a
+/// title, how high it is in their lists and how recent the seed is.
+async fn build_for_you(s: &AppState, list: &str, kids: bool) -> Result<Value> {
+    let seeds = for_you_seeds(list);
+    if seeds.is_empty() {
+        return Err(Error::BadRequest);
+    }
+    let key = format!(
+        "foryou{}:v2:{}",
+        if kids { "-kids" } else { "" },
+        seeds.join(",")
+    );
+    cached_output(s, &key, DETAILS_TTL, async {
+        let found: Vec<(&'static str, u64)> =
+            futures_util::future::join_all(seeds.iter().map(|imdb| find_imdb(s, imdb)))
+                .await
+                .into_iter()
+                .flatten()
+                .collect();
+        if found.is_empty() {
+            return Ok(json!({ "metas": [] }));
+        }
+        let lists: Vec<(usize, &'static str, Vec<Value>)> =
+            futures_util::future::join_all(found.iter().copied().enumerate().map(
+                |(i, (m, id))| async move {
+                    let mut results = Vec::new();
+                    for what in ["recommendations", "similar"] {
+                        if let Ok(v) = tmdb(
+                            s,
+                            &format!("/{m}/{id}/{what}"),
+                            &[("language", LANGUAGE), ("page", "1")],
+                            DETAILS_TTL,
+                        )
+                        .await
+                        {
+                            results = v["results"].as_array().cloned().unwrap_or_default();
+                        }
+                        if !results.is_empty() {
+                            break;
+                        }
+                    }
+                    (i, m, results)
+                },
+            ))
+            .await;
+
+        let today = today();
+        // (media, tmdb id) -> (score, result)
+        let mut scored: Vec<((&'static str, u64), f64, Value)> = Vec::new();
+        for (i, seed_m, results) in lists {
+            let weight = 1.0 / (1.0 + 0.35 * i as f64);
+            for (pos, r) in results.into_iter().enumerate() {
+                let m = match r["media_type"].as_str() {
+                    Some("tv") => "tv",
+                    Some("movie") => "movie",
+                    _ => seed_m,
+                };
+                let Some(id) = r["id"].as_u64() else { continue };
+                if found.contains(&(m, id))
+                    || r["adult"].as_bool() == Some(true)
+                    || r["poster_path"].as_str().is_none()
+                    || r["vote_count"].as_u64().unwrap_or(0) < 10
+                    // Not out yet: nothing to watch.
+                    || first_date(m, &r).as_str().is_none_or(|d| d > today.as_str())
+                    || (kids && !kids_title(m, &r))
+                    // Talk, news and reality shows are poor picks.
+                    || (m == "tv"
+                        && r["genre_ids"].as_array().is_some_and(|g| {
+                            g.iter().any(|x| matches!(x.as_u64(), Some(10767 | 10763 | 10764)))
+                        }))
+                {
+                    continue;
+                }
+                let points = weight * (1.0 - pos as f64 / 25.0).max(0.2);
+                match scored.iter_mut().find(|(k, ..)| *k == (m, id)) {
+                    Some(e) => e.1 += points,
+                    None => scored.push(((m, id), points, r)),
+                }
+            }
+        }
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        scored.truncate(FOR_YOU_LEN + 10);
+        let mut metas: Vec<Value> = Vec::new();
+        for chunk in scored.chunks(8) {
+            let previews = futures_util::future::join_all(chunk.iter().map(
+                |&((m, id), _, ref r)| async move {
+                    if kids && m == "movie" && !kids_rated(s, id).await {
+                        return None;
+                    }
+                    let type_ = if m == "tv" { "series" } else { "movie" };
+                    preview(s, m, type_, r.clone()).await
+                },
+            ))
+            .await;
+            metas.extend(previews.into_iter().flatten());
+            if metas.len() >= FOR_YOU_LEN {
+                break;
+            }
+        }
+        metas.truncate(FOR_YOU_LEN);
         Ok(json!({ "metas": metas }))
     })
     .await
@@ -1178,6 +1354,16 @@ mod tests {
         let horror = serde_json::json!({ "genre_ids": [27] });
         assert!(kids_title("movie", &family));
         assert!(!kids_title("movie", &horror));
+    }
+
+    #[test]
+    fn for_you_seeds_are_checked() {
+        assert_eq!(
+            for_you_seeds("tt1, tt2,tt1,x,tt3a,nm123,tt4"),
+            vec!["tt1", "tt2", "tt4"]
+        );
+        let many: Vec<String> = (1..20).map(|i| format!("tt{i}")).collect();
+        assert_eq!(for_you_seeds(&many.join(",")).len(), MAX_SEEDS);
     }
 
     #[test]

@@ -7,6 +7,7 @@ const links = [
   { label: "Releases", href: site.links.releases },
   { label: "Report a bug", href: site.links.issues },
   { label: "Privacy", href: site.links.privacy },
+  { label: "Code signing policy", href: site.links.codeSigning },
   { label: "Licence (GPL-3.0)", href: site.links.license },
 ];
 

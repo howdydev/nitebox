@@ -306,3 +306,38 @@ fn switch_to_another_profile_file() {
     assert!(lib.in_library("tt1").unwrap());
     assert!(!lib.in_library("tt2").unwrap());
 }
+
+#[test]
+fn recent_titles_for_recommendations() {
+    let lib = Library::open_in_memory().unwrap();
+    let dur = 100 * MIN;
+    // Finished film, a series episode in progress, a film barely started.
+    lib.mark_watched(&movie("tt1", "Done"), &VideoRef::movie("tt1"), 10)
+        .unwrap();
+    lib.report_progress(
+        &series("tt2", "Show"),
+        &VideoRef::episode("tt2", 1, 1),
+        50 * MIN,
+        dur,
+        20,
+    )
+    .unwrap();
+    lib.report_progress(
+        &movie("tt3", "Peek"),
+        &VideoRef::movie("tt3"),
+        5 * MIN,
+        dur,
+        30,
+    )
+    .unwrap();
+    let recent: Vec<(String, i64)> = lib
+        .recent_titles(10)
+        .unwrap()
+        .into_iter()
+        .map(|(m, at)| (m.id, at))
+        .collect();
+    assert_eq!(recent, vec![("tt2".into(), 20), ("tt1".into(), 10)]);
+    assert_eq!(lib.recent_titles(1).unwrap().len(), 1);
+    let started = lib.started_ids().unwrap();
+    assert!(started.contains("tt1") && started.contains("tt2") && started.contains("tt3"));
+}

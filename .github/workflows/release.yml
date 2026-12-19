@@ -19,6 +19,8 @@ on:
 permissions:
   # Write: publishing the release on a tag.
   contents: write
+  # SignPath reads the unsigned build artifacts.
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -33,6 +35,11 @@ jobs:
     runs-on: windows-2022
     env:
       MPV_DIR: ${{ github.workspace }}\.deps\mpv
+      # Code signing through SignPath (free for open source; publisher shows
+      # as SignPath Foundation). Tags only, and off until the repository
+      # variable SIGNPATH_ORGANIZATION_ID and secret SIGNPATH_API_TOKEN are
+      # set. Each request waits for a manual approval in SignPath.
+      SIGN: ${{ startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Check tag matches workspace version
@@ -59,6 +66,32 @@ jobs:
         with:
           shared-key: release
       - run: cargo build --release -p app-desktop --locked
+      - name: Upload nitebox.exe for signing
+        id: unsigned-exe
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nitebox-exe-unsigned
+          path: target/release/nitebox.exe
+          if-no-files-found: error
+      - name: Sign nitebox.exe
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: nitebox
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: exe
+          github-artifact-id: ${{ steps.unsigned-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          # Leaves an hour to approve the request in SignPath.
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed/exe
+      - name: Use signed nitebox.exe
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: Copy-Item signed/exe/nitebox.exe target/release/nitebox.exe -Force
       - name: Package
         id: pkg
         shell: pwsh
@@ -74,6 +107,34 @@ jobs:
         id: setup
         shell: pwsh
         run: scripts/make-installer.ps1 -MpvDir "$env:MPV_DIR" -SkipBuild -Out dist
+      - name: Upload installer for signing
+        id: unsigned-setup
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nitebox-setup-unsigned
+          path: ${{ steps.setup.outputs.setup }}
+          if-no-files-found: error
+      - name: Sign installer
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: nitebox
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          # Leaves an hour to approve the request in SignPath.
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed/setup
+      - name: Use signed installer
+        if: env.SIGN == 'true'
+        shell: pwsh
+        env:
+          SETUP: ${{ steps.setup.outputs.setup }}
+        run: Copy-Item (Join-Path signed/setup (Split-Path $env:SETUP -Leaf)) $env:SETUP -Force
       - uses: actions/upload-artifact@v4
         with:
           name: Nitebox-Setup
@@ -96,6 +157,25 @@ jobs:
           } else {
             gh release create "$env:TAG" "$env:SETUP" "$env:ZIP" --title "Nitebox $env:TAG" --generate-notes --verify-tag
           }
+
+  winget:
+    name: Update winget
+    # Opens the winget-pkgs PR for the new installer (see packaging/winget).
+    needs: windows-zip
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Submit to winget
+        if: env.WINGET_TOKEN != ''
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: Nitebox.Nitebox
+          installers-regex: 'Nitebox-Setup-.*\.exe$'
+          release-tag: ${{ github.ref_name }}
+          max-versions-to-keep: 3
+          token: ${{ secrets.WINGET_TOKEN }}
 
   linux:
     name: Linux AppImage + deb

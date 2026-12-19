@@ -116,6 +116,22 @@ const COLLECTION_PREFIX: &str = "nbcol:";
 /// TMDB person id. Not in the manifest: only cast buttons open it.
 pub const PERSON_CATALOG: &str = "person";
 
+/// "For you": films and series like the given titles (genre = IMDb ids,
+/// comma-separated, most recent first). Not in the manifest: Home asks
+/// for it with what the user watched. The cards mix films and series.
+pub const FOR_YOU_CATALOG: &str = "foryou";
+/// Most watched titles "For you" starts from (the server takes 8).
+pub const FOR_YOU_SEEDS: usize = 8;
+
+/// The "For you" catalog, added to the built-in add-on for one request.
+pub fn for_you_catalog() -> mp_core::addons::ManifestCatalog {
+    serde_json::from_value(serde_json::json!({
+        "type": "movie", "id": FOR_YOU_CATALOG, "name": "For you",
+        "extra": [{ "name": "genre", "isRequired": true }],
+    }))
+    .expect("for you catalog")
+}
+
 /// Discover sources for a person's films and series (cast buttons).
 pub fn person_sources() -> Vec<crate::catalog::CatalogSource> {
     [("movie", "Films"), ("series", "Series")]
@@ -256,6 +272,16 @@ mod tests {
         mp_core::addons::validate_manifest(&m).unwrap();
         assert!(m.supports("meta", "series", Some("tt0903747")));
         assert!(!m.supports("stream", "movie", Some("tt0903747")));
+    }
+
+    #[test]
+    fn for_you_is_not_a_home_row() {
+        assert!(manifest().catalogs.iter().all(|c| c.id != FOR_YOU_CATALOG));
+        let c = for_you_catalog();
+        assert_eq!(
+            (c.type_.as_str(), c.id.as_str()),
+            ("movie", FOR_YOU_CATALOG)
+        );
     }
 
     #[test]
