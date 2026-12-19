@@ -2892,7 +2892,7 @@ impl App {
         if !std::mem::take(&mut self.surprise_open) {
             return;
         }
-        self.surprise.spin_started = None;
+        self.surprise.stop();
         let mut v = ui.get_surprise();
         v.open = false;
         ui.set_surprise(v);
@@ -3085,6 +3085,7 @@ impl App {
             spinning: s.spinning(),
             base: s.base as i32,
             target: s.target() as i32,
+            pick: s.pick_at as i32,
             spin_ms: surprise::SPIN.as_millis() as i32,
             chips: ModelRc::new(VecModel::from(chips)),
             ..Default::default()
@@ -3758,6 +3759,9 @@ impl App {
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
         let Some(ui) = self.ui() else { return };
+        if self.surprise_open && self.surprise.release() {
+            self.render_surprise(&ui);
+        }
         if self.surprise_open && self.surprise.settle() {
             self.render_surprise(&ui);
             self.surprise_backdrop(&ui);

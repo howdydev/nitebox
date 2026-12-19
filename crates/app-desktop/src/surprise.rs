@@ -31,6 +31,12 @@ pub const CLOSE_LANE: usize = 9;
 pub const SPIN: Duration = Duration::from_millis(3200);
 /// Posters that fly past before the pick.
 const REEL_LEN: usize = 26;
+/// Posters kept on each side of the pick, so the reel is full to both
+/// edges of the window when it stops.
+const SIDE: usize = 6;
+/// The reel is drawn at its start position for this long before it moves,
+/// so the UI has a starting point to animate from (also on first open).
+const HOLD: Duration = Duration::from_millis(60);
 /// Titles not offered again for a few spins.
 const RECENT: usize = 12;
 /// Films longer than this are left out of "Under 2 hours".
@@ -116,8 +122,13 @@ pub struct Pick {
 pub struct Surprise {
     focus: FocusModel,
     pub chip: usize,
-    /// Reel titles in order; the pick is last.
+    /// Reel titles in order, with a few after the pick.
     pub reel: Vec<u32>,
+    /// Index in `reel` of the pick, and of where this spin starts from.
+    pub pick_at: usize,
+    start_at: usize,
+    /// The new reel is shown at its start, waiting to spin.
+    held_since: Option<Instant>,
     /// Absolute reel position of `reel[0]`. Positions only ever grow, so a
     /// new spin starts where the last one stopped and the reel never jumps.
     pub base: u64,
@@ -141,6 +152,9 @@ impl Surprise {
             focus,
             chip: 0,
             reel: Vec::new(),
+            pick_at: 0,
+            start_at: 0,
+            held_since: None,
             base: 0,
             pick: None,
             spin_started: None,
@@ -150,13 +164,40 @@ impl Surprise {
         }
     }
 
-    /// Where the reel stops (absolute position of the pick).
+    /// Where the reel should be now (absolute position): its start while
+    /// held, then the pick.
     pub fn target(&self) -> u64 {
-        self.base + self.reel.len().saturating_sub(1) as u64
+        let at = if self.held_since.is_some() {
+            self.start_at
+        } else {
+            self.pick_at
+        };
+        self.base + at as u64
     }
 
     pub fn spinning(&self) -> bool {
-        self.spin_started.is_some()
+        self.spin_started.is_some() || self.held_since.is_some()
+    }
+
+    /// Let a held reel go. True when it just started spinning.
+    pub fn release(&mut self) -> bool {
+        match self.held_since {
+            Some(t) if t.elapsed() >= HOLD => {
+                self.held_since = None;
+                self.spin_started = Some(Instant::now());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Stop showing a spin (overlay closed).
+    pub fn stop(&mut self) {
+        if self.held_since.take().is_some() {
+            // Never moved: the reel still stands at its start.
+            self.pick_at = self.start_at;
+        }
+        self.spin_started = None;
     }
 
     /// Stop the spin once its time is up. True when it just stopped.
@@ -215,10 +256,6 @@ impl Surprise {
         };
         self.empty = false;
 
-        // The old reel's last poster stays under the window as the new
-        // reel's first, so nothing jumps.
-        let start = self.reel.last().copied();
-        self.base = self.target();
         let mut fillers: Vec<u32> = items
             .iter()
             .filter(|it| it.id != pick.id && has_art(it.id))
@@ -231,23 +268,35 @@ impl Surprise {
                 .map(|it| it.id)
                 .collect();
         }
-        let mut reel = Vec::with_capacity(REEL_LEN + 2);
-        reel.push(start.unwrap_or_else(|| fillers.first().copied().unwrap_or(pick.id)));
-        let mut last = reel[0];
-        for _ in 0..REEL_LEN {
-            if fillers.is_empty() {
-                break;
-            }
-            let mut f = fillers[self.next() as usize % fillers.len()];
-            // No poster twice in a row.
-            if f == last && fillers.len() > 1 {
-                f = fillers
-                    [(fillers.iter().position(|&x| x == f).unwrap_or(0) + 1) % fillers.len()];
-            }
-            reel.push(f);
-            last = f;
+        if fillers.is_empty() {
+            fillers.push(pick.id);
         }
+
+        // The new reel begins with what is on screen now (the last pick and
+        // the posters around it), so nothing changes when it starts moving.
+        let mut reel: Vec<u32> = Vec::with_capacity(REEL_LEN + 3 * SIDE);
+        if self.reel.is_empty() {
+            for _ in 0..=SIDE {
+                let f = self.filler(&fillers, reel.last().copied());
+                reel.push(f);
+            }
+            self.start_at = SIDE;
+        } else {
+            let from = self.pick_at.saturating_sub(SIDE);
+            reel.extend_from_slice(&self.reel[from..]);
+            self.base += from as u64;
+            self.start_at = self.pick_at - from;
+        }
+        while reel.len() < self.start_at + REEL_LEN + 1 {
+            let f = self.filler(&fillers, reel.last().copied());
+            reel.push(f);
+        }
+        self.pick_at = reel.len();
         reel.push(pick.id);
+        for _ in 0..SIDE {
+            let f = self.filler(&fillers, reel.last().copied());
+            reel.push(f);
+        }
         self.reel = reel;
 
         self.recent.push_back(pick.id);
@@ -259,8 +308,18 @@ impl Surprise {
             item: pick.clone(),
             reason,
         });
-        self.spin_started = Some(Instant::now());
+        self.spin_started = None;
+        self.held_since = Some(Instant::now());
         self.focus.focus_at(BUTTON_LANE, BUTTON_WATCH);
+    }
+
+    /// A random poster for the reel, not the same as the one before it.
+    fn filler(&mut self, fillers: &[u32], last: Option<u32>) -> u32 {
+        let mut i = self.next() as usize % fillers.len();
+        if Some(fillers[i]) == last && fillers.len() > 1 {
+            i = (i + 1) % fillers.len();
+        }
+        fillers[i]
     }
 
     /// Weighted draw: genre match counts most, then rating and My List,
@@ -428,7 +487,8 @@ mod tests {
             let p = s.pick.as_ref().expect("pick");
             assert!(matches!(p.item.kind, Kind::Series { .. }));
             assert_ne!(p.item.id, 3);
-            assert_eq!(*s.reel.last().unwrap(), p.item.id);
+            assert_eq!(s.reel[s.pick_at], p.item.id);
+            assert_eq!(s.reel.len(), s.pick_at + 1 + SIDE);
         }
         s.chip = 3; // under 2 hours: the long films are out
         s.spin(&refs, &taste, |_| true);
@@ -441,10 +501,21 @@ mod tests {
         let refs: Vec<&Item> = items.iter().collect();
         let mut s = Surprise::new();
         s.spin(&refs, &Taste::default(), |_| true);
-        let (stop, last) = (s.target(), *s.reel.last().unwrap());
+        s.release_now();
+        let (stop, last) = (s.target(), s.reel[s.pick_at]);
         s.spin(&refs, &Taste::default(), |_| true);
-        assert_eq!(s.base, stop);
-        assert_eq!(s.reel[0], last);
+        // Held at the old stop, on the old pick, then off to the new one.
+        assert_eq!(s.target(), stop);
+        assert_eq!(s.reel[s.start_at], last);
+        s.release_now();
+        assert!(s.target() > stop);
+    }
+
+    impl Surprise {
+        fn release_now(&mut self) {
+            self.held_since = Some(Instant::now() - HOLD);
+            assert!(self.release());
+        }
     }
 
     #[test]
