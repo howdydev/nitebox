@@ -801,6 +801,7 @@ async fn build_for_you(s: &AppState, list: &str, kids: bool) -> Result<Value> {
             ))
             .await;
 
+        let today = today();
         // (media, tmdb id) -> (score, result)
         let mut scored: Vec<((&'static str, u64), f64, Value)> = Vec::new();
         for (i, seed_m, results) in lists {
@@ -816,6 +817,8 @@ async fn build_for_you(s: &AppState, list: &str, kids: bool) -> Result<Value> {
                     || r["adult"].as_bool() == Some(true)
                     || r["poster_path"].as_str().is_none()
                     || r["vote_count"].as_u64().unwrap_or(0) < 10
+                    // Not out yet: nothing to watch.
+                    || first_date(m, &r).as_str().is_none_or(|d| d > today.as_str())
                     || (kids && !kids_title(m, &r))
                     // Talk, news and reality shows are poor picks.
                     || (m == "tv"
