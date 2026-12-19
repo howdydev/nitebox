@@ -272,6 +272,20 @@ impl App {
             self.leave_player(&ui);
             return true;
         }
+        // TV: a trailer that can't play here; OK opens the YouTube app.
+        if cfg!(target_os = "android")
+            && cmd == Command::Activate
+            && self.trailer_pending.is_none()
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.trailer && s.status_error && !s.real)
+            && let Some(url) = self.trailer_watch.clone()
+        {
+            self.leave_player(&ui);
+            open_url(&url);
+            return true;
+        }
         if let Some(s) = self.session.as_mut() {
             let (handled, fx) = s.command(cmd);
             self.apply(&ui, fx);
@@ -1309,11 +1323,23 @@ impl App {
                     self.render_player(ui);
                     return;
                 }
-                // TV: hand it to the YouTube app.
+                // TV: the YouTube app only when the user asks (OK), never
+                // on its own.
                 if cfg!(target_os = "android") {
-                    self.trailer_fallback(ui, &url);
+                    tracing::warn!("trailer {youtube}: {e}");
+                    if let Some(s) = self.session.as_mut() {
+                        s.set_status(
+                            Some(
+                                "This trailer can't play in Nitebox.\nPress OK to watch it in the YouTube app."
+                                    .into(),
+                            ),
+                            true,
+                        );
+                    }
+                    self.render_player(ui);
                     return;
                 }
+                let _ = &url;
                 if let Some(s) = self.session.as_mut() {
                     s.set_status(
                         Some(format!("Couldn't play this trailer here.\n({e})")),
