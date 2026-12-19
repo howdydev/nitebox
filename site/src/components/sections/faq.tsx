@@ -41,6 +41,26 @@ const faqs: { q: string; a: ReactNode }[] = [
     a: "Download the APK on your TV with an app like Downloader, or copy it over from your PC, then open it to install. Most TVs need the 64-bit build; older ones need the 32-bit build. After that, Nitebox updates itself from Settings > About.",
   },
   {
+    q: "How do I install it on Linux?",
+    a: (
+      <div className="space-y-2">
+        <p>
+          <span className="text-foreground">Ubuntu 24.04+, Debian 13+, Mint 22+:</span> download the .deb, then run{" "}
+          <code className="rounded bg-secondary px-1.5 py-0.5 font-mono text-sm text-foreground">
+            sudo apt install ./nitebox_*_amd64.deb
+          </code>
+        </p>
+        <p>
+          <span className="text-foreground">Fedora, Arch and others:</span> download the AppImage, then run{" "}
+          <code className="rounded bg-secondary px-1.5 py-0.5 font-mono text-sm text-foreground">
+            chmod +x Nitebox-*.AppImage
+          </code>{" "}
+          and open it. If it won&apos;t start, install FUSE 2 (libfuse2, fuse-libs or fuse2).
+        </p>
+      </div>
+    ),
+  },
+  {
     q: "Which debrid services work?",
     a: "TorBox, Real-Debrid, AllDebrid and Premiumize. Sign in from Settings > Accounts. Debrid is optional.",
   },

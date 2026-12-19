@@ -46,6 +46,21 @@ The installer is not code-signed yet, so Windows SmartScreen may show
 "Windows protected your PC": click *More info*, then *Run anyway*.
 A portable zip is attached to each release too.
 
+### Linux (x86-64)
+
+Both files are on the [latest release](../../releases/latest).
+
+- **Ubuntu 24.04+, Debian 13+, Linux Mint 22+**: download
+  `nitebox_<version>_amd64.deb`, then run
+  `sudo apt install ./nitebox_<version>_amd64.deb`.
+- **Fedora, Arch, openSUSE and others**: download
+  `Nitebox-<version>-x86_64.AppImage`, then run
+  `chmod +x Nitebox-*.AppImage && ./Nitebox-*.AppImage`.
+  If it won't start, install FUSE 2 (`libfuse2` on Debian/Ubuntu,
+  `fuse-libs` on Fedora, `fuse2` on Arch).
+
+Sign-ins are kept in your desktop's keyring (GNOME Keyring or KWallet).
+
 ## Add-ons
 
 Nitebox starts with no add-ons. Add-ons are small web services described by
