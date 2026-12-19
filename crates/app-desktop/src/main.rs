@@ -38,6 +38,7 @@ mod settings_page;
 mod skipfind;
 mod sources;
 mod subcues;
+mod surprise;
 mod update;
 
 // The Android build (crates/app-android) uses this file as its crate root.
@@ -63,6 +64,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use surprise::{Surprise, SurpriseAction};
 
 slint::include_modules!();
 
@@ -191,6 +193,11 @@ struct App {
     crash_new: Vec<crash::Report>,
     /// The notice in the corner (crash report or update), if any.
     notice: Option<Notice>,
+    /// "Surprise me", and whether it is open. Kept while closed so the reel
+    /// carries on from where it stopped.
+    surprise: Surprise,
+    surprise_open: bool,
+    surprise_cards: Rc<VecModel<CardData>>,
 }
 
 /// A non-blocking notice shown over the home screen.
@@ -247,6 +254,11 @@ impl App {
             self.menu_outcome(&ui, out);
             return true;
         }
+        if self.surprise_open {
+            let (handled, action) = self.surprise.command(cmd);
+            self.surprise_action(&ui, action);
+            return handled;
+        }
         if let Some(d) = self.detail.as_mut() {
             let (handled, action) = d.command(cmd);
             self.detail_action(&ui, action);
@@ -297,6 +309,12 @@ impl App {
                     }
                 }
                 _ if self.menu.is_some() => {}
+                FocusScopeId::Surprise if self.surprise_open => {
+                    if self.surprise.hover(lane, col) {
+                        self.render_surprise(&ui);
+                    }
+                }
+                _ if self.surprise_open => {}
                 FocusScopeId::Detail => {
                     if let Some(d) = self.detail.as_mut() {
                         d.hover(lane, col);
@@ -356,6 +374,11 @@ impl App {
                 }
                 // A click outside the menu only closes it.
                 _ if self.menu.is_some() => self.close_menu(&ui),
+                FocusScopeId::Surprise if self.surprise_open => {
+                    let action = self.surprise.click(lane, col);
+                    self.surprise_action(&ui, action);
+                }
+                _ if self.surprise_open => {}
                 FocusScopeId::Detail => {
                     if let Some(d) = self.detail.as_mut() {
                         let action = d.click(lane, col);
@@ -406,7 +429,7 @@ impl App {
     /// Right-click on an element.
     fn context(&mut self, scope: FocusScopeId, lane: usize, col: usize) {
         let Some(ui) = self.ui() else { return };
-        if self.session.is_some() {
+        if self.session.is_some() || self.surprise_open {
             return;
         }
         if self.menu.is_some() {
@@ -471,6 +494,7 @@ impl App {
             HomeAction::Search => {
                 self.open_search(ui);
             }
+            HomeAction::Surprise => self.open_surprise(ui),
             HomeAction::Settings => self.open_settings(ui),
             HomeAction::Profiles => self.open_profile_menu(ui),
             HomeAction::Fullscreen => toggle_fullscreen(ui),
@@ -2663,6 +2687,248 @@ impl App {
         }
     }
 
+    // ---- Surprise me ---------------------------------------------------------
+
+    fn open_surprise(&mut self, ui: &AppWindow) {
+        self.surprise_open = true;
+        ui.set_surprise_backdrop(slint::Image::default());
+        self.spin_surprise(ui);
+    }
+
+    fn close_surprise(&mut self, ui: &AppWindow) {
+        if !std::mem::take(&mut self.surprise_open) {
+            return;
+        }
+        self.surprise.spin_started = None;
+        let mut v = ui.get_surprise();
+        v.open = false;
+        ui.set_surprise(v);
+        self.sync_top(ui);
+    }
+
+    fn surprise_action(&mut self, ui: &AppWindow, action: SurpriseAction) {
+        match action {
+            SurpriseAction::None => self.render_surprise(ui),
+            SurpriseAction::Spin => {
+                ui.set_surprise_backdrop(slint::Image::default());
+                self.spin_surprise(ui);
+            }
+            SurpriseAction::Close => self.close_surprise(ui),
+            SurpriseAction::Watch(it) => {
+                self.close_surprise(ui);
+                let id = self.home.resolve(&it);
+                self.choose_source(ui, id, None);
+            }
+            SurpriseAction::ToggleList(it) => {
+                let id = self.home.resolve(&it);
+                self.toggle_list(ui, id);
+                self.render_surprise(ui);
+            }
+        }
+    }
+
+    /// What the profile likes, from its library: watched titles, ones in
+    /// progress and My List, matched to titles on Home for their genres.
+    fn surprise_taste(&self) -> surprise::Taste {
+        let mut taste = surprise::Taste::default();
+        let by_source: HashMap<&str, &catalog::Item> = self
+            .home
+            .catalog
+            .items
+            .iter()
+            .filter_map(|it| it.source.as_ref().map(|(_, id)| (id.as_str(), it)))
+            .collect();
+        for it in self.home.row_titles() {
+            if self.home.watched(it.id) || self.home.in_continue(it.id) {
+                taste.skip.insert(it.id);
+            }
+            if self.home.in_list(it.id) {
+                taste.listed.insert(it.id);
+            }
+        }
+        let Some(lib) = self.services.library.as_ref() else {
+            return taste;
+        };
+        let mut counted = HashSet::new();
+        let mut count = |taste: &mut surprise::Taste, id: &str, weight: f32, skip: bool| {
+            let Some(it) = by_source.get(id) else { return };
+            if skip {
+                taste.skip.insert(it.id);
+            }
+            if counted.insert(id.to_owned()) {
+                taste.add(&it.title, &it.genres, weight);
+            }
+        };
+        match lib.continue_watching(50) {
+            Ok(list) => {
+                for c in &list {
+                    count(&mut taste, &c.item.id, 1.0, true);
+                }
+            }
+            Err(e) => tracing::warn!("surprise: continue watching: {e}"),
+        }
+        match lib.watched_since(0) {
+            Ok(mut list) => {
+                list.sort_by_key(|w| std::cmp::Reverse(w.watched_at));
+                for w in &list {
+                    // A film seen is done; a series stays in (more episodes).
+                    let skip = by_source
+                        .get(w.item_id.as_str())
+                        .is_some_and(|it| matches!(it.kind, catalog::Kind::Movie));
+                    count(&mut taste, &w.item_id, 1.0, skip);
+                }
+            }
+            Err(e) => tracing::warn!("surprise: watched: {e}"),
+        }
+        match lib.library(None, mp_core::library::LibrarySort::LastWatched) {
+            Ok(list) => {
+                for i in &list {
+                    count(&mut taste, &i.meta.id, 0.5, false);
+                }
+            }
+            Err(e) => tracing::warn!("surprise: my list: {e}"),
+        }
+        taste
+    }
+
+    /// Draw a title and start the reel.
+    fn spin_surprise(&mut self, ui: &AppWindow) {
+        let taste = self.surprise_taste();
+        let items: Vec<&catalog::Item> = self
+            .home
+            .row_titles()
+            .into_iter()
+            .filter(|it| {
+                // Collection cards open a list, not a title.
+                it.source
+                    .as_ref()
+                    .is_none_or(|(_, id)| builtin::collection_of(id).is_none())
+            })
+            .collect();
+        let posters = &self.home.art.poster;
+        self.surprise
+            .spin(&items, &taste, |id| posters.contains_key(&id));
+        drop(items);
+
+        let cards: Vec<CardData> = self
+            .surprise
+            .reel
+            .iter()
+            .map(|&id| self.surprise_card(id))
+            .collect();
+        self.surprise_cards.set_vec(cards);
+        let mut missing = Vec::new();
+        for &id in &self.surprise.reel {
+            if !self.home.art.poster.contains_key(&id)
+                && let Some(url) = self.home.item(id).and_then(|i| i.poster_url.clone())
+                && !missing.iter().any(|(m, _)| *m == id)
+            {
+                missing.push((id, url));
+            }
+        }
+        if let (Some(tx), false) = (&self.requests, missing.is_empty()) {
+            let _ = tx.send(Request::Posters(missing));
+        }
+        if let Some(p) = self.surprise.pick.as_ref() {
+            let id = p.item.id;
+            self.home.request_backdrop(id);
+        }
+        self.render_surprise(ui);
+    }
+
+    fn surprise_card(&self, id: u32) -> CardData {
+        CardData {
+            title: self
+                .home
+                .item(id)
+                .map(|i| i.title.as_str())
+                .unwrap_or_default()
+                .into(),
+            art: self.home.art.poster.get(&id).cloned().unwrap_or_default(),
+            progress: -1.0,
+            ..Default::default()
+        }
+    }
+
+    /// A poster arrived: put it on the reel wherever that title is.
+    fn surprise_poster(&mut self, item: u32) {
+        if !self.surprise_open {
+            return;
+        }
+        for (i, _) in self
+            .surprise
+            .reel
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| **id == item)
+        {
+            self.surprise_cards
+                .set_row_data(i, self.surprise_card(item));
+        }
+    }
+
+    /// The landed pick's backdrop, once it is there.
+    fn surprise_backdrop(&self, ui: &AppWindow) {
+        let Some(p) = self.surprise.pick.as_ref() else {
+            return;
+        };
+        if let Some(img) = self.home.art.backdrop.get(&p.item.id) {
+            ui.set_surprise_backdrop(img.clone());
+        }
+    }
+
+    fn render_surprise(&self, ui: &AppWindow) {
+        let s = &self.surprise;
+        let chips: Vec<ChipData> = surprise::CHIPS
+            .iter()
+            .enumerate()
+            .map(|(i, label)| ChipData {
+                label: (*label).into(),
+                on: i == s.chip,
+            })
+            .collect();
+        let mut v = SurpriseView {
+            open: self.surprise_open,
+            spinning: s.spinning(),
+            base: s.base as i32,
+            target: s.target() as i32,
+            spin_ms: surprise::SPIN.as_millis() as i32,
+            chips: ModelRc::new(VecModel::from(chips)),
+            ..Default::default()
+        };
+        match s.pick.as_ref() {
+            Some(p) => {
+                let it = &p.item;
+                v.title = it.title.as_str().into();
+                v.meta = it.meta_line().into();
+                v.reason = p.reason.as_str().into();
+                v.overview = it.description.as_str().into();
+                v.rating = it.rating.as_str().into();
+                v.series = matches!(it.kind, catalog::Kind::Series { .. });
+                v.in_list = self.home.in_list(it.id);
+            }
+            None if s.empty => {
+                v.message = if self.home.row_titles().is_empty() {
+                    "Nothing to pick from yet. Add a catalog add-on in Settings."
+                } else {
+                    "Nothing new fits that. Try another filter."
+                }
+                .into();
+            }
+            None => {}
+        }
+        ui.set_surprise(v);
+        if self.surprise_open {
+            let (lane, col) = s.focus();
+            set_focus(
+                ui,
+                FocusScopeId::Surprise,
+                focus::Focus::new(lane, col),
+                true,
+            );
+        }
+    }
+
     // ---- context menu ------------------------------------------------------
 
     fn open_menu(
@@ -2721,6 +2987,7 @@ impl App {
     /// The profile in use (or its kids setting) changed: start Home over.
     fn profile_changed(&mut self, ui: &AppWindow) {
         render_profile_badge(ui, &self.services);
+        self.close_surprise(ui);
         self.detail_back.clear();
         if self.detail.is_some() {
             self.close_detail(ui);
@@ -3290,6 +3557,10 @@ impl App {
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
         let Some(ui) = self.ui() else { return };
+        if self.surprise_open && self.surprise.settle() {
+            self.render_surprise(&ui);
+            self.surprise_backdrop(&ui);
+        }
         // Show a detail page still waiting on slow art once its wait is up.
         if self
             .detail
@@ -3591,6 +3862,7 @@ impl App {
             }
             Event::Poster { item, image } => {
                 self.home.add_poster(item, image);
+                self.surprise_poster(item);
                 if let Some(d) = self.discover.as_ref() {
                     let img = self.home.art.poster.get(&item).cloned().unwrap_or_default();
                     for (i, _) in d.items.iter().enumerate().filter(|(_, id)| **id == item) {
@@ -3604,6 +3876,9 @@ impl App {
             Event::CardThumb { item, image } => self.home.add_thumb(item, image),
             Event::Backdrop { item, image } => {
                 self.home.add_backdrop(ui, item, image);
+                if self.surprise_open && !self.surprise.spinning() {
+                    self.surprise_backdrop(ui);
+                }
                 if self.detail.as_ref().is_some_and(|d| d.item == item) {
                     self.render_detail(ui);
                 }
@@ -4064,6 +4339,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let discover_cards = Rc::new(VecModel::<CardData>::default());
+    let surprise_cards = Rc::new(VecModel::<CardData>::default());
     let picker_rows = Rc::new(VecModel::<StreamData>::default());
     ui.global::<SourceList>()
         .set_rows(ModelRc::from(picker_rows.clone()));
@@ -4126,6 +4402,9 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         crash_dir: crash_dir.clone(),
         crash_new: crash::pending(&crash_dir),
         notice: None,
+        surprise: Surprise::new(),
+        surprise_open: false,
+        surprise_cards: surprise_cards.clone(),
     }));
     {
         let mut a = app.borrow_mut();
@@ -4159,6 +4438,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     ui.set_discover_items(ModelRc::from(discover_cards));
+    ui.set_surprise_reel(ModelRc::from(surprise_cards));
     {
         let db = ui.global::<DiscoverBridge>();
         let a = app.clone();

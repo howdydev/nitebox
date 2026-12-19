@@ -27,12 +27,12 @@ pub const TAB_MOVIES: usize = 2;
 pub const TAB_SERIES: usize = 3;
 pub const TAB_WATCHLIST: usize = 4;
 pub const TAB_LIBRARY: usize = 5;
-/// Nav lane: the tabs, then search and settings.
-/// Nav bar buttons after the tabs: search, fullscreen (not on Android,
-/// which is always fullscreen), settings.
+/// Nav bar buttons after the tabs: search, Surprise me, fullscreen (not on
+/// Android, which is always fullscreen), settings.
 const TV: bool = cfg!(target_os = "android");
-const FULLSCREEN_COL: usize = if TV { usize::MAX } else { TABS.len() + 1 };
-const SETTINGS_COL: usize = TABS.len() + if TV { 1 } else { 2 };
+const SURPRISE_COL: usize = TABS.len() + 1;
+const FULLSCREEN_COL: usize = if TV { usize::MAX } else { TABS.len() + 2 };
+const SETTINGS_COL: usize = TABS.len() + if TV { 2 } else { 3 };
 /// The profile button ("Who's watching?"), last.
 const PROFILE_COL: usize = SETTINGS_COL + 1;
 pub const NAV_LEN: usize = PROFILE_COL + 1;
@@ -179,6 +179,8 @@ pub enum HomeAction {
     Install,
     /// Open the search screen.
     Search,
+    /// "Surprise me": spin for something to watch.
+    Surprise,
     /// Open Discover, on a row's catalog ("See all") or the first one.
     Discover {
         source: Option<usize>,
@@ -654,6 +656,29 @@ impl Home {
         id
     }
 
+    /// Titles on the add-on rows (not Continue watching), once each: what
+    /// "Surprise me" picks from. A kids profile's rows are its family
+    /// catalog, so a pick never leaves it.
+    pub fn row_titles(&self) -> Vec<&Item> {
+        let mut seen = HashSet::new();
+        self.full_rows
+            .iter()
+            .filter(|r| r.style == RowStyle::Poster)
+            .flat_map(|r| &r.entries)
+            .filter(|e| seen.insert(e.item))
+            .filter_map(|e| self.catalog.item(e.item))
+            .collect()
+    }
+
+    /// The id a title is known by on Home now (rows can reload while an
+    /// overlay holds on to a title), adding it if it is gone.
+    pub fn resolve(&mut self, item: &Item) -> u32 {
+        match self.item(item.id) {
+            Some(it) if it.title == item.title && it.source == item.source => item.id,
+            _ => self.add_extra(item.clone()),
+        }
+    }
+
     /// Watch progress of a title on the home rows, if it is being watched.
     pub fn progress_of(&self, id: u32, episode: Option<(u32, u32)>) -> Option<f32> {
         self.catalog
@@ -991,6 +1016,7 @@ impl Home {
                 HomeAction::None
             }
             NAV_LANE if f.col == TABS.len() => HomeAction::Search,
+            NAV_LANE if f.col == SURPRISE_COL => HomeAction::Surprise,
             NAV_LANE if f.col == FULLSCREEN_COL => HomeAction::Fullscreen,
             NAV_LANE if f.col == SETTINGS_COL => HomeAction::Settings,
             NAV_LANE if f.col == PROFILE_COL => HomeAction::Profiles,

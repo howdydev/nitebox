@@ -1,0 +1,455 @@
+//! "Surprise me": one button that picks something to watch.
+//!
+//! Candidates are the titles on the profile's own Home rows, so a kids
+//! profile only ever gets its family catalog. Each candidate is weighted by
+//! how well its genres match what the profile has watched, kept or started,
+//! plus a little for a good rating, and titles already watched or in
+//! progress are left out. A poster reel spins and slows down onto the pick
+//! (the animation itself lives in `ui/screens/surprise.slint`).
+//!
+//! Focus lanes: the filter chips, then the buttons (Watch, Spin again,
+//! My List).
+
+use crate::catalog::{Item, Kind};
+use crate::focus::{FocusModel, Move};
+use crate::input::Command;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+pub const CHIP_LANE: usize = 0;
+pub const BUTTON_LANE: usize = 1;
+pub const CHIPS: [&str; 4] = ["Anything", "A movie", "A series", "Under 2 hours"];
+pub const BUTTON_WATCH: usize = 0;
+pub const BUTTON_SPIN: usize = 1;
+pub const BUTTON_LIST: usize = 2;
+pub const BUTTONS: usize = 3;
+/// The close button (mouse only; Back closes from keys and remotes).
+pub const CLOSE_LANE: usize = 9;
+
+/// How long the reel spins. Keep in step with `SurpriseScreen`'s
+/// animation (it reads this through `SurpriseView.spin-ms`).
+pub const SPIN: Duration = Duration::from_millis(3200);
+/// Posters that fly past before the pick.
+const REEL_LEN: usize = 26;
+/// Titles not offered again for a few spins.
+const RECENT: usize = 12;
+/// Films longer than this are left out of "Under 2 hours".
+const SHORT_MAX_MIN: u16 = 120;
+
+/// What the profile seems to like, from its library.
+#[derive(Debug, Default, Clone)]
+pub struct Taste {
+    /// Genre weights (lower-case genre names).
+    pub genres: HashMap<String, f32>,
+    /// Watched titles with their genres, newest first, to say why a title
+    /// was picked ("Because you watched ...").
+    pub liked: Vec<(String, Vec<String>)>,
+    /// Item ids (on Home) to leave out: watched or in progress.
+    pub skip: HashSet<u32>,
+    /// Item ids on My List: picked a bit more often.
+    pub listed: HashSet<u32>,
+}
+
+impl Taste {
+    /// Count a title the profile watched, started or saved.
+    pub fn add(&mut self, title: &str, genres: &[String], weight: f32) {
+        for g in genres {
+            *self.genres.entry(g.to_lowercase()).or_default() += weight;
+        }
+        if weight >= 1.0 && !genres.is_empty() && self.liked.len() < 40 {
+            self.liked.push((title.to_owned(), genres.to_vec()));
+        }
+    }
+}
+
+/// The chip filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    Any,
+    Movie,
+    Series,
+    Short,
+}
+
+impl Filter {
+    fn of(chip: usize) -> Self {
+        match chip {
+            1 => Self::Movie,
+            2 => Self::Series,
+            3 => Self::Short,
+            _ => Self::Any,
+        }
+    }
+
+    fn allows(self, it: &Item) -> bool {
+        let series = matches!(it.kind, Kind::Series { .. });
+        match self {
+            Self::Any => true,
+            Self::Movie => !series,
+            Self::Series => series,
+            // An episode always fits; a film when its length is known and short.
+            Self::Short => series || (it.runtime_min > 0 && it.runtime_min <= SHORT_MAX_MIN),
+        }
+    }
+}
+
+/// What a press asks the app to do.
+#[derive(Debug, Clone)]
+pub enum SurpriseAction {
+    None,
+    /// Draw again (a chip changed or Spin again).
+    Spin,
+    /// Open the pick to play it.
+    Watch(Box<Item>),
+    /// Add the pick to My List, or take it off.
+    ToggleList(Box<Item>),
+    Close,
+}
+
+/// The pick the reel lands on.
+#[derive(Debug, Clone)]
+pub struct Pick {
+    pub item: Item,
+    pub reason: String,
+}
+
+pub struct Surprise {
+    focus: FocusModel,
+    pub chip: usize,
+    /// Reel titles in order; the pick is last.
+    pub reel: Vec<u32>,
+    /// Absolute reel position of `reel[0]`. Positions only ever grow, so a
+    /// new spin starts where the last one stopped and the reel never jumps.
+    pub base: u64,
+    pub pick: Option<Pick>,
+    /// Set while the reel spins; buttons wait for it to stop.
+    pub spin_started: Option<Instant>,
+    /// Nothing fits the filter.
+    pub empty: bool,
+    recent: VecDeque<u32>,
+    rng: u64,
+}
+
+impl Surprise {
+    pub fn new() -> Self {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0x9e37_79b9, |d| d.as_nanos() as u64);
+        let mut focus = FocusModel::new(vec![CHIPS.len(), BUTTONS]);
+        focus.focus_at(BUTTON_LANE, BUTTON_WATCH);
+        Self {
+            focus,
+            chip: 0,
+            reel: Vec::new(),
+            base: 0,
+            pick: None,
+            spin_started: None,
+            empty: false,
+            recent: VecDeque::new(),
+            rng: seed | 1,
+        }
+    }
+
+    /// Where the reel stops (absolute position of the pick).
+    pub fn target(&self) -> u64 {
+        self.base + self.reel.len().saturating_sub(1) as u64
+    }
+
+    pub fn spinning(&self) -> bool {
+        self.spin_started.is_some()
+    }
+
+    /// Stop the spin once its time is up. True when it just stopped.
+    pub fn settle(&mut self) -> bool {
+        match self.spin_started {
+            Some(t) if t.elapsed() >= SPIN => {
+                self.spin_started = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn focus(&self) -> (usize, usize) {
+        self.focus
+            .focus()
+            .map_or((BUTTON_LANE, 0), |f| (f.lane, f.col))
+    }
+
+    fn next(&mut self) -> u64 {
+        // xorshift64*: plenty for shuffling posters.
+        let mut x = self.rng;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.rng = x;
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// Draw a title from `items` and build the reel that lands on it.
+    /// `has_art` says which titles already have a poster (the reel prefers
+    /// those so it doesn't fly past blank tiles).
+    pub fn spin(&mut self, items: &[&Item], taste: &Taste, has_art: impl Fn(u32) -> bool) {
+        let filter = Filter::of(self.chip);
+        let fits: Vec<&Item> = items
+            .iter()
+            .copied()
+            .filter(|it| filter.allows(it) && !taste.skip.contains(&it.id))
+            .collect();
+        // Everything fresh was shown lately: allow repeats rather than nothing.
+        let fresh: Vec<&Item> = fits
+            .iter()
+            .copied()
+            .filter(|it| !self.recent.contains(&it.id))
+            .collect();
+        let pool = if fresh.is_empty() { fits } else { fresh };
+        let Some(pick) = self.choose(&pool, taste) else {
+            self.empty = true;
+            self.pick = None;
+            self.spin_started = None;
+            return;
+        };
+        self.empty = false;
+
+        // The old reel's last poster stays under the window as the new
+        // reel's first, so nothing jumps.
+        let start = self.reel.last().copied();
+        self.base = self.target();
+        let mut fillers: Vec<u32> = items
+            .iter()
+            .filter(|it| it.id != pick.id && has_art(it.id))
+            .map(|it| it.id)
+            .collect();
+        if fillers.len() < 6 {
+            fillers = items
+                .iter()
+                .filter(|it| it.id != pick.id)
+                .map(|it| it.id)
+                .collect();
+        }
+        let mut reel = Vec::with_capacity(REEL_LEN + 2);
+        reel.push(start.unwrap_or_else(|| fillers.first().copied().unwrap_or(pick.id)));
+        let mut last = reel[0];
+        for _ in 0..REEL_LEN {
+            if fillers.is_empty() {
+                break;
+            }
+            let mut f = fillers[self.next() as usize % fillers.len()];
+            // No poster twice in a row.
+            if f == last && fillers.len() > 1 {
+                f = fillers
+                    [(fillers.iter().position(|&x| x == f).unwrap_or(0) + 1) % fillers.len()];
+            }
+            reel.push(f);
+            last = f;
+        }
+        reel.push(pick.id);
+        self.reel = reel;
+
+        self.recent.push_back(pick.id);
+        while self.recent.len() > RECENT {
+            self.recent.pop_front();
+        }
+        let reason = reason(pick, taste);
+        self.pick = Some(Pick {
+            item: pick.clone(),
+            reason,
+        });
+        self.spin_started = Some(Instant::now());
+        self.focus.focus_at(BUTTON_LANE, BUTTON_WATCH);
+    }
+
+    /// Weighted draw: genre match counts most, then rating and My List,
+    /// with a floor so anything can come up.
+    fn choose<'a>(&mut self, pool: &[&'a Item], taste: &Taste) -> Option<&'a Item> {
+        if pool.is_empty() {
+            return None;
+        }
+        let total: f32 = taste.genres.values().sum::<f32>().max(1.0);
+        let weights: Vec<f32> = pool
+            .iter()
+            .map(|it| {
+                let genre: f32 = it
+                    .genres
+                    .iter()
+                    .filter_map(|g| taste.genres.get(&g.to_lowercase()))
+                    .sum::<f32>()
+                    / total;
+                let rating =
+                    rating_of(&it.rating).map_or(0.0, |r| ((r - 6.0) / 3.0).clamp(0.0, 1.0));
+                let listed = if taste.listed.contains(&it.id) {
+                    0.6
+                } else {
+                    0.0
+                };
+                let w = 0.35 + 2.5 * genre.min(1.0) + 0.5 * rating + listed;
+                w * w
+            })
+            .collect();
+        let sum: f32 = weights.iter().sum();
+        let mut roll = self.unit() * sum;
+        for (it, w) in pool.iter().zip(&weights) {
+            if roll < *w {
+                return Some(it);
+            }
+            roll -= w;
+        }
+        pool.last().copied()
+    }
+
+    pub fn command(&mut self, cmd: Command) -> (bool, SurpriseAction) {
+        let m = match cmd {
+            Command::Up => Move::Up,
+            Command::Down => Move::Down,
+            Command::Left => Move::Left,
+            Command::Right => Move::Right,
+            Command::Next => Move::Next,
+            Command::Prev => Move::Prev,
+            Command::Activate => return (true, self.activate()),
+            Command::Back => return (true, SurpriseAction::Close),
+            // Keys never fall through to the page underneath.
+            _ => return (true, SurpriseAction::None),
+        };
+        _ = self.focus.go(m);
+        (true, SurpriseAction::None)
+    }
+
+    pub fn hover(&mut self, lane: usize, col: usize) -> bool {
+        self.focus.focus_at(lane, col)
+    }
+
+    pub fn click(&mut self, lane: usize, col: usize) -> SurpriseAction {
+        if lane == CLOSE_LANE {
+            return SurpriseAction::Close;
+        }
+        self.focus.focus_at(lane, col);
+        self.activate()
+    }
+
+    fn activate(&mut self) -> SurpriseAction {
+        let (lane, col) = self.focus();
+        if lane == CHIP_LANE {
+            if self.spinning() || col == self.chip {
+                return SurpriseAction::None;
+            }
+            self.chip = col;
+            return SurpriseAction::Spin;
+        }
+        if self.spinning() {
+            return SurpriseAction::None;
+        }
+        match (col, self.pick.as_ref()) {
+            (BUTTON_SPIN, _) | (_, None) => SurpriseAction::Spin,
+            (BUTTON_WATCH, Some(p)) => SurpriseAction::Watch(Box::new(p.item.clone())),
+            (BUTTON_LIST, Some(p)) => SurpriseAction::ToggleList(Box::new(p.item.clone())),
+            _ => SurpriseAction::None,
+        }
+    }
+}
+
+/// "7.8" out of a rating label such as "★ 7.8".
+fn rating_of(s: &str) -> Option<f32> {
+    let start = s.find(|c: char| c.is_ascii_digit())?;
+    let num: String = s[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    num.parse().ok()
+}
+
+/// One short line on why this came up.
+fn reason(it: &Item, taste: &Taste) -> String {
+    let mine: HashSet<String> = it.genres.iter().map(|g| g.to_lowercase()).collect();
+    if let Some((title, _)) = taste
+        .liked
+        .iter()
+        .filter(|(t, _)| t != &it.title)
+        .max_by_key(|(_, g)| {
+            g.iter()
+                .filter(|g| mine.contains(&g.to_lowercase()))
+                .count()
+        })
+        .filter(|(_, g)| g.iter().any(|g| mine.contains(&g.to_lowercase())))
+    {
+        return format!("Because you watched {title}");
+    }
+    if taste.listed.contains(&it.id) {
+        return "From your list".to_owned();
+    }
+    match (rating_of(&it.rating), it.genres.first()) {
+        (Some(r), Some(g)) if r >= 7.5 => format!("A highly rated {}", g.to_lowercase()),
+        (_, Some(g)) => format!("A {} pick for tonight", g.to_lowercase()),
+        _ => "Something new for tonight".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: u32, kind: Kind, runtime: u16, genres: &[&str]) -> Item {
+        Item {
+            id,
+            title: format!("T{id}"),
+            year: 2020,
+            kind,
+            rating: "★ 7.9".into(),
+            runtime_min: runtime,
+            genres: genres.iter().map(|g| (*g).to_owned()).collect(),
+            description: String::new(),
+            poster_url: None,
+            backdrop_url: None,
+            source: None,
+        }
+    }
+
+    #[test]
+    fn respects_filter_and_skip_and_lands_on_pick() {
+        let items: Vec<Item> = (1..=20)
+            .map(|i| {
+                if i % 2 == 0 {
+                    item(i, Kind::Movie, 150, &["Drama"])
+                } else {
+                    item(i, Kind::Series { seasons: 2 }, 0, &["Comedy"])
+                }
+            })
+            .collect();
+        let refs: Vec<&Item> = items.iter().collect();
+        let mut taste = Taste::default();
+        taste.skip.insert(3);
+        let mut s = Surprise::new();
+        s.chip = 2; // series
+        for _ in 0..30 {
+            s.spin(&refs, &taste, |_| true);
+            let p = s.pick.as_ref().expect("pick");
+            assert!(matches!(p.item.kind, Kind::Series { .. }));
+            assert_ne!(p.item.id, 3);
+            assert_eq!(*s.reel.last().unwrap(), p.item.id);
+        }
+        s.chip = 3; // under 2 hours: the long films are out
+        s.spin(&refs, &taste, |_| true);
+        assert!(matches!(s.pick.unwrap().item.kind, Kind::Series { .. }));
+    }
+
+    #[test]
+    fn reel_continues_from_last_stop() {
+        let items: Vec<Item> = (1..=10).map(|i| item(i, Kind::Movie, 90, &[])).collect();
+        let refs: Vec<&Item> = items.iter().collect();
+        let mut s = Surprise::new();
+        s.spin(&refs, &Taste::default(), |_| true);
+        let (stop, last) = (s.target(), *s.reel.last().unwrap());
+        s.spin(&refs, &Taste::default(), |_| true);
+        assert_eq!(s.base, stop);
+        assert_eq!(s.reel[0], last);
+    }
+
+    #[test]
+    fn reads_ratings() {
+        assert_eq!(rating_of("★ 7.8"), Some(7.8));
+        assert_eq!(rating_of(""), None);
+    }
+}

@@ -216,7 +216,7 @@ export struct DetailView {
 }
 
 // Focus scopes: one shared focus model, three scopes.
-export enum FocusScopeId { home, player, panel, detail, menu, discover, search, settings }
+export enum FocusScopeId { home, player, panel, detail, menu, discover, search, settings, surprise }
 
 // The single focus state, owned by Rust (src/focus.rs). Components read it to
 // draw focus and report hover / click back through the callbacks.
@@ -323,6 +323,29 @@ export global DiscoverBridge {
 export struct ChipData {
     label: string,
     on: bool,
+}
+
+// "Surprise me" overlay (src/surprise.rs). The reel's posters are in
+// AppWindow.surprise-reel; reel[0] sits at absolute position `base`, and the
+// reel slows down onto `target` (the pick). Positions only grow, so each
+// spin starts where the last one stopped.
+export struct SurpriseView {
+    open: bool,
+    spinning: bool,
+    base: int,
+    target: int,
+    // Animation length, from Rust (surprise::SPIN).
+    spin-ms: int,
+    chips: [ChipData],
+    title: string,
+    meta: string,
+    reason: string,
+    overview: string,
+    rating: string,
+    in-list: bool,
+    series: bool,
+    // Shown instead of a pick when nothing fits (empty Home, tight filter).
+    message: string,
 }
 
 export global SourceList {

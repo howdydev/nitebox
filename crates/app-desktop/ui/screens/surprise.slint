@@ -1,0 +1,365 @@
+// "Surprise me": a poster reel spins and slows down onto a pick, which
+// then pops forward with a burst of sparks. One focus scope (surprise):
+// lane 0 the filter chips, lane 1 the buttons. Logic in src/surprise.rs.
+//
+// Drawing cost (see ui-performance notes): the reel is plain translated
+// posters; only cards near the centre change scale; dims sit outside each
+// card's clip; no animated shadows; Theme.lite drops the glow.
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing, Elevation } from "../theme/tokens.slint";
+import { SurpriseView, CardData, FocusState, FocusScopeId } from "../theme/types.slint";
+import { Button, IconButton } from "../components/buttons.slint";
+import { Icon } from "../components/icons.slint";
+
+// Filter chip. Selected: accent outline. Focused (keys, remote): light pill.
+component Chip {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> focused;
+    callback clicked();
+    callback hovered();
+    property <bool> pill: root.focused && !FocusState.pointer-mode;
+    height: Sizes.control-sm;
+    min-width: label.preferred-width + Space.xl * 2;
+    preferred-width: self.min-width;
+
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.pill ? Palette.text : (root.on ? Palette.accent-soft : (touch.has-hover || root.focused ? #ffffff26 : #ffffff12));
+        border-width: root.on && !root.pill ? 2px : 1px;
+        border-color: root.on ? Palette.accent : Palette.outline;
+        transform-scale: root.pill ? FocusRing.control-scale : 1;
+        animate background, border-color { duration: Motion.fast; }
+        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+        label := Text {
+            text: root.text;
+            font-family: Type.family-text;
+            font-size: Type.caption;
+            font-weight: Type.semibold;
+            color: root.pill ? Palette.on-light : (root.on ? Palette.accent-hi : Palette.text);
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
+            }
+        }
+    }
+}
+
+// One poster on the reel. `dim` darkens it away from the centre; `landed`
+// pops the pick forward once the reel stops.
+component ReelCard inherits Rectangle {
+    in property <image> art;
+    in property <string> title;
+    in property <float> dim;
+    in property <bool> landed;
+
+    pop := Rectangle {
+        width: root.width;
+        height: root.height;
+        transform-scale: root.landed ? 1.1 : 1.0;
+        // Springy on the way in, instant on the way out (a new spin).
+        animate transform-scale { duration: root.landed ? 560ms : 0ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }
+        border-radius: Radius.md;
+        background: Palette.surface;
+        drop-shadow-blur: root.landed ? Elevation.e3-blur : 0px;
+        drop-shadow-offset-y: Elevation.e1-y;
+        drop-shadow-color: root.landed ? FocusRing.card-glow : transparent;
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: Radius.md;
+            clip: true;
+            if root.art.width == 0: Text {
+                x: Space.md;
+                width: parent.width - Space.md * 2;
+                height: parent.height;
+                text: root.title;
+                font-family: Type.family-display;
+                font-size: Type.body;
+                font-weight: Type.bold;
+                color: Palette.text-dim;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.art;
+                image-fit: cover;
+            }
+        }
+        // Dim and ring outside the clip, so the poster layer stays cached.
+        Rectangle {
+            border-radius: Radius.md;
+            background: Palette.ink.with-alpha(root.dim);
+        }
+        Rectangle {
+            x: -FocusRing.gap;
+            y: -FocusRing.gap;
+            width: parent.width + FocusRing.gap * 2;
+            height: parent.height + FocusRing.gap * 2;
+            border-radius: Radius.md + FocusRing.gap;
+            border-width: FocusRing.width;
+            border-color: root.landed ? FocusRing.color : transparent;
+            animate border-color { duration: Motion.base; }
+        }
+    }
+}
+
+export component SurpriseScreen inherits Rectangle {
+    in property <SurpriseView> view;
+    in property <[CardData]> reel;
+    in property <image> backdrop;
+
+    // The reel stopped on a pick.
+    property <bool> landed: root.view.open && !root.view.spinning && root.view.title != "";
+    property <length> card-w: Sizes.poster-w * 1.05;
+    property <length> card-h: self.card-w * 1.5;
+    property <length> step: self.card-w + Sizes.card-gap;
+    property <length> reel-h: self.card-h * 1.22;
+    // Reel position (absolute, in cards). It follows the target with a long
+    // slot-machine slowdown; the base moves with each new reel, so a new
+    // spin starts from where the last one stopped.
+    property <float> pos: root.view.target;
+    animate pos { duration: root.view.spin-ms * 1ms; easing: cubic-bezier(0.1, 0.72, 0.1, 1); }
+    // Spark burst when the pick lands: 0 -> 1 once, hidden at both ends.
+    property <float> burst: root.landed ? 1 : 0;
+    animate burst { duration: root.landed ? 900ms : 0ms; easing: cubic-bezier(0.2, 0.6, 0.3, 1); }
+    property <length> cx: root.width / 2;
+    property <length> cy: reel-slot.y + root.reel-h / 2;
+
+    visible: root.view.open;
+    background: root.view.open ? #0c0c0e : transparent;
+    animate background { duration: Motion.base; }
+
+    // Swallow the pointer: nothing under the overlay reacts.
+    TouchArea {
+        scroll-event(e) => { accept }
+    }
+
+    // The pick's backdrop, faded in once it lands.
+    Image {
+        width: root.width;
+        height: root.height;
+        source: root.backdrop;
+        image-fit: cover;
+        opacity: root.landed && root.backdrop.width > 0 ? 0.5 : 0;
+        animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
+    }
+    Rectangle {
+        background: @linear-gradient(180deg, #0c0c0ecc 0%, #0c0c0e66 40%, #0c0c0ef2 78%, #0c0c0e 100%);
+    }
+
+    // The reel.
+    Rectangle {
+        y: reel-slot.y;
+        width: root.width;
+        height: root.reel-h;
+        for card[i] in root.reel: ReelCard {
+            property <float> d: root.view.base + i - root.pos;
+            width: root.card-w;
+            height: root.card-h;
+            x: root.cx + self.d * root.step - root.card-w / 2;
+            y: (root.reel-h - root.card-h) / 2;
+            visible: abs(self.d) * root.step < root.width / 2 + root.card-w;
+            transform-scale: 1 + 0.08 * max(0, 1 - abs(self.d));
+            art: card.art;
+            title: card.title;
+            dim: min(0.6, abs(self.d) * 0.28);
+            landed: root.landed && i == root.reel.length - 1;
+        }
+    }
+    // Edge fades.
+    Rectangle {
+        x: 0;
+        y: reel-slot.y;
+        width: root.width * 0.24;
+        height: root.reel-h;
+        background: @linear-gradient(90deg, #0c0c0e 0%, #0c0c0e00 100%);
+    }
+    Rectangle {
+        x: root.width * 0.76;
+        y: reel-slot.y;
+        width: root.width * 0.24;
+        height: root.reel-h;
+        background: @linear-gradient(90deg, #0c0c0e00 0%, #0c0c0e 100%);
+    }
+    // Slot markers above and below the window.
+    Path {
+        x: root.cx - self.width / 2;
+        y: reel-slot.y - self.height * 0.2;
+        width: 28px * Theme.s;
+        height: 16px * Theme.s;
+        commands: "M 0 0 L 28 0 L 14 16 Z";
+        viewbox-width: 28;
+        viewbox-height: 16;
+        fill: root.landed ? Palette.accent : Palette.accent.with-alpha(0.55);
+        animate fill { duration: Motion.base; }
+    }
+    Path {
+        x: root.cx - self.width / 2;
+        y: reel-slot.y + root.reel-h - self.height * 0.8;
+        width: 28px * Theme.s;
+        height: 16px * Theme.s;
+        commands: "M 0 16 L 28 16 L 14 0 Z";
+        viewbox-width: 28;
+        viewbox-height: 16;
+        fill: root.landed ? Palette.accent : Palette.accent.with-alpha(0.55);
+        animate fill { duration: Motion.base; }
+    }
+    // Sparks.
+    for k in 14: Rectangle {
+        property <angle> a: k * (360deg / 14) + (mod(k, 2) == 0 ? 0deg : 9deg);
+        property <length> r: root.burst * root.card-w * (mod(k, 2) == 0 ? 1.05 : 0.8);
+        property <length> size: (mod(k, 3) == 0 ? 10px : 7px) * Theme.s;
+        visible: root.burst > 0.001 && root.burst < 0.999;
+        x: root.cx + self.r * cos(self.a) - self.size / 2;
+        y: root.cy + self.r * sin(self.a) * 1.25 - self.size / 2;
+        width: self.size;
+        height: self.size;
+        border-radius: self.size / 2;
+        background: (mod(k, 2) == 0 ? Palette.accent-hi : #fbefd6).with-alpha(max(0, 1 - root.burst * 1.1));
+    }
+
+    VerticalLayout {
+        padding-left: Space.page;
+        padding-right: Space.page;
+        padding-top: Space.xxl;
+        padding-bottom: Space.xxl;
+        spacing: Space.lg;
+
+        HorizontalLayout {
+            spacing: Space.md;
+            VerticalLayout {
+                spacing: Space.xxs;
+                horizontal-stretch: 1;
+                Text {
+                    text: "Surprise me";
+                    font-family: Type.family-display;
+                    font-size: Type.headline;
+                    font-weight: Type.bold;
+                    color: Palette.text;
+                }
+                Text {
+                    text: "A pick from your rows, based on what you watch";
+                    font-family: Type.family-text;
+                    font-size: Type.caption;
+                    color: Palette.text-mute;
+                }
+            }
+            // Mouse only; Back / Esc closes from the keyboard and remote.
+            VerticalLayout {
+                alignment: start;
+                IconButton {
+                    icon: "close";
+                    diameter: Sizes.control-sm;
+                    icon-size: Sizes.icon-sm;
+                    glass: false;
+                    clicked => { FocusState.activate(FocusScopeId.surprise, 9, 0); }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Space.sm;
+            alignment: start;
+            for chip[i] in root.view.chips: Chip {
+                text: chip.label;
+                on: chip.on;
+                focused: FocusState.is(FocusScopeId.surprise, 0, i);
+                hovered => { FocusState.hover(FocusScopeId.surprise, 0, i); }
+                clicked => { FocusState.activate(FocusScopeId.surprise, 0, i); }
+            }
+        }
+
+        reel-slot := Rectangle {
+            height: root.reel-h;
+        }
+
+        // The pick. Fixed height, so nothing below moves as text changes.
+        VerticalLayout {
+            spacing: Space.xs;
+            alignment: start;
+            height: Type.title * 1.4 + Type.body * 5.6 + Space.xs * 3;
+            Text {
+                text: root.landed ? root.view.title : (root.view.message != "" ? root.view.message : "Picking something for you…");
+                font-family: Type.family-display;
+                font-size: Type.title * 1.15;
+                font-weight: Type.bold;
+                color: root.landed || root.view.message != "" ? Palette.text : Palette.text-mute;
+                horizontal-alignment: center;
+                overflow: elide;
+                animate color { duration: Motion.base; }
+            }
+            Text {
+                text: root.landed ? (root.view.rating != "" ? root.view.rating + "  ·  " + root.view.meta : root.view.meta) : "";
+                font-family: Type.family-text;
+                font-size: Type.label;
+                color: Palette.text-dim;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: root.landed ? root.view.reason : "";
+                font-family: Type.family-text;
+                font-size: Type.label;
+                font-weight: Type.semibold;
+                color: Palette.accent-hi;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    max-width: 1100px * Theme.s;
+                    max-height: Type.body * 2.7;
+                    text: root.landed ? root.view.overview : "";
+                    font-family: Type.family-text;
+                    font-size: Type.body * 0.9;
+                    color: Palette.text-mute;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Space.md;
+            alignment: center;
+            Button {
+                text: root.view.series ? "Start watching" : "Watch now";
+                icon: "play";
+                kind: "primary";
+                focused: FocusState.is(FocusScopeId.surprise, 1, 0);
+                hovered => { FocusState.hover(FocusScopeId.surprise, 1, 0); }
+                clicked => { FocusState.activate(FocusScopeId.surprise, 1, 0); }
+            }
+            Button {
+                text: "Spin again";
+                icon: "shuffle";
+                kind: "secondary";
+                focused: FocusState.is(FocusScopeId.surprise, 1, 1);
+                hovered => { FocusState.hover(FocusScopeId.surprise, 1, 1); }
+                clicked => { FocusState.activate(FocusScopeId.surprise, 1, 1); }
+            }
+            Button {
+                text: "My List";
+                icon: root.view.in-list ? "check" : "plus";
+                kind: "secondary";
+                focused: FocusState.is(FocusScopeId.surprise, 1, 2);
+                hovered => { FocusState.hover(FocusScopeId.surprise, 1, 2); }
+                clicked => { FocusState.activate(FocusScopeId.surprise, 1, 2); }
+            }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+    }
+}

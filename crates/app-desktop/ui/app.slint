@@ -4,8 +4,9 @@
 // transparent apart from its overlay.
 
 import { Theme, Palette, Space } from "theme/tokens.slint";
-import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, ChipData, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingSection, SettingsDialog, SettingsBridge } from "theme/types.slint";
+import { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, ChipData, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingSection, SettingsDialog, SettingsBridge, SurpriseView } from "theme/types.slint";
 import { SearchScreen } from "screens/search.slint";
+import { SurpriseScreen } from "screens/surprise.slint";
 import { DetailScreen } from "screens/detail.slint";
 import { DiscoverScreen } from "screens/discover.slint";
 import { ContextMenu } from "components/context-menu.slint";
@@ -15,7 +16,7 @@ import { SettingsScreen } from "screens/settings.slint";
 import { SeekPreview } from "theme/seek-preview.slint";
 import { Notice } from "components/notice.slint";
 
-export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, ChipData, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingsDialog, SettingsBridge, Theme, SeekPreview }
+export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, ChipData, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingsDialog, SettingsBridge, SurpriseView, Theme, SeekPreview }
 
 export component AppWindow inherits Window {
     title: "Nitebox";
@@ -78,6 +79,11 @@ export component AppWindow inherits Window {
     callback type-text(string) -> bool;
     // "/" or Ctrl+F. Returns whether search opened.
     callback open-search() -> bool;
+
+    // "Surprise me" (over home and the pages on it).
+    in property <SurpriseView> surprise;
+    in property <[CardData]> surprise-reel;
+    in property <image> surprise-backdrop;
 
     // Player.
     in property <bool> player-open;
@@ -173,6 +179,18 @@ export component AppWindow inherits Window {
             width: root.width;
             height: root.height;
             view: root.detail;
+        }
+
+        // Always there (hidden while closed), so the reel keeps its place
+        // between spins.
+        SurpriseScreen {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            view: root.surprise;
+            reel: root.surprise-reel;
+            backdrop: root.surprise-backdrop;
         }
 
         if root.player-open: PlayerScreen {

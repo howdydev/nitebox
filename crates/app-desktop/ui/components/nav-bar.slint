@@ -54,14 +54,14 @@ component NavTab {
     }
 }
 
-// Top bar: brand on the left, page tabs, and search / fullscreen /
-// settings / profile on the right. Focus lane 0 of the home scope: tabs first, then
+// Top bar: brand on the left, page tabs, and search / surprise me /
+// fullscreen / settings / profile on the right. Focus lane 0 of the home scope: tabs first, then
 // the three icon buttons.
 export component NavBar {
     in property <[string]> tabs;
     in property <int> active-tab;
     in property <int> lane: 0;
-    property <int> settings-col: root.tabs.length + (HomeBridge.window-buttons ? 2 : 1);
+    property <int> settings-col: root.tabs.length + (HomeBridge.window-buttons ? 3 : 2);
     height: Sizes.nav-height;
 
     HorizontalLayout {
@@ -117,6 +117,20 @@ export component NavBar {
                 clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.tabs.length); }
             }
         }
+        // "Surprise me": spin for something to watch.
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            IconButton {
+                icon: "shuffle";
+                diameter: Sizes.control-sm;
+                icon-size: Sizes.icon-sm;
+                glass: false;
+                focused: FocusState.is(FocusScopeId.home, root.lane, root.tabs.length + 1);
+                hovered => { FocusState.hover(FocusScopeId.home, root.lane, root.tabs.length + 1); }
+                clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.tabs.length + 1); }
+            }
+        }
         if HomeBridge.window-buttons: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
@@ -125,9 +139,9 @@ export component NavBar {
                 diameter: Sizes.control-sm;
                 icon-size: Sizes.icon-sm;
                 glass: false;
-                focused: FocusState.is(FocusScopeId.home, root.lane, root.tabs.length + 1);
-                hovered => { FocusState.hover(FocusScopeId.home, root.lane, root.tabs.length + 1); }
-                clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.tabs.length + 1); }
+                focused: FocusState.is(FocusScopeId.home, root.lane, root.tabs.length + 2);
+                hovered => { FocusState.hover(FocusScopeId.home, root.lane, root.tabs.length + 2); }
+                clicked => { FocusState.activate(FocusScopeId.home, root.lane, root.tabs.length + 2); }
             }
         }
         VerticalLayout {
