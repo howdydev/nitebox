@@ -1,6 +1,6 @@
 [package]
 name = "app-desktop"
-description = "Nitebox desktop (Windows) app"
+description = "Nitebox desktop app (Windows, Linux, macOS)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
