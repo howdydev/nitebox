@@ -1344,6 +1344,68 @@ impl Session {
         vec![Effect::SetFullscreen(self.fullscreen)]
     }
 
+    // ---- phone gestures (ui/phone/player.slint) ---------------------------
+
+    /// Phone: a tap on the video shows or hides the controls (an open
+    /// panel closes first).
+    pub fn tap(&mut self) -> Vec<Effect> {
+        if self.user_input() || self.still_watching {
+            return Vec::new();
+        }
+        if self.panel != Panel::None {
+            self.close_panel();
+            self.wake();
+        } else if self.overlay {
+            self.hide();
+        } else {
+            self.wake();
+        }
+        Vec::new()
+    }
+
+    /// Phone: double-tap skip by `secs` (negative = back). The controls stay
+    /// as they are; the screen shows its own ripple.
+    pub fn tap_seek(&mut self, secs: f64) -> Vec<Effect> {
+        if self.user_input() || self.still_watching {
+            return Vec::new();
+        }
+        self.position = (self.position + secs).clamp(0.0, self.duration.max(0.0));
+        self.seek_hold = SEEK_HOLD;
+        self.refresh_lanes();
+        vec![Effect::SeekTo(self.position)]
+    }
+
+    /// Phone: pinch out fills the screen (crops), pinch in fits the picture.
+    pub fn set_zoom(&mut self, fill: bool) -> Vec<Effect> {
+        let want = usize::from(fill);
+        if self.adjust.zoom == want {
+            return Vec::new();
+        }
+        self.adjust.zoom = want;
+        self.flash(if fill { "Zoomed to fill" } else { "Fit to screen" }.to_owned());
+        self.adjust
+            .props()
+            .into_iter()
+            .map(|(k, v)| Effect::SetProp(k, v))
+            .collect()
+    }
+
+    /// Android: the playback notification's Play / Pause button.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn toggle_play(&mut self) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        self.toggle_pause(&mut fx);
+        fx
+    }
+
+    /// Phone: the panel's close button.
+    pub fn dismiss_panel(&mut self) {
+        if self.panel != Panel::None {
+            self.close_panel();
+            self.wake();
+        }
+    }
+
     /// The seek bar (mouse): user input.
     pub fn seek_to(&mut self, t: f64) -> Vec<Effect> {
         if self.user_input() || self.still_watching {

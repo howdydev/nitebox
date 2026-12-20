@@ -1,0 +1,305 @@
+// Phone search: a real text field (the system keyboard), recent searches,
+// then results as a poster grid. Typing goes to Rust as the whole query
+// (PhoneBridge.query-edited); taps use the search lanes of src/search.rs.
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme } from "../theme/tokens.slint";
+import { SearchView, FocusState, FocusScopeId, SearchBridge, PhoneBridge } from "../theme/types.slint";
+import { Icon } from "../components/icons.slint";
+import { Skeleton, SkeletonText } from "../components/skeleton.slint";
+import { PhoneMetrics, PhoneCard, PhoneChip, PhoneIconButton } from "parts.slint";
+
+export component PhoneSearch inherits Rectangle {
+    in property <SearchView> view;
+    // Hand focus back to the app (hides the keyboard, Back works again).
+    callback release-focus();
+    property <int> recent-lane: 20;
+    property <int> filter-lane: 30;
+    property <int> result-lane: 40;
+
+    background: Palette.base;
+    TouchArea { }
+
+    // Posters per line: the app splits results into lines of this many.
+    property <int> per-line: max(2, floor((root.width - PhoneMetrics.margin * 2 + Sizes.card-gap) / (Sizes.poster-w + Sizes.card-gap)));
+    property <length> cell-w: (root.width - PhoneMetrics.margin * 2 - (root.per-line - 1) * Sizes.card-gap) / root.per-line;
+    init => {
+        SearchBridge.columns-fit = self.per-line;
+        SearchBridge.columns(self.per-line);
+        input.text = root.view.query;
+        input.focus();
+    }
+    changed per-line => {
+        SearchBridge.columns-fit = self.per-line;
+        SearchBridge.columns(self.per-line);
+    }
+    // A recent search was picked, or the app changed the query.
+    property <string> query: root.view.query;
+    changed query => { if (input.text != root.query) { input.text = root.query; } }
+
+    property <length> field-h: 48px;
+    property <length> filters-h: root.view.state == 3 && root.view.filters.length > 0 ? 44px : 0px;
+    property <length> top-h: Theme.inset-top + 10px + root.field-h + 8px + root.filters-h;
+
+    // ---- field --------------------------------------------------------------
+    field := Rectangle {
+        x: PhoneMetrics.margin;
+        y: Theme.inset-top + 10px;
+        width: root.width - PhoneMetrics.margin * 2;
+        height: root.field-h;
+        border-radius: self.height / 2;
+        background: #ffffff12;
+        border-width: input.has-focus ? 2px : 1px;
+        border-color: input.has-focus ? Palette.accent.with-alpha(0.6) : Palette.outline;
+        Icon {
+            x: 14px;
+            y: (parent.height - self.height) / 2;
+            name: "search";
+            size: 20px;
+            color: input.text != "" ? Palette.accent : Palette.text-mute;
+        }
+        if input.text == "": Text {
+            x: 44px;
+            width: parent.width - 44px - 16px;
+            height: parent.height;
+            text: "Movies and series";
+            font-size: Type.body-lg;
+            color: Palette.text-mute;
+            vertical-alignment: center;
+        }
+        input := TextInput {
+            x: 44px;
+            width: parent.width - self.x - (input.text != "" ? 44px : 16px);
+            height: parent.height;
+            single-line: true;
+            vertical-alignment: center;
+            font-size: Type.body-lg;
+            color: Palette.text;
+            selection-background-color: Palette.accent-soft;
+            edited => { PhoneBridge.query-edited(self.text); }
+            accepted => {
+                PhoneBridge.search-submit();
+                root.release-focus();
+            }
+        }
+        if input.text != "": PhoneIconButton {
+            x: parent.width - self.width - 2px;
+            y: (parent.height - self.height) / 2;
+            icon: "close";
+            icon-size: 18px;
+            tapped => {
+                input.text = "";
+                PhoneBridge.query-edited("");
+                input.focus();
+            }
+        }
+        // Some sources are still answering.
+        if root.view.busy: Rectangle {
+            x: parent.height / 2;
+            y: parent.height - 2px;
+            width: parent.width - parent.height;
+            height: 2px;
+            background: Palette.accent.with-alpha(0.55);
+        }
+    }
+
+    // ---- filters (All / Movies / Series) -------------------------------------
+    if root.filters-h > 0: Flickable {
+        y: Theme.inset-top + 10px + root.field-h + 8px;
+        height: 40px;
+        content-width: max(self.width, frow.preferred-width + PhoneMetrics.margin * 2);
+        frow := HorizontalLayout {
+            x: PhoneMetrics.margin;
+            y: 3px;
+            height: 34px;
+            spacing: Space.xs;
+            for c[i] in root.view.filters: PhoneChip {
+                text: c.label;
+                on: c.on;
+                tapped => { FocusState.activate(FocusScopeId.search, root.filter-lane, i); }
+            }
+            Text {
+                text: root.view.status;
+                font-size: Type.caption;
+                color: Palette.text-mute;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // ---- content ----------------------------------------------------------------
+    flick := Flickable {
+        y: root.top-h;
+        height: root.height - self.y - PhoneMetrics.tab-bar;
+        content-height: max(self.height, body.preferred-height);
+        // Scrolling the results puts the keyboard away.
+        changed content-y => { if (input.has-focus && self.content-y < -8px) { root.release-focus(); } }
+
+        body := VerticalLayout {
+            width: flick.width;
+            alignment: start;
+            padding-left: PhoneMetrics.margin;
+            padding-right: PhoneMetrics.margin;
+            padding-bottom: Space.xl;
+            spacing: 0;
+
+            // Recent searches.
+            if root.view.state == 0 && root.view.recents.length > 0: HorizontalLayout {
+                height: 44px;
+                Text {
+                    text: "Recent searches";
+                    font-family: Type.family-display;
+                    font-size: Type.row-title;
+                    font-weight: Type.bold;
+                    color: Palette.text;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Rectangle {
+                    width: clear-label.preferred-width + 20px;
+                    border-radius: self.height / 2;
+                    background: clear-touch.pressed ? #ffffff1f : transparent;
+                    clear-label := Text {
+                        text: "Clear";
+                        font-size: Type.caption;
+                        font-weight: Type.semibold;
+                        color: Palette.text-dim;
+                    }
+                    clear-touch := TouchArea { clicked => { SearchBridge.clear-recents(); } }
+                }
+            }
+            if root.view.state == 0: VerticalLayout {
+                for r[i] in root.view.recents: Rectangle {
+                    height: 48px;
+                    background: rt.pressed ? #ffffff10 : transparent;
+                    rt := TouchArea {
+                        clicked => {
+                            root.release-focus();
+                            FocusState.activate(FocusScopeId.search, root.recent-lane + i, 0);
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon { name: "history"; size: 20px; color: Palette.text-mute; }
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: r;
+                            font-size: Type.body-lg;
+                            color: Palette.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            PhoneIconButton {
+                                icon: "close";
+                                icon-size: 16px;
+                                size: 40px;
+                                tapped => { SearchBridge.remove-recent(i); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Searching: skeleton posters.
+            if root.view.state == 2: VerticalLayout {
+                spacing: 10px;
+                SkeletonText { width: 140px; line-height: Type.row-title * 1.4; }
+                for line in 3: HorizontalLayout {
+                    spacing: Sizes.card-gap;
+                    alignment: start;
+                    for c in root.per-line: Skeleton {
+                        width: root.cell-w;
+                        height: root.cell-w * 1.5;
+                        radius: Radius.sm;
+                    }
+                }
+            }
+
+            // Results.
+            if root.view.state == 3: VerticalLayout {
+                spacing: Sizes.card-gap;
+                for l[li] in root.view.lines: VerticalLayout {
+                    spacing: 6px;
+                    if l.heading != "": HorizontalLayout {
+                        padding-top: li == 0 ? 4px : 14px;
+                        spacing: 8px;
+                        alignment: start;
+                        Text {
+                            text: l.heading;
+                            font-family: Type.family-display;
+                            font-size: Type.row-title;
+                            font-weight: Type.bold;
+                            color: Palette.text;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: l.count;
+                            font-size: Type.caption;
+                            color: Palette.text-mute;
+                            vertical-alignment: center;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Sizes.card-gap;
+                        alignment: start;
+                        for c[ci] in l.items: PhoneCard {
+                            width: root.cell-w;
+                            data: c;
+                            tapped => {
+                                root.release-focus();
+                                FocusState.activate(FocusScopeId.search, root.result-lane + li, ci);
+                            }
+                            held(x, y) => {
+                                FocusState.menu-x = x;
+                                FocusState.menu-y = y;
+                                FocusState.context(FocusScopeId.search, root.result-lane + li, ci);
+                            }
+                        }
+                    }
+                }
+                if root.view.footnote != "": Text {
+                    text: root.view.footnote;
+                    font-size: Type.micro;
+                    color: Palette.text-mute;
+                    wrap: word-wrap;
+                }
+            }
+
+            // Idle, too short, nothing found, nothing can search.
+            if root.view.state != 2 && root.view.state != 3 && !(root.view.state == 0 && root.view.recents.length > 0): VerticalLayout {
+                padding-top: 60px;
+                spacing: 8px;
+                HorizontalLayout {
+                    alignment: center;
+                    Icon { name: root.view.state == 5 ? "info" : "search"; size: 40px; color: Palette.text-mute; }
+                }
+                Text {
+                    text: root.view.message;
+                    font-size: Type.body-lg;
+                    font-weight: Type.semibold;
+                    color: Palette.text;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.view.detail;
+                    font-size: Type.body;
+                    color: Palette.text-dim;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+            if root.view.state == 3 && root.view.lines.length == 0: Text {
+                text: root.view.message;
+                font-size: Type.body;
+                color: Palette.text-dim;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

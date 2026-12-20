@@ -1,0 +1,473 @@
+// Building blocks of the phone layout (Theme.phone). Touch first: tap to
+// open, press and hold for the options menu, swipe to scroll. These never
+// move focus on hover (a finger sliding over a card while scrolling must not
+// change anything); taps go to Rust through FocusState.activate with the
+// same lanes as the TV / PC screens, so the app logic is shared.
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme } from "../theme/tokens.slint";
+import { CardData, RowData, FocusState, FocusScopeId, HomeBridge } from "../theme/types.slint";
+import { Icon } from "../components/icons.slint";
+import { Skeleton } from "../components/skeleton.slint";
+import { ProgressBar } from "../components/cards.slint";
+
+export global PhoneMetrics {
+    // Bottom tab bar, including the system navigation bar under it.
+    out property <length> tab-bar: 58px + Theme.inset-bottom;
+    // Top bar row (under the status bar).
+    out property <length> top-bar: 52px;
+    out property <length> margin: 16px;
+    out property <length> row-gap: 22px;
+    out property <length> row-title-h: 34px;
+    out property <length> touch: 44px;
+}
+
+// A touch surface: tap, or press and hold (about half a second without
+// moving; a scroll cancels it). `held` gets the press point in window
+// coordinates for menus that open where the finger is.
+export component Tappable {
+    in property <bool> enabled: true;
+    callback tapped();
+    callback held(length, length);
+    out property <bool> pressed: touch.pressed;
+    property <bool> fired;
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.fired = false; }
+        }
+        clicked => {
+            if (!root.fired) { root.tapped(); }
+            root.fired = false;
+        }
+    }
+    Timer {
+        interval: 480ms;
+        running: touch.pressed && !root.fired;
+        triggered => {
+            root.fired = true;
+            root.held(touch.absolute-position.x + touch.mouse-x, touch.absolute-position.y + touch.mouse-y);
+        }
+    }
+    @children
+}
+
+// Poster (2:3) or landscape (16:9) card. Landscape cards have their title
+// and subtitle under the picture.
+export component PhoneCard {
+    in property <CardData> data;
+    in property <bool> landscape;
+    in property <bool> selected;
+    callback tapped();
+    callback held(length, length);
+    property <length> art-h: root.landscape ? root.width * 9 / 16 : root.width * 1.5;
+    property <bool> art-gave-up;
+    height: root.landscape ? self.art-h + 6px + Type.label * 1.3 + Type.caption * 1.3 : self.art-h;
+
+    Timer {
+        interval: 12s;
+        running: root.data.art.width == 0 && !root.art-gave-up;
+        triggered => { root.art-gave-up = true; }
+    }
+
+    art := Rectangle {
+        y: 0;
+        width: root.width;
+        height: root.art-h;
+        transform-scale: tap.pressed ? 0.96 : 1.0;
+        animate transform-scale { duration: Motion.instant; easing: Motion.standard; }
+        border-radius: Radius.sm;
+        background: Palette.surface;
+        Rectangle {
+            border-radius: Radius.sm;
+            clip: true;
+            if root.data.art.width == 0 && !root.art-gave-up: Skeleton { radius: Radius.sm; }
+            // No picture: the title on a plain tile.
+            if root.data.art.width == 0 && !root.landscape: Text {
+                x: Space.xs;
+                width: parent.width - Space.xs * 2;
+                text: root.data.title;
+                font-size: Type.caption;
+                font-weight: Type.semibold;
+                color: Palette.text-dim;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                max-lines: 4;
+                overflow: elide;
+            }
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.data.art;
+                image-fit: cover;
+                opacity: root.data.art.width > 0 ? 1 : 0;
+                animate opacity { duration: Motion.reveal; easing: Motion.standard; }
+            }
+            if root.data.progress >= 0: Rectangle {
+                y: parent.height - self.height;
+                height: parent.height * 0.3;
+                background: @linear-gradient(180deg, #00000000 0%, #000000a0 100%);
+            }
+        }
+        Rectangle {
+            border-radius: Radius.sm;
+            border-width: root.selected ? 2px : 1px;
+            border-color: root.selected ? Palette.accent : #ffffff14;
+        }
+        if root.data.badge != "": Rectangle {
+            x: 5px;
+            y: 5px;
+            width: badge.preferred-width + 8px;
+            height: badge.preferred-height + 4px;
+            border-radius: Radius.xs;
+            background: Palette.accent;
+            badge := Text {
+                text: root.data.badge;
+                font-size: 9px;
+                font-weight: Type.heavy;
+                letter-spacing: 0.5px;
+                color: Palette.on-accent;
+            }
+        }
+        if root.data.progress >= 0: ProgressBar {
+            x: 6px;
+            y: parent.height - 6px - self.height;
+            width: parent.width - 12px;
+            height: 3px;
+            value: root.data.progress;
+        }
+    }
+    if root.landscape: VerticalLayout {
+        y: root.art-h + 6px;
+        width: root.width;
+        height: self.preferred-height;
+        spacing: 1px;
+        Text {
+            text: root.data.title;
+            font-size: Type.label;
+            font-weight: Type.semibold;
+            color: Palette.text;
+            overflow: elide;
+        }
+        Text {
+            text: root.data.subtitle;
+            font-size: Type.caption;
+            color: Palette.text-mute;
+            overflow: elide;
+        }
+    }
+    tap := Tappable {
+        tapped => { root.tapped(); }
+        held(x, y) => { root.held(x, y); }
+    }
+}
+
+// A titled row of cards that scrolls sideways with a swipe. Tapping a card
+// activates it in (scope, lane); press and hold opens its menu.
+export component PhoneRow {
+    in property <RowData> data;
+    in property <int> lane;
+    in property <FocusScopeId> scope: FocusScopeId.home;
+    in property <bool> show-title: true;
+    in property <bool> menus: true;
+    // "See all" (home rows): the heading's chevron and the end tile.
+    callback see-all();
+    property <length> card-w: root.data.landscape ? Sizes.landscape-w : Sizes.poster-w;
+    property <length> card-h: root.data.landscape
+        ? Sizes.landscape-w * 9 / 16 + 6px + Type.label * 1.3 + Type.caption * 1.3
+        : Sizes.poster-w * 1.5;
+    property <length> stride: root.card-w + Sizes.card-gap;
+    property <int> tiles: root.data.items.length + (root.data.see-all ? 1 : 0);
+    property <length> title-h: root.show-title ? PhoneMetrics.row-title-h : 0px;
+    height: root.title-h + root.card-h;
+
+    if root.show-title: HorizontalLayout {
+        x: PhoneMetrics.margin;
+        y: 0;
+        width: root.width - PhoneMetrics.margin * 2;
+        height: PhoneMetrics.row-title-h;
+        padding-bottom: 6px;
+        spacing: Space.xs;
+        Text {
+            text: root.data.title;
+            font-family: Type.family-display;
+            font-size: Type.row-title;
+            font-weight: Type.bold;
+            color: Palette.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.data.see-all: VerticalLayout {
+            alignment: center;
+            Icon { name: "chevron-right"; size: 18px; color: Palette.text-dim; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    // The whole heading is the "See all" button.
+    if root.show-title && root.data.see-all: TouchArea {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: PhoneMetrics.row-title-h;
+        clicked => { root.see-all(); }
+    }
+
+    flick := Flickable {
+        y: root.title-h;
+        height: root.card-h;
+        content-width: PhoneMetrics.margin * 2 + root.tiles * root.stride - Sizes.card-gap;
+        content-height: root.card-h;
+        for item[i] in root.data.items: PhoneCard {
+            x: PhoneMetrics.margin + i * root.stride;
+            y: 0;
+            width: root.card-w;
+            data: item;
+            landscape: root.data.landscape;
+            tapped => { FocusState.activate(root.scope, root.lane, i); }
+            held(x, y) => {
+                if (root.menus) {
+                    FocusState.menu-x = x;
+                    FocusState.menu-y = y;
+                    FocusState.context(root.scope, root.lane, i);
+                }
+            }
+        }
+        if root.data.see-all: Rectangle {
+            x: PhoneMetrics.margin + root.data.items.length * root.stride;
+            y: 0;
+            width: root.card-w;
+            height: root.data.landscape ? root.card-w * 9 / 16 : root.card-w * 1.5;
+            border-radius: Radius.sm;
+            background: end-tap.pressed ? #ffffff24 : #ffffff0d;
+            border-width: 1px;
+            border-color: Palette.outline;
+            VerticalLayout {
+                alignment: center;
+                spacing: Space.xs;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 18px;
+                        border-width: 1.5px;
+                        border-color: Palette.outline-strong;
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: "chevron-right";
+                            size: 18px;
+                            color: Palette.text;
+                        }
+                    }
+                }
+                Text {
+                    text: "See all";
+                    horizontal-alignment: center;
+                    font-size: Type.caption;
+                    font-weight: Type.semibold;
+                    color: Palette.text;
+                }
+            }
+            end-tap := TouchArea {
+                clicked => { root.see-all(); }
+            }
+        }
+    }
+}
+
+// A round icon button for top bars (no focus treatment: touch only).
+export component PhoneIconButton {
+    in property <string> icon;
+    in property <bool> active;
+    in property <bool> scrim;
+    in property <length> size: PhoneMetrics.touch;
+    in property <length> icon-size: 22px;
+    callback tapped();
+    width: root.size;
+    height: root.size;
+    Rectangle {
+        border-radius: self.height / 2;
+        background: touch.pressed ? #ffffff2e : (root.scrim ? Palette.ink.with-alpha(0.55) : transparent);
+        animate background { duration: Motion.instant; }
+        Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            name: root.icon;
+            size: root.icon-size;
+            color: root.active ? Palette.accent : Palette.text;
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.tapped(); }
+    }
+}
+
+// A pill that can be on (chips: home sections, seasons, source filters).
+export component PhoneChip {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> outline: true;
+    callback tapped();
+    height: 34px;
+    min-width: label.preferred-width + 28px;
+    preferred-width: self.min-width;
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.on ? Palette.text : (touch.pressed ? #ffffff2a : #ffffff10);
+        border-width: root.on || !root.outline ? 0 : 1px;
+        border-color: Palette.outline-strong;
+        animate background { duration: Motion.fast; }
+        label := Text {
+            text: root.text;
+            font-size: Type.label;
+            font-weight: root.on ? Type.semibold : Type.medium;
+            color: root.on ? Palette.on-light : Palette.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.tapped(); }
+    }
+}
+
+// Full-width primary (filled) or secondary (tinted) button.
+export component PhoneButton {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> primary: true;
+    in property <bool> enabled: true;
+    callback tapped();
+    height: 46px;
+    min-width: row.preferred-width + 32px;
+    Rectangle {
+        border-radius: Radius.sm;
+        background: !root.enabled ? #ffffff10
+            : root.primary ? (touch.pressed ? Palette.accent-fill-pressed : Palette.accent-fill)
+            : (touch.pressed ? #ffffff30 : #ffffff1c);
+        opacity: root.enabled ? 1 : 0.6;
+        row := HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            if root.icon != "": VerticalLayout {
+                alignment: center;
+                Icon {
+                    name: root.icon;
+                    size: 20px;
+                    color: root.primary ? Palette.on-accent : Palette.text;
+                }
+            }
+            Text {
+                text: root.text;
+                font-size: Type.body-lg;
+                font-weight: Type.bold;
+                color: root.primary ? Palette.on-accent : Palette.text;
+                vertical-alignment: center;
+            }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.tapped(); }
+    }
+}
+
+// Icon over a small label (title page actions: My list, Watched, Trailer).
+export component PhoneAction {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> active;
+    callback tapped();
+    min-width: 64px;
+    height: 56px;
+    Rectangle {
+        border-radius: Radius.sm;
+        background: touch.pressed ? #ffffff1a : transparent;
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            HorizontalLayout {
+                alignment: center;
+                Icon {
+                    name: root.icon;
+                    size: 24px;
+                    color: root.active ? Palette.accent : Palette.text;
+                }
+            }
+            Text {
+                text: root.text;
+                font-size: Type.caption;
+                color: Palette.text-dim;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.tapped(); }
+    }
+}
+
+// Bottom tab bar: Home, Discover, Search, Watchlist, Settings. `active` is
+// the index of the tab showing.
+export component PhoneTabBar {
+    in property <int> active;
+    callback picked(int);
+    height: PhoneMetrics.tab-bar;
+    // Taps on the bar's padding don't reach the page under it.
+    TouchArea { }
+    Rectangle {
+        background: Palette.ink.with-alpha(0.97);
+        Rectangle {
+            y: 0;
+            height: 1px;
+            background: Palette.outline;
+        }
+    }
+    HorizontalLayout {
+        y: 0;
+        height: root.height - Theme.inset-bottom;
+        for t[i] in [
+            { icon: "home", label: "Home" },
+            { icon: "compass", label: "Discover" },
+            { icon: "search", label: "Search" },
+            { icon: "bookmark", label: "Watchlist" },
+            { icon: "settings", label: "Settings" },
+        ]: Rectangle {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 56px;
+                        height: 28px;
+                        border-radius: 14px;
+                        background: i == root.active ? Palette.accent-soft : (tab.pressed ? #ffffff14 : transparent);
+                        animate background { duration: Motion.fast; }
+                        Icon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            name: t.icon;
+                            size: 22px;
+                            color: i == root.active ? Palette.accent : Palette.text-dim;
+                        }
+                    }
+                }
+                Text {
+                    text: t.label;
+                    font-size: 11px;
+                    font-weight: i == root.active ? Type.semibold : Type.medium;
+                    color: i == root.active ? Palette.text : Palette.text-mute;
+                    horizontal-alignment: center;
+                }
+            }
+            tab := TouchArea {
+                clicked => { root.picked(i); }
+            }
+        }
+    }
+}

@@ -19,6 +19,13 @@ export global Theme {
     in-out property <bool> lite: false;
     // Android TV: no mouse, an on-screen keyboard that covers the screen.
     in-out property <bool> tv: false;
+    // Android phone or tablet: the touch layout (ui/phone). Off on PC and
+    // TV, where nothing below changes.
+    in-out property <bool> phone: false;
+    // Phone: room taken by the status bar / camera cutout and the system
+    // navigation bar (the window's safe area).
+    in-out property <length> inset-top: 0px;
+    in-out property <length> inset-bottom: 0px;
     // Settings > Appearance (set from Rust): card size and corner
     // roundness as factors, and less movement.
     in-out property <float> card-size: 1.0;
@@ -111,15 +118,15 @@ export global Type {
     out property <string> family-display: "Segoe UI Variable Display";
     out property <string> family-text: "Segoe UI Variable Text";
 
-    out property <length> display: 76px * Theme.s;
-    out property <length> headline: 48px * Theme.s;
-    out property <length> title: 34px * Theme.s;
-    out property <length> row-title: 30px * Theme.s;
-    out property <length> body-lg: 28px * Theme.s;
-    out property <length> body: 25px * Theme.s;
-    out property <length> label: max(13px, 23px * Theme.s);
-    out property <length> caption: max(12px, 20px * Theme.s);
-    out property <length> micro: max(11px, 17px * Theme.s);
+    out property <length> display: Theme.phone ? 30px : 76px * Theme.s;
+    out property <length> headline: Theme.phone ? 24px : 48px * Theme.s;
+    out property <length> title: Theme.phone ? 20px : 34px * Theme.s;
+    out property <length> row-title: Theme.phone ? 17px : 30px * Theme.s;
+    out property <length> body-lg: Theme.phone ? 16px : 28px * Theme.s;
+    out property <length> body: Theme.phone ? 14px : 25px * Theme.s;
+    out property <length> label: Theme.phone ? 14px : max(13px, 23px * Theme.s);
+    out property <length> caption: Theme.phone ? 12px : max(12px, 20px * Theme.s);
+    out property <length> micro: Theme.phone ? 11px : max(11px, 17px * Theme.s);
 
     out property <int> regular: 400;
     out property <int> medium: 500;
@@ -143,7 +150,7 @@ export global Space {
     out property <length> xxxl: 64px * Theme.s;
     out property <length> huge: 96px * Theme.s;
     // Horizontal page margin (TV title-safe area).
-    out property <length> page: 96px * Theme.s;
+    out property <length> page: Theme.phone ? 16px : 96px * Theme.s;
 }
 
 export global Radius {
@@ -176,8 +183,8 @@ export global FocusRing {
     out property <color> color: Palette.accent;
     out property <length> width: max(2px, 4px * Theme.s);
     out property <length> gap: max(2px, 4px * Theme.s);
-    out property <float> card-scale: Theme.reduce-motion ? 1.0 : 1.07;
-    out property <float> control-scale: Theme.reduce-motion ? 1.0 : 1.06;
+    out property <float> card-scale: Theme.reduce-motion || Theme.phone ? 1.0 : 1.07;
+    out property <float> control-scale: Theme.reduce-motion || Theme.phone ? 1.0 : 1.06;
     // Warm ember glow around focused accent elements and cards.
     // Used as shadow colours: none in lite mode.
     out property <color> glow: Theme.lite ? transparent : Palette.accent.with-alpha(0.4);
@@ -213,16 +220,16 @@ export global Motion {
 
 // Component sizes derived from the scale.
 export global Sizes {
-    out property <length> nav-height: 96px * Theme.s;
-    out property <length> control: 64px * Theme.s;
-    out property <length> control-sm: 52px * Theme.s;
-    out property <length> icon: 28px * Theme.s;
-    out property <length> icon-sm: 22px * Theme.s;
-    out property <length> poster-w: 216px * Theme.s * Theme.card-size;
+    out property <length> nav-height: Theme.phone ? 56px : 96px * Theme.s;
+    out property <length> control: Theme.phone ? 48px : 64px * Theme.s;
+    out property <length> control-sm: Theme.phone ? 40px : 52px * Theme.s;
+    out property <length> icon: Theme.phone ? 24px : 28px * Theme.s;
+    out property <length> icon-sm: Theme.phone ? 20px : 22px * Theme.s;
+    out property <length> poster-w: (Theme.phone ? 108px : 216px * Theme.s) * Theme.card-size;
     out property <length> poster-h: self.poster-w * 1.5;
-    out property <length> landscape-w: 400px * Theme.s * Theme.card-size;
+    out property <length> landscape-w: (Theme.phone ? 220px : 400px * Theme.s) * Theme.card-size;
     out property <length> landscape-h: self.landscape-w * 9 / 16;
-    out property <length> card-gap: 28px * Theme.s;
+    out property <length> card-gap: Theme.phone ? 8px : 28px * Theme.s;
     // Room around a card for the scaled-up focus state and its ring.
-    out property <length> card-bleed: 30px * Theme.s;
+    out property <length> card-bleed: Theme.phone ? 2px : 30px * Theme.s;
 }

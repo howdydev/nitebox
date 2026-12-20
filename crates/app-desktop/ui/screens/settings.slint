@@ -10,7 +10,7 @@ component Row inherits Rectangle {
     in property <int> index;
     property <bool> focused: FocusState.is(FocusScopeId.settings, root.index, 0);
 
-    height: 88px * Theme.s;
+    height: Theme.phone ? 62px : 88px * Theme.s;
     border-radius: Radius.md;
     background: root.focused ? Palette.surface-hi : (touch.has-hover ? Palette.surface : transparent);
     border-width: root.focused ? FocusRing.width : 0;
@@ -20,7 +20,8 @@ component Row inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         pointer-event(e) => {
-            if (e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) {
+            // Phone: a finger sliding over rows while scrolling isn't hover.
+            if (!Theme.phone && e.kind == PointerEventKind.move && FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) {
                 FocusState.hover(FocusScopeId.settings, root.index, 0);
             }
         }
@@ -66,7 +67,7 @@ component Row inherits Rectangle {
                 }
                 Text {
                     text: root.data.value;
-                    width: (root.data.swatch-kind != 0 ? 240px : 280px) * Theme.s;
+                    width: Theme.phone ? (root.data.swatch-kind != 0 ? 96px : 116px) : (root.data.swatch-kind != 0 ? 240px : 280px) * Theme.s;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     font-size: Type.body;
@@ -190,7 +191,7 @@ export component SettingsScreen inherits Rectangle {
     background: Palette.base;
 
     // Row positions: fixed heights, plus a title above each section.
-    property <length> row-h: 88px * Theme.s;
+    property <length> row-h: Theme.phone ? 62px : 88px * Theme.s;
     property <length> section-h: Type.title * 2.4;
     pure function row-top(i: int) -> length {
         // Section headers at or above row i.
@@ -209,7 +210,7 @@ export component SettingsScreen inherits Rectangle {
 
     // Header.
     HorizontalLayout {
-        y: Space.xl;
+        y: Theme.phone ? Theme.inset-top + 8px : Space.xl;
         height: Sizes.control;
         padding-left: Space.page;
         padding-right: Space.page;
@@ -231,12 +232,14 @@ export component SettingsScreen inherits Rectangle {
         }
     }
 
-    property <length> top-y: Space.xl + Sizes.control + Space.lg;
+    // Phone: no sidebar; the sections are chips under the header, and the
+    // list scrolls with a swipe above the tab bar.
+    property <length> top-y: Theme.phone ? Theme.inset-top + 8px + Sizes.control + 52px : Space.xl + Sizes.control + Space.lg;
     property <length> side-w: 300px * Theme.s;
-    property <length> content-x: Space.page + root.side-w + Space.xl;
-    property <length> heading-h: Type.headline * 1.6;
+    property <length> content-x: Theme.phone ? 4px : Space.page + root.side-w + Space.xl;
+    property <length> heading-h: Theme.phone ? Type.title * 1.8 : Type.headline * 1.6;
     property <length> list-top: root.top-y + root.heading-h;
-    property <length> list-h: root.height - root.list-top;
+    property <length> list-h: root.height - root.list-top - (Theme.phone ? 58px + Theme.inset-bottom : 0px);
     property <length> content-h: root.row-top(root.rows.length) + Space.xxl;
     // Scrolled by the wheel, and by key / gamepad moves to keep the focused
     // row in view; never by the pointer hovering a row.
@@ -261,7 +264,7 @@ export component SettingsScreen inherits Rectangle {
     changed section => { root.scroll = 0px; }
 
     // Sidebar.
-    VerticalLayout {
+    if !Theme.phone: VerticalLayout {
         x: Space.page;
         y: root.top-y;
         width: root.side-w;
@@ -275,7 +278,35 @@ export component SettingsScreen inherits Rectangle {
             selected: i == root.section;
         }
     }
-    Rectangle {
+    // Phone: the sections as a row of chips.
+    if Theme.phone: Flickable {
+        y: root.top-y - 48px;
+        height: 44px;
+        content-width: max(self.width, side-chips.preferred-width + Space.page * 2);
+        side-chips := HorizontalLayout {
+            x: Space.page;
+            y: 4px;
+            height: 34px;
+            spacing: Space.xs;
+            for sec[i] in root.sections: Rectangle {
+                width: chip-label.preferred-width + 28px;
+                border-radius: self.height / 2;
+                background: i == root.section ? Palette.text : (chip-touch.pressed ? #ffffff2a : #ffffff10);
+                border-width: i == root.section ? 0 : 1px;
+                border-color: Palette.outline-strong;
+                chip-label := Text {
+                    text: sec.label;
+                    font-size: Type.label;
+                    font-weight: i == root.section ? Type.semibold : Type.medium;
+                    color: i == root.section ? Palette.on-light : Palette.text;
+                }
+                chip-touch := TouchArea {
+                    clicked => { FocusState.activate(FocusScopeId.settings, i, 1); }
+                }
+            }
+        }
+    }
+    if !Theme.phone: Rectangle {
         x: root.content-x - Space.lg;
         y: root.top-y;
         width: 1px;
@@ -288,6 +319,7 @@ export component SettingsScreen inherits Rectangle {
         y: root.top-y;
         height: root.heading-h;
         width: root.width - self.x - Space.page;
+        visible: !Theme.phone || root.title != "Settings";
         text: root.heading;
         overflow: elide;
         vertical-alignment: top;
@@ -297,7 +329,32 @@ export component SettingsScreen inherits Rectangle {
         color: Palette.text;
     }
 
-    Rectangle {
+    if Theme.phone: Flickable {
+        x: root.content-x;
+        y: root.list-top;
+        width: root.width - root.content-x * 2;
+        height: root.list-h;
+        content-height: root.content-h;
+        for row[i] in root.rows: Rectangle {
+            y: root.row-top(i) - (row.section != "" ? root.section-h : 0);
+            height: (row.section != "" ? root.section-h : 0) + root.row-h;
+            if row.section != "": Text {
+                x: Space.lg;
+                y: root.section-h - Type.title * 1.6;
+                text: row.section;
+                font-size: Type.title;
+                font-weight: Type.bold;
+                color: Palette.text;
+            }
+            Row {
+                y: row.section != "" ? root.section-h : 0;
+                width: parent.width;
+                data: row;
+                index: i;
+            }
+        }
+    }
+    if !Theme.phone: Rectangle {
         x: root.content-x;
         y: root.list-top;
         width: min(root.width - root.content-x - Space.page, 1100px * Theme.s);

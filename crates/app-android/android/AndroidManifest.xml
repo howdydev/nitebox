@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android TV (leanback) and phone launcher entry. No Java/Kotlin code:
-     Android's NativeActivity loads libmediaplayer.so (the Rust app). -->
+<!-- Android TV (leanback) and phone launcher entry. Android's
+     NativeActivity loads libmediaplayer.so (the Rust app). The only Java in
+     classes.dex is PlaybackService (phones: playing on in the background);
+     the rest is dex the native library loads itself. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.howdydev.nitebox"
     android:versionCode="9"
@@ -15,6 +17,11 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- In-app updates open the system installer for the new APK. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Phones: keep playing with the screen off or in another app, with a
+         Play / Pause notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Installable on TVs (no touchscreen) and on phones/tablets. -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -25,7 +32,7 @@
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/banner"
-        android:hasCode="false"
+        android:hasCode="true"
         android:extractNativeLibs="false"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
 
@@ -33,7 +40,9 @@
             android:name="android.app.NativeActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:screenOrientation="sensorLandscape"
+            android:screenOrientation="unspecified"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density">
             <meta-data android:name="android.app.lib_name" android:value="mediaplayer" />
             <intent-filter>
@@ -42,5 +51,10 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name="io.github.howdydev.nitebox.PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

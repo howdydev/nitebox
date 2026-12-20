@@ -1,0 +1,882 @@
+// Phone player overlay (landscape, full screen). Touch gestures over the
+// video:
+//   tap                show / hide the controls
+//   double-tap         left third: back 10 s, right third: forward 10 s
+//                      (keep tapping to skip further), middle: play / pause
+//   swipe up / down    left half: screen brightness, right half: volume
+//   pinch              out: fill the screen (crop), in: fit the whole picture
+// Buttons go to Rust with the player lanes of src/session.rs, so they do
+// exactly what the TV / PC controls do.
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme } from "../theme/tokens.slint";
+import { PlayerView, PanelItem, FocusState, FocusScopeId, PlayerBridge, PhoneBridge } from "../theme/types.slint";
+import { Icon } from "../components/icons.slint";
+import { SeekBar, StatsCard, Fmt } from "../components/player-parts.slint";
+import { PhoneMetrics, PhoneIconButton, PhoneButton } from "parts.slint";
+
+// A control under the seek bar: icon with a small label.
+component BarButton {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> active;
+    callback tapped();
+    min-width: 60px;
+    height: 48px;
+    Rectangle {
+        border-radius: Radius.sm;
+        background: touch.pressed ? #ffffff22 : transparent;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Icon { name: root.icon; size: 20px; color: root.active ? Palette.accent : Palette.text; }
+            }
+            Text {
+                text: root.text;
+                font-size: Type.caption;
+                font-weight: Type.semibold;
+                color: root.active ? Palette.accent : Palette.text;
+                vertical-alignment: center;
+            }
+        }
+    }
+    touch := TouchArea { clicked => { root.tapped(); } }
+}
+
+// A round control in the middle row (skip back / forward, episodes).
+component RoundButton {
+    in property <string> icon;
+    in property <string> label;
+    in property <length> size: 52px;
+    in property <bool> dim;
+    callback tapped();
+    width: root.size;
+    height: root.size;
+    Rectangle {
+        border-radius: self.width / 2;
+        background: touch.pressed ? #ffffff33 : Palette.ink.with-alpha(0.35);
+        opacity: root.dim ? 0.4 : 1;
+        Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            name: root.icon;
+            size: root.size * 0.52;
+            color: Palette.text;
+        }
+        if root.label != "": Text {
+            y: (parent.height - self.height) / 2 + 1px;
+            width: parent.width;
+            text: root.label;
+            font-size: 10px;
+            font-weight: Type.bold;
+            color: Palette.text;
+            horizontal-alignment: center;
+        }
+    }
+    touch := TouchArea { clicked => { root.tapped(); } }
+}
+
+// Audio, subtitles, speed, adjustments, sleep timer: a sheet on the right
+// that scrolls with a swipe.
+component PhonePanel inherits Rectangle {
+    in property <string> title;
+    in property <[PanelItem]> items;
+    in property <bool> open;
+    changed open => { list.content-y = 0; }
+    changed title => { list.content-y = 0; }
+
+    border-radius: Radius.lg;
+    background: Palette.glass-strong;
+    border-width: 1px;
+    border-color: Palette.outline;
+    // Taps on the sheet stay on it.
+    TouchArea { }
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 52px;
+        padding-left: 18px;
+        padding-right: 6px;
+        Text {
+            text: root.title;
+            font-family: Type.family-display;
+            font-size: Type.title;
+            font-weight: Type.bold;
+            color: Palette.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            PhoneIconButton {
+                icon: "close";
+                // The panel's own toggle closes it (Rust: same as Back).
+                tapped => { PhoneBridge.close-panel(); }
+            }
+        }
+    }
+    list := Flickable {
+        y: 52px;
+        height: parent.height - self.y - 8px;
+        content-height: rows.preferred-height;
+        rows := VerticalLayout {
+            width: list.width;
+            alignment: start;
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 2px;
+            for item[i] in root.items: Rectangle {
+                height: max(46px, row.preferred-height);
+                border-radius: Radius.sm;
+                background: t.pressed ? #ffffff1a : transparent;
+                t := TouchArea {
+                    clicked => { FocusState.activate(FocusScopeId.panel, i, 0); }
+                }
+                row := HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 6px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 10px;
+                    if !item.stepper: VerticalLayout {
+                        alignment: center;
+                        width: 20px;
+                        Icon {
+                            name: item.selected ? "check" : "";
+                            size: 20px;
+                            color: Palette.accent;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: item.label;
+                            font-size: Type.body;
+                            font-weight: item.selected ? Type.semibold : Type.regular;
+                            color: Palette.text;
+                            overflow: elide;
+                        }
+                        if item.detail != "" && !item.stepper: Text {
+                            text: item.detail;
+                            font-size: Type.caption;
+                            color: Palette.text-mute;
+                            overflow: elide;
+                        }
+                    }
+                    if item.stepper && item.detail != "": HorizontalLayout {
+                        spacing: 0;
+                        Rectangle {
+                            width: 40px;
+                            border-radius: 20px;
+                            background: left.pressed ? #ffffff26 : transparent;
+                            Icon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                name: "chevron-left";
+                                size: 20px;
+                                color: Palette.text-dim;
+                            }
+                            left := TouchArea { clicked => { PlayerBridge.panel-step(i, -1); } }
+                        }
+                        Text {
+                            text: item.detail;
+                            min-width: 64px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            font-size: Type.body;
+                            font-weight: Type.semibold;
+                            color: item.selected ? Palette.accent : Palette.text-dim;
+                        }
+                        Rectangle {
+                            width: 40px;
+                            border-radius: 20px;
+                            background: right.pressed ? #ffffff26 : transparent;
+                            Icon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                name: "chevron-right";
+                                size: 20px;
+                                color: Palette.text-dim;
+                            }
+                            right := TouchArea { clicked => { PlayerBridge.panel-step(i, 1); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component PhonePlayer inherits Rectangle {
+    in property <PlayerView> view;
+
+    property <int> lane-top: 0;
+    property <int> lane-prompt: 1;
+    property <int> lane-controls: 3;
+
+    // Android picture-in-picture: the window is a small floating video, so
+    // only the video and subtitles show.
+    property <bool> mini: root.height < 300px || root.width < 300px;
+    property <bool> shown: (root.view.overlay-visible || root.view.panel != 0) && !root.mini;
+    pure function f(lane: int, col: int) -> bool { return FocusState.is(FocusScopeId.player, lane, col); }
+
+    // Side insets in landscape (camera cutout, rounded corners).
+    property <length> side: max(24px, Theme.inset-top);
+
+    // ---- gestures ---------------------------------------------------------
+    // Swipe: 0 none, 1 brightness, 2 volume.
+    property <int> swipe: 0;
+    property <float> swipe-from;
+    property <float> level;
+    property <bool> level-shown;
+    // Taps: one waits briefly for a second one.
+    property <bool> tap-pending;
+    property <length> tap-x;
+    // Double-tap seeking: -1 back, 1 forward; seconds so far this burst.
+    property <int> seek-side;
+    property <int> seek-total;
+    property <duration> seek-at;
+    property <bool> pinching;
+
+    function third(x: length) -> int {
+        return x < root.width / 3 ? -1 : (x > root.width * 2 / 3 ? 1 : 0);
+    }
+    function seek-step(side: int) {
+        root.seek-side = side;
+        root.seek-total += 10;
+        root.seek-at = animation-tick();
+        PhoneBridge.seek-by(side * 10);
+    }
+
+    pinch := ScaleRotateGestureHandler {
+        enabled: !root.mini;
+        started => { root.pinching = true; root.tap-pending = false; }
+        ended => {
+            if (self.scale > 1.15) { PhoneBridge.zoom(true); }
+            if (self.scale < 0.87) { PhoneBridge.zoom(false); }
+            root.pinching = false;
+        }
+        cancelled => { root.pinching = false; }
+
+        surface := TouchArea {
+            enabled: !root.mini;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    root.swipe = 0;
+                }
+                if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                    if (root.swipe != 0) {
+                        root.swipe = 0;
+                        root.level-shown = false;
+                    }
+                }
+            }
+            moved => {
+                if (root.pinching || root.view.panel != 0) { return; }
+                let dx = self.mouse-x - self.pressed-x;
+                let dy = self.mouse-y - self.pressed-y;
+                if (root.swipe == 0 && abs(dy) > 18px && abs(dy) > abs(dx) * 1.5) {
+                    root.tap-pending = false;
+                    root.swipe = self.pressed-x < root.width / 2 ? 1 : 2;
+                    PhoneBridge.begin-swipe();
+                    root.swipe-from = root.swipe == 1 ? PhoneBridge.brightness : PhoneBridge.volume;
+                    root.level-shown = true;
+                }
+                if (root.swipe != 0) {
+                    root.level = clamp(root.swipe-from - dy / (root.height * 0.8), 0, 1);
+                    if (root.swipe == 1) { PhoneBridge.set-brightness(root.level); }
+                    else { PhoneBridge.set-volume(root.level); }
+                }
+            }
+            clicked => {
+                if (root.swipe != 0 || root.pinching) { return; }
+                let side = root.third(self.mouse-x);
+                // Still in a double-tap seek burst: each tap on that side
+                // skips again.
+                if (root.seek-total > 0 && side == root.seek-side && side != 0) {
+                    root.seek-step(side);
+                    return;
+                }
+                if (root.tap-pending) {
+                    root.tap-pending = false;
+                    if (side == 0) {
+                        FocusState.activate(FocusScopeId.player, root.lane-controls, 2);
+                    } else {
+                        root.seek-total = 0;
+                        root.seek-step(side);
+                    }
+                    return;
+                }
+                root.tap-x = self.mouse-x;
+                root.tap-pending = true;
+            }
+        }
+    }
+    Timer {
+        interval: 260ms;
+        running: root.tap-pending;
+        triggered => {
+            root.tap-pending = false;
+            PhoneBridge.tap();
+        }
+    }
+    Timer {
+        interval: 150ms;
+        running: root.seek-total > 0;
+        triggered => {
+            if (animation-tick() - root.seek-at > 900ms) { root.seek-total = 0; }
+        }
+    }
+
+    // ---- scrims -----------------------------------------------------------
+    if !root.mini: Rectangle {
+        opacity: root.shown ? 1 : 0;
+        animate opacity { duration: Motion.overlay; easing: root.shown ? Motion.emphasized : Motion.exit; }
+        visible: self.opacity > 0.01;
+        Rectangle { background: #00000059; }
+        Rectangle {
+            height: parent.height * 0.35;
+            y: 0;
+            background: @linear-gradient(180deg, #000000b3 0%, #00000000 100%);
+        }
+        Rectangle {
+            height: parent.height * 0.45;
+            y: parent.height - self.height;
+            background: @linear-gradient(180deg, #00000000 0%, #000000a6 55%, #000000d9 100%);
+        }
+    }
+
+    // ExoPlayer subtitles (mpv draws its own), as on the TV.
+    if root.view.subtitle-text != "": Rectangle {
+        property <length> lift: max(root.height * root.view.subtitle-lift, root.shown ? bottom.preferred-height : 0px);
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - self.lift;
+        property <length> pad-x: root.view.subtitle-box ? root.height * 0.01 : 0px;
+        property <length> pad-y: root.view.subtitle-box ? root.height * 0.005 : 0px;
+        width: min(sub-text.preferred-width, root.width * 0.85) + 2 * self.pad-x;
+        height: sub-text.preferred-height + 2 * self.pad-y;
+        border-radius: root.view.subtitle-box ? 4px : 0px;
+        background: root.view.subtitle-box ? root.view.subtitle-outline : transparent;
+        sub-text := Text {
+            x: parent.pad-x;
+            y: parent.pad-y;
+            width: parent.width - 2 * parent.pad-x;
+            text: root.view.subtitle-text;
+            font-size: root.height * root.view.subtitle-size;
+            font-weight: 600;
+            color: root.view.subtitle-color;
+            stroke: root.view.subtitle-box ? transparent : root.view.subtitle-outline;
+            stroke-width: root.view.subtitle-box ? 0px : root.height * root.view.subtitle-outline-width;
+            stroke-style: outside;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+
+    // ---- double-tap seek ripple --------------------------------------------
+    if root.seek-total > 0 && !root.mini: Rectangle {
+        x: root.seek-side < 0 ? 0 : root.width * 0.62;
+        width: root.width * 0.38;
+        border-radius: root.height / 2;
+        background: #ffffff14;
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            HorizontalLayout {
+                alignment: center;
+                Icon { name: root.seek-side < 0 ? "replay" : "forward"; size: 34px; color: Palette.text; }
+            }
+            Text {
+                text: root.seek-total + " seconds";
+                font-size: Type.label;
+                font-weight: Type.semibold;
+                color: Palette.text;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // ---- brightness / volume level ---------------------------------------
+    if root.level-shown && !root.mini: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: Space.xl + Theme.inset-top * 0;
+        width: 200px;
+        height: 40px;
+        border-radius: 20px;
+        background: Palette.ink.with-alpha(0.8);
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 16px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Icon { name: root.swipe == 1 ? "sun" : (root.level <= 0 ? "mute" : "volume"); size: 20px; color: Palette.text; }
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: #ffffff33;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * root.level;
+                        border-radius: 2px;
+                        background: Palette.accent-fill;
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- prompts (also when the controls are hidden) ---------------------
+    property <length> prompt-bottom: root.shown ? bottom.preferred-height + 8px : 24px;
+    animate prompt-bottom { duration: Motion.overlay; easing: Motion.emphasized; }
+
+    if root.view.show-skip-intro && !root.view.show-next-card && !root.mini: Rectangle {
+        x: root.width - root.side - self.width;
+        y: root.height - root.prompt-bottom - self.height;
+        width: skip-row.preferred-width + 32px;
+        height: 44px;
+        border-radius: 22px;
+        background: skip-touch.pressed ? Palette.text : Palette.glass-strong;
+        border-width: 1px;
+        border-color: Palette.outline-strong;
+        skip-row := HorizontalLayout {
+            alignment: center;
+            spacing: 6px;
+            Text {
+                text: root.view.skip-label;
+                font-size: Type.label;
+                font-weight: Type.bold;
+                color: skip-touch.pressed ? Palette.on-light : Palette.text;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Icon { name: "chevron-right"; size: 18px; color: skip-touch.pressed ? Palette.on-light : Palette.text; }
+            }
+        }
+        skip-touch := TouchArea {
+            clicked => { FocusState.activate(FocusScopeId.player, root.lane-prompt, 0); }
+        }
+    }
+
+    if root.view.show-next-card && !root.mini: Rectangle {
+        x: root.width - root.side - self.width;
+        y: root.height - root.prompt-bottom - self.height;
+        width: min(380px, root.width * 0.55);
+        height: 96px;
+        border-radius: Radius.md;
+        background: Palette.glass-strong;
+        border-width: 1px;
+        border-color: Palette.outline;
+        TouchArea { }
+        HorizontalLayout {
+            padding: 8px;
+            spacing: 10px;
+            Rectangle {
+                width: (parent.height - 16px) * 16 / 9;
+                border-radius: Radius.sm;
+                background: Palette.surface;
+                clip: true;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.view.next-art;
+                    image-fit: cover;
+                }
+                Rectangle {
+                    y: parent.height - self.height;
+                    height: 3px;
+                    background: #ffffff33;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(root.view.next-remaining, 0, 1);
+                        background: Palette.accent-fill;
+                        animate width { duration: 250ms; }
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: "UP NEXT · " + root.view.next-seconds + " s";
+                    font-size: Type.micro;
+                    font-weight: Type.bold;
+                    color: Palette.accent;
+                }
+                Text {
+                    text: root.view.next-title;
+                    font-size: Type.label;
+                    font-weight: Type.bold;
+                    color: Palette.text;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    padding-top: 4px;
+                    spacing: 6px;
+                    alignment: start;
+                    Rectangle {
+                        width: play-now.preferred-width + 24px;
+                        height: 30px;
+                        border-radius: 15px;
+                        background: Palette.accent-fill;
+                        play-now := Text {
+                            text: "Play now";
+                            font-size: Type.caption;
+                            font-weight: Type.bold;
+                            color: Palette.on-accent;
+                        }
+                        TouchArea { clicked => { FocusState.activate(FocusScopeId.player, root.lane-prompt, 0); } }
+                    }
+                    Rectangle {
+                        width: cancel-t.preferred-width + 24px;
+                        height: 30px;
+                        border-radius: 15px;
+                        background: #ffffff1c;
+                        cancel-t := Text {
+                            text: "Cancel";
+                            font-size: Type.caption;
+                            font-weight: Type.semibold;
+                            color: Palette.text;
+                        }
+                        TouchArea { clicked => { FocusState.activate(FocusScopeId.player, root.lane-prompt, 1); } }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- controls ---------------------------------------------------------
+    overlay := Rectangle {
+        opacity: root.shown ? 1 : 0;
+        animate opacity { duration: Motion.overlay; easing: root.shown ? Motion.emphasized : Motion.exit; }
+        visible: self.opacity > 0.01;
+
+        // Top: back, title, change source, picture-in-picture.
+        HorizontalLayout {
+            x: root.side - 10px;
+            y: 8px;
+            width: root.width - root.side * 2 + 20px;
+            height: 52px;
+            spacing: 4px;
+            VerticalLayout {
+                alignment: center;
+                PhoneIconButton {
+                    icon: "back";
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-top, 0); }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 0;
+                Text {
+                    text: root.view.title;
+                    font-family: Type.family-display;
+                    font-size: Type.body-lg;
+                    font-weight: Type.bold;
+                    color: Palette.text;
+                    overflow: elide;
+                }
+                if root.view.episode-line != "": Text {
+                    text: root.view.episode-line;
+                    font-size: Type.caption;
+                    color: Palette.text-dim;
+                    overflow: elide;
+                }
+            }
+            if root.view.has-sources: VerticalLayout {
+                alignment: center;
+                PhoneIconButton {
+                    icon: "sources";
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-top, 1); }
+                }
+            }
+            if PhoneBridge.pip-supported: VerticalLayout {
+                alignment: center;
+                PhoneIconButton {
+                    icon: "pip";
+                    tapped => { PhoneBridge.enter-pip(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                PhoneIconButton {
+                    icon: "stats";
+                    active: root.view.stats-visible;
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-controls, 10); }
+                }
+            }
+        }
+
+        // Middle: previous, back 10, play / pause, forward 10, next.
+        HorizontalLayout {
+            x: 0;
+            y: (root.height - 76px) / 2;
+            width: root.width;
+            height: 76px;
+            alignment: center;
+            spacing: root.width * 0.05;
+            if root.view.has-episodes: VerticalLayout {
+                alignment: center;
+                RoundButton {
+                    icon: "prev";
+                    size: 44px;
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-controls, 0); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                RoundButton {
+                    icon: "replay";
+                    label: "10";
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-controls, 1); }
+                }
+            }
+            Rectangle {
+                width: 76px;
+                height: 76px;
+                border-radius: 38px;
+                background: play-touch.pressed ? Palette.accent-fill-pressed : Palette.accent-fill;
+                Icon {
+                    x: (parent.width - self.width) / 2 + (root.view.paused ? 3px : 0);
+                    y: (parent.height - self.height) / 2;
+                    name: root.view.paused ? "play" : "pause";
+                    size: 34px;
+                    color: Palette.on-accent;
+                }
+                play-touch := TouchArea {
+                    clicked => { FocusState.activate(FocusScopeId.player, root.lane-controls, 2); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                RoundButton {
+                    icon: "forward";
+                    label: "10";
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-controls, 3); }
+                }
+            }
+            if root.view.has-episodes: VerticalLayout {
+                alignment: center;
+                RoundButton {
+                    icon: "next";
+                    size: 44px;
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-controls, 4); }
+                }
+            }
+        }
+
+        // Bottom: seek bar, then the track and picture controls.
+        bottom := VerticalLayout {
+            x: root.side;
+            width: root.width - root.side * 2;
+            y: root.height - self.height;
+            height: self.preferred-height;
+            padding-bottom: 6px;
+            spacing: 0;
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: Fmt.time(seek-bar.shown-time);
+                    min-width: 48px;
+                    font-size: Type.caption;
+                    font-weight: Type.semibold;
+                    color: Palette.text;
+                    vertical-alignment: center;
+                }
+                seek-bar := SeekBar {
+                    horizontal-stretch: 1;
+                    height: 40px;
+                    position: root.view.position;
+                    duration: root.view.duration;
+                    buffered: root.view.buffered;
+                    chapters: root.view.chapters;
+                    hovered => { PlayerBridge.activity(); }
+                    seek(t) => { PlayerBridge.seek-to(t); }
+                    scrubbing(b) => { PlayerBridge.scrubbing(b); }
+                }
+                Text {
+                    text: "-" + Fmt.time(root.view.duration - seek-bar.shown-time);
+                    min-width: 48px;
+                    horizontal-alignment: right;
+                    font-size: Type.caption;
+                    font-weight: Type.semibold;
+                    color: Palette.text-dim;
+                    vertical-alignment: center;
+                }
+            }
+            HorizontalLayout {
+                alignment: space-between;
+                BarButton {
+                    icon: "subtitles";
+                    text: "Subtitles";
+                    active: root.view.panel == 2;
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-controls, 7); }
+                }
+                BarButton {
+                    icon: "audio";
+                    text: "Audio";
+                    active: root.view.panel == 1;
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-controls, 8); }
+                }
+                BarButton {
+                    icon: "speed";
+                    text: Math.round(root.view.speed * 100) / 100 + "×";
+                    active: root.view.panel == 3;
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-controls, 9); }
+                }
+                BarButton {
+                    icon: "tune";
+                    text: "Picture";
+                    active: root.view.panel == 5;
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-controls, 11); }
+                }
+                BarButton {
+                    icon: "moon";
+                    text: root.view.sleep-label != "" ? root.view.sleep-label : "Sleep";
+                    active: root.view.panel == 6 || root.view.sleep-label != "";
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-controls, 12); }
+                }
+                if root.view.has-episodes: BarButton {
+                    icon: "next";
+                    text: "Next";
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-controls, 4); }
+                }
+            }
+        }
+    }
+
+    // Loading / error message over the video.
+    if root.view.status != "": Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2 + (root.shown ? 70px : 0);
+        width: min(root.width - root.side * 2, 460px);
+        height: status-text.preferred-height + 28px;
+        border-radius: Radius.md;
+        background: Palette.glass;
+        status-text := Text {
+            x: 16px;
+            width: parent.width - 32px;
+            text: root.view.status;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-size: Type.body;
+            font-weight: Type.semibold;
+            color: root.view.status-error ? Palette.danger : Palette.text;
+        }
+    }
+
+    if root.view.stats-visible && !root.mini: StatsCard {
+        x: root.width - root.side - self.width;
+        y: 64px;
+        lines: root.view.stats;
+    }
+
+    // Volume (hardware keys) and short notices.
+    if (root.view.volume-flash || root.view.notice-flash) && !root.level-shown && !root.mini: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 64px;
+        width: notice-text.preferred-width + 32px;
+        height: 36px;
+        border-radius: 18px;
+        background: Palette.ink.with-alpha(0.8);
+        notice-text := Text {
+            text: root.view.notice-flash ? root.view.notice : "Volume " + Math.round(root.view.volume) + "%";
+            font-size: Type.label;
+            font-weight: Type.semibold;
+            color: Palette.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // Track / speed / adjustments sheet.
+    if !root.mini: PhonePanel {
+        width: min(360px, root.width * 0.5);
+        x: root.view.panel != 0 ? root.width - self.width - 12px : root.width + 12px;
+        animate x { duration: Motion.slow; easing: Motion.emphasized; }
+        y: 12px;
+        height: root.height - 24px;
+        visible: self.x < root.width;
+        open: root.view.panel != 0;
+        title: root.view.panel-title;
+        items: root.view.panel-items;
+    }
+
+    // Sleep timer ran out: dimmed; a tap wakes it.
+    if root.view.slept: Rectangle {
+        background: #000000e6;
+        TouchArea { clicked => { PlayerBridge.surface-clicked(); } }
+        VerticalLayout {
+            alignment: center;
+            spacing: 8px;
+            HorizontalLayout {
+                alignment: center;
+                Icon { name: "moon"; size: 32px; color: Palette.text-dim; }
+            }
+            Text {
+                text: "Sleep timer ended";
+                horizontal-alignment: center;
+                font-size: Type.title;
+                font-weight: Type.semibold;
+                color: Palette.text-dim;
+            }
+            Text {
+                text: "Tap to wake up";
+                horizontal-alignment: center;
+                font-size: Type.label;
+                color: Palette.text-dim;
+            }
+        }
+    }
+
+    // "Are you still watching?"
+    if root.view.still-watching: Rectangle {
+        background: #000000bf;
+        TouchArea { }
+        VerticalLayout {
+            x: root.side;
+            width: root.width - root.side * 2;
+            alignment: center;
+            spacing: 14px;
+            Text {
+                text: "Are you still watching?";
+                horizontal-alignment: center;
+                font-size: Type.headline;
+                font-weight: Type.bold;
+                color: Palette.text;
+            }
+            Text {
+                text: root.view.still-title;
+                visible: root.view.still-title != "";
+                horizontal-alignment: center;
+                font-size: Type.body;
+                color: Palette.text-dim;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 12px;
+                PhoneButton {
+                    text: "Continue";
+                    icon: "play";
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-prompt, 0); }
+                }
+                PhoneButton {
+                    text: "Stop";
+                    primary: false;
+                    tapped => { FocusState.activate(FocusScopeId.player, root.lane-prompt, 1); }
+                }
+            }
+        }
+    }
+}

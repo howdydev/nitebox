@@ -88,6 +88,59 @@ pub fn ca_file() -> Option<std::path::PathBuf> {
     Some(path)
 }
 
+/// A phone or tablet (touch screen, not a TV): the app uses its touch
+/// layout. TVs report the television UI mode or the leanback feature.
+pub fn is_phone() -> bool {
+    use jni::objects::{JObject, JValue};
+    let ctx = ndk_context::android_context();
+    // SAFETY: the VM and context pointers come from the NativeActivity glue
+    // and stay valid for the life of the process.
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }) else {
+        return false;
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return false;
+    };
+    // SAFETY: the activity's global reference, valid while the app runs; it
+    // is forgotten below, never freed here.
+    let context = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let r = (|| -> jni::errors::Result<bool> {
+        let name = env.new_string("uimode")?;
+        let ui = env
+            .call_method(
+                &context,
+                "getSystemService",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+                &[JValue::Object(&name)],
+            )?
+            .l()?;
+        if !ui.is_null() {
+            let mode = env.call_method(&ui, "getCurrentModeType", "()I", &[])?.i()?;
+            // Configuration.UI_MODE_TYPE_TELEVISION
+            if mode == 4 {
+                return Ok(false);
+            }
+        }
+        let pm = env
+            .call_method(&context, "getPackageManager", "()Landroid/content/pm/PackageManager;", &[])?
+            .l()?;
+        let has = |env: &mut jni::JNIEnv, f: &str| -> jni::errors::Result<bool> {
+            let f = env.new_string(f)?;
+            env.call_method(&pm, "hasSystemFeature", "(Ljava/lang/String;)Z", &[JValue::Object(&f)])?
+                .z()
+        };
+        if has(&mut env, "android.software.leanback")? {
+            return Ok(false);
+        }
+        has(&mut env, "android.hardware.touchscreen")
+    })();
+    std::mem::forget(context);
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    r.unwrap_or(false)
+}
+
 /// How long the "Press Back again to exit" prompt stays armed
 /// (Toast.LENGTH_SHORT is about 2 s).
 const EXIT_WINDOW: std::time::Duration = std::time::Duration::from_millis(2000);
@@ -520,5 +573,78 @@ pub mod exo {
     }
     pub fn decoder() -> String {
         get_string("decoder")
+    }
+
+    fn get_bool(name: &str) -> Option<bool> {
+        with_class(|env, c| env.call_static_method(c, name, "()Z", &[])?.z())
+    }
+    fn get_float(name: &str) -> Option<f32> {
+        with_class(|env, c| env.call_static_method(c, name, "()F", &[])?.f())
+    }
+    fn get_int(name: &str) -> Option<i32> {
+        with_class(|env, c| env.call_static_method(c, name, "()I", &[])?.i())
+    }
+
+    // ---- phones and tablets ----------------------------------------------
+
+    /// ActivityInfo.SCREEN_ORIENTATION_*.
+    pub fn set_orientation(o: i32) {
+        call("setOrientation", "(I)V", &[JValue::Int(o)]);
+    }
+    /// Smallest screen width in dp; 0 before the activity is known.
+    pub fn smallest_width_dp() -> i32 {
+        get_int("smallestWidthDp").unwrap_or(0)
+    }
+    /// This window's brightness (the system's when unset), 0..1.
+    pub fn brightness() -> f32 {
+        get_float("brightness").unwrap_or(0.5)
+    }
+    /// 0..1 for this window; below 0 hands brightness back to the system.
+    pub fn set_brightness(b: f32) {
+        call("setBrightness", "(F)V", &[JValue::Float(b)]);
+    }
+    /// The phone's media volume, 0..1.
+    pub fn media_volume() -> f32 {
+        get_float("mediaVolume").unwrap_or(0.5)
+    }
+    pub fn set_media_volume(v: f32) {
+        call("setMediaVolume", "(F)V", &[JValue::Float(v)]);
+    }
+    pub fn pip_supported() -> bool {
+        get_bool("pipSupported").unwrap_or(false)
+    }
+    pub fn enter_pip(aspect: f32) {
+        call("enterPip", "(F)V", &[JValue::Float(aspect)]);
+    }
+    /// Android 12+: leaving the app mid-video shrinks it to a floating window.
+    pub fn set_auto_pip(on: bool, aspect: f32) {
+        call(
+            "setAutoPip",
+            "(ZF)V",
+            &[JValue::Bool(on as u8), JValue::Float(aspect)],
+        );
+    }
+    pub fn in_pip() -> bool {
+        get_bool("inPip").unwrap_or(false)
+    }
+    /// Show / update the playback notification (foreground service).
+    pub fn start_playback(title: &str, paused: bool) {
+        with_class(|env, c| {
+            let t = env.new_string(title)?;
+            env.call_static_method(
+                c,
+                "startPlayback",
+                "(Ljava/lang/String;Z)V",
+                &[JValue::Object(&t), JValue::Bool(paused as u8)],
+            )
+            .map(|_| ())
+        });
+    }
+    pub fn stop_playback() {
+        call("stopPlayback", "()V", &[]);
+    }
+    /// The notification's Play / Pause was pressed since the last call.
+    pub fn take_toggle() -> bool {
+        get_bool("takeToggle").unwrap_or(false)
     }
 }

@@ -86,6 +86,17 @@ aapt2="$build_tools/aapt2"
 # 3. Native libraries: stored uncompressed (extractNativeLibs=false).
 (cd "$stage" && zip -q -0 -r base.apk lib)
 
+# 3b. classes.dex: PlaybackService (phones: playing on in the background).
+# The system starts services by name, so this one class lives in the APK's
+# own dex; everything else is in the dex the native library loads.
+javac_bin="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
+mkdir -p "$stage/classes" "$stage/dex"
+"$javac_bin" -source 8 -target 8 -encoding UTF-8 -nowarn -cp "$ANDROID_JAR" -d "$stage/classes" \
+  $(find android/java -name '*.java')
+"$build_tools/d8" --min-api 26 --lib "$ANDROID_JAR" --output "$stage/dex" \
+  $(find "$stage/classes" -name '*.class')
+(cd "$stage/dex" && zip -q -0 ../base.apk classes.dex)
+
 # 4. Align (16 KiB pages for .so) and sign with a debug key.
 "$build_tools/zipalign" -f -P 16 4 "$stage/base.apk" "$stage/aligned.apk"
 # The repo's debug key (not a secret: debug builds only), so every build,

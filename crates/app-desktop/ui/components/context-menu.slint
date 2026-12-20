@@ -9,7 +9,7 @@ component MenuRow {
     in property <bool> focused;
     callback clicked();
     callback hovered();
-    height: max(40px, 60px * Theme.s);
+    height: Theme.phone ? 52px : max(40px, 60px * Theme.s);
 
     Rectangle {
         border-radius: Radius.sm;
@@ -66,40 +66,44 @@ export component ContextMenu {
         }
         scroll-event(e) => { accept }
         Rectangle {
-            background: root.view.at-pointer ? #00000033 : #000000a0;
+            background: root.view.at-pointer && !Theme.phone ? #00000033 : #000000a0;
             opacity: root.shown;
         }
     }
 
+    // Phone: a sheet from the bottom edge, whatever opened it.
     card := Rectangle {
         property <length> h: col.preferred-height;
-        width: root.menu-w;
-        height: self.h;
-        x: root.view.at-pointer
+        width: Theme.phone ? root.width : root.menu-w;
+        height: Theme.phone ? self.h + Radius.lg : self.h;
+        x: Theme.phone ? 0 : root.view.at-pointer
             ? clamp(FocusState.menu-x, root.pad, root.width - self.width - root.pad)
             : (root.width - self.width) / 2;
-        y: root.view.at-pointer
+        y: Theme.phone ? (root.view.open ? root.height - self.h : root.height) : root.view.at-pointer
             ? (FocusState.menu-y + self.h + root.pad > root.height
                 ? max(root.pad, FocusState.menu-y - self.h)
                 : FocusState.menu-y)
             : (root.height - self.h) / 2;
-        border-radius: Radius.md;
-        background: Palette.glass-strong;
+        border-radius: Theme.phone ? Radius.lg : Radius.md;
+        background: Theme.phone ? Palette.raised : Palette.glass-strong;
         border-width: 1px;
         border-color: Palette.outline;
         drop-shadow-blur: Elevation.e3-blur;
         drop-shadow-offset-y: Elevation.e3-y;
         drop-shadow-color: Elevation.e3-color;
         opacity: root.shown;
-        transform-scale: root.view.open ? 1 : 0.94;
+        transform-scale: root.view.open || Theme.phone ? 1 : 0.94;
         animate opacity { duration: Motion.fast; easing: Motion.standard; }
         animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+        // Phone: the sheet slides up (no movement on PC / TV).
+        animate y { duration: Theme.phone ? Motion.base : 0ms; easing: Motion.emphasized; }
 
         // Swallow clicks on the card's padding.
         TouchArea { }
 
         col := VerticalLayout {
             padding: Space.xs;
+            padding-bottom: Space.xs + (Theme.phone ? Theme.inset-bottom + 8px : 0px);
             spacing: Space.xxs;
             VerticalLayout {
                 padding-left: Space.md;

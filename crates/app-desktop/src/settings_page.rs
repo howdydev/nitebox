@@ -38,6 +38,8 @@ pub enum RowId {
     PauseMinimized,
     /// Android: ExoPlayer or mpv.
     AndroidPlayer,
+    /// Phones: keep playing in the background.
+    BackgroundAudio,
     AniSkip,
     DetectIntros,
     AudioLanguage,
@@ -863,8 +865,10 @@ impl SettingsPage {
                 (RowId::EpisodeReminders, "Calendar"),
                 (RowId::PauseMinimized, "Window"),
                 (RowId::AndroidPlayer, "Player"),
+                (RowId::BackgroundAudio, ""),
             ]
             .into_iter()
+            .filter(|(r, _)| crate::phone::phone() || *r != RowId::BackgroundAudio)
             .filter(|(r, _)| !ANDROID || *r != RowId::PauseMinimized)
             .filter(|(r, _)| ANDROID || *r != RowId::AndroidPlayer)
             .collect(),
@@ -1154,6 +1158,11 @@ impl SettingsPage {
                 "Video player",
                 label_of(ANDROID_PLAYERS, &s.playback.android_player),
                 "ExoPlayer uses the TV's own video decoders (best for 4K). mpv plays more formats. Applies to the next video",
+            ),
+            RowId::BackgroundAudio => switch(
+                "Keep playing in the background",
+                s.playback.background_audio,
+                "Sound carries on with the screen off or in another app, with Play / Pause in the notification",
             ),
             RowId::PauseMinimized => switch(
                 "Pause when minimised",
@@ -2528,6 +2537,7 @@ impl SettingsPage {
                 s.playback.autoplay_countdown_secs = COUNTDOWNS[wrap(i, dir, COUNTDOWNS.len())];
             }
             RowId::PauseMinimized => s.playback.pause_on_minimize = !s.playback.pause_on_minimize,
+            RowId::BackgroundAudio => s.playback.background_audio = !s.playback.background_audio,
             RowId::AndroidPlayer => {
                 s.playback.android_player = step(ANDROID_PLAYERS, &s.playback.android_player, dir)
             }

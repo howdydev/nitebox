@@ -686,4 +686,214 @@ public final class NiteboxExo {
             return t.toString();
         }
     }
+
+    // ---- Phones and tablets (the app's touch layout) ----------------------
+
+    /** Screen orientation (ActivityInfo.SCREEN_ORIENTATION_*). */
+    public static void setOrientation(int orientation) {
+        post(() -> {
+            if (sActivity != null && sActivity.getRequestedOrientation() != orientation) {
+                sActivity.setRequestedOrientation(orientation);
+            }
+        });
+    }
+
+    /** Smallest screen width in dp (phones are under 600). */
+    public static int smallestWidthDp() {
+        Activity a = sActivity;
+        return a == null ? 0 : a.getResources().getConfiguration().smallestScreenWidthDp;
+    }
+
+    /** This window's brightness, 0..1; the system's when it has none of its own. */
+    public static float brightness() {
+        Activity a = sActivity;
+        if (a == null) {
+            return 0.5f;
+        }
+        float b = a.getWindow().getAttributes().screenBrightness;
+        if (b >= 0) {
+            return b;
+        }
+        try {
+            int sys = android.provider.Settings.System.getInt(
+                    a.getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS);
+            return Math.max(0f, Math.min(1f, sys / 255f));
+        } catch (Throwable t) {
+            return 0.5f;
+        }
+    }
+
+    /** Brightness for this window only, 0..1; below 0 gives it back to the system. */
+    public static void setBrightness(float b) {
+        post(() -> {
+            if (sActivity == null) {
+                return;
+            }
+            android.view.WindowManager.LayoutParams lp = sActivity.getWindow().getAttributes();
+            lp.screenBrightness = b < 0 ? android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    : Math.max(0.01f, Math.min(1f, b));
+            sActivity.getWindow().setAttributes(lp);
+        });
+    }
+
+    private static android.media.AudioManager audio() {
+        Activity a = sActivity;
+        return a == null ? null
+                : (android.media.AudioManager) a.getSystemService(android.content.Context.AUDIO_SERVICE);
+    }
+
+    /** The phone's media volume, 0..1. */
+    public static float mediaVolume() {
+        android.media.AudioManager am = audio();
+        if (am == null) {
+            return 0.5f;
+        }
+        int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+        return max <= 0 ? 0.5f : (float) am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / max;
+    }
+
+    /** Set the phone's media volume, 0..1 (no system volume panel). */
+    public static void setMediaVolume(float v) {
+        android.media.AudioManager am = audio();
+        if (am == null) {
+            return;
+        }
+        int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+        int step = Math.round(Math.max(0f, Math.min(1f, v)) * max);
+        try {
+            am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0);
+        } catch (Throwable t) {
+            android.util.Log.w("Nitebox", "volume", t);
+        }
+    }
+
+    /** Picture-in-picture can be used (the device has it and allows it). */
+    public static boolean pipSupported() {
+        Activity a = sActivity;
+        return a != null && a.getPackageManager().hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    private static android.app.PictureInPictureParams pipParams(float aspect, boolean auto) {
+        // Android allows 1:2.39 .. 2.39:1.
+        float r = aspect > 0 ? Math.max(0.42f, Math.min(2.39f, aspect)) : 16f / 9f;
+        android.app.PictureInPictureParams.Builder b = new android.app.PictureInPictureParams.Builder()
+                .setAspectRatio(new android.util.Rational(Math.round(r * 1000), 1000));
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            b.setAutoEnterEnabled(auto);
+            b.setSeamlessResizeEnabled(true);
+        }
+        return b.build();
+    }
+
+    /** Shrink to a floating video window now. */
+    public static void enterPip(float aspect) {
+        post(() -> {
+            if (sActivity == null) {
+                return;
+            }
+            try {
+                sActivity.enterPictureInPictureMode(pipParams(aspect, true));
+            } catch (Throwable t) {
+                android.util.Log.w("Nitebox", "pip", t);
+            }
+        });
+    }
+
+    /** Android 12+: go to the floating window by itself when the person leaves the app mid-video. */
+    public static void setAutoPip(boolean on, float aspect) {
+        post(() -> {
+            if (sActivity == null || !pipSupported()) {
+                return;
+            }
+            try {
+                sActivity.setPictureInPictureParams(pipParams(aspect, on));
+            } catch (Throwable t) {
+                android.util.Log.w("Nitebox", "pip params", t);
+            }
+        });
+    }
+
+    /** The activity is in picture-in-picture right now. */
+    public static boolean inPip() {
+        Activity a = sActivity;
+        return a != null && a.isInPictureInPictureMode();
+    }
+
+    // Background playback: a foreground service (PlaybackService, in the
+    // APK's own classes.dex) keeps the app alive with a notification while
+    // a video plays out of sight. Its Play / Pause button comes back here as
+    // a broadcast; the app picks it up with takeToggle().
+    static final String ACTION_TOGGLE = "io.github.howdydev.nitebox.TOGGLE";
+    static final String SERVICE = "io.github.howdydev.nitebox.PlaybackService";
+    static volatile boolean sToggle = false;
+    static android.content.BroadcastReceiver sReceiver;
+    static boolean sAskedNotify = false;
+
+    private static android.content.Intent serviceIntent(Activity a) {
+        android.content.Intent i = new android.content.Intent();
+        i.setComponent(new android.content.ComponentName(a.getPackageName(), SERVICE));
+        return i;
+    }
+
+    /** Show / update the playback notification and keep the app alive. */
+    public static void startPlayback(String title, boolean paused) {
+        post(() -> {
+            Activity a = sActivity;
+            if (a == null) {
+                return;
+            }
+            try {
+                if (sReceiver == null) {
+                    sReceiver = new android.content.BroadcastReceiver() {
+                        @Override
+                        public void onReceive(android.content.Context c, android.content.Intent i) {
+                            sToggle = true;
+                        }
+                    };
+                    android.content.IntentFilter f = new android.content.IntentFilter(ACTION_TOGGLE);
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        a.registerReceiver(sReceiver, f, 4 /* RECEIVER_NOT_EXPORTED */);
+                    } else {
+                        a.registerReceiver(sReceiver, f);
+                    }
+                }
+                // Android 13+: the notification needs permission (asked once).
+                if (android.os.Build.VERSION.SDK_INT >= 33 && !sAskedNotify
+                        && a.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    sAskedNotify = true;
+                    a.requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 7);
+                }
+                android.content.Intent i = serviceIntent(a);
+                i.putExtra("title", title);
+                i.putExtra("paused", paused);
+                a.startForegroundService(i);
+            } catch (Throwable t) {
+                android.util.Log.w("Nitebox", "playback service", t);
+            }
+        });
+    }
+
+    /** Playback ended: drop the notification and let the app rest. */
+    public static void stopPlayback() {
+        post(() -> {
+            Activity a = sActivity;
+            if (a == null) {
+                return;
+            }
+            try {
+                a.stopService(serviceIntent(a));
+            } catch (Throwable t) {
+                android.util.Log.w("Nitebox", "playback service", t);
+            }
+        });
+    }
+
+    /** The notification's Play / Pause was pressed since the last call. */
+    public static boolean takeToggle() {
+        boolean t = sToggle;
+        sToggle = false;
+        return t;
+    }
 }

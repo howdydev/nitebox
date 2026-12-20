@@ -1,0 +1,220 @@
+// Phone Discover / See all: filters as chips at the top, an endless poster
+// grid below. A tap opens the title; press and hold opens its menu. Filter
+// choices open in a bottom sheet. Lanes as in src/discover.rs.
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme } from "../theme/tokens.slint";
+import { DiscoverView, DiscoverBridge, CardData, FocusState, FocusScopeId } from "../theme/types.slint";
+import { Icon } from "../components/icons.slint";
+import { Skeleton } from "../components/skeleton.slint";
+import { PhoneMetrics, PhoneCard, PhoneIconButton } from "parts.slint";
+
+// A filter: its current value and a down arrow.
+component FilterButton {
+    in property <string> text;
+    in property <bool> open;
+    callback tapped();
+    height: 34px;
+    min-width: row.preferred-width + 24px;
+    preferred-width: self.min-width;
+    Rectangle {
+        border-radius: self.height / 2;
+        background: root.open || touch.pressed ? #ffffff2a : #ffffff10;
+        border-width: 1px;
+        border-color: root.open ? Palette.outline-strong : Palette.outline;
+        row := HorizontalLayout {
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: root.text;
+                font-size: Type.label;
+                font-weight: Type.medium;
+                color: Palette.text;
+                vertical-alignment: center;
+                overflow: elide;
+                max-width: 160px;
+            }
+            VerticalLayout {
+                alignment: center;
+                Icon { name: "chevron-down"; size: 16px; color: Palette.text-dim; }
+            }
+        }
+    }
+    touch := TouchArea { clicked => { root.tapped(); } }
+}
+
+export component PhoneDiscover inherits Rectangle {
+    in property <DiscoverView> view;
+    in property <[CardData]> items;
+    // Columns of the grid (the app moves focus by it).
+    out property <int> cols: max(3, floor((root.width - PhoneMetrics.margin * 2 + Sizes.card-gap) / (Sizes.poster-w + Sizes.card-gap)));
+
+    property <bool> is-open: root.view.open;
+    visible: root.is-open;
+    background: Palette.base;
+    TouchArea { }
+
+    property <length> cell-w: (root.width - PhoneMetrics.margin * 2 - (root.cols - 1) * Sizes.card-gap) / root.cols;
+    property <length> row-h: root.cell-w * 1.5 + Sizes.card-gap;
+    property <length> top-h: Theme.inset-top + PhoneMetrics.top-bar + 44px;
+    property <int> skeletons: root.view.state == 1 ? root.cols * 4
+        : root.view.state == 0 && root.view.loading-more ? root.cols - mod(root.items.length, root.cols) + root.cols : 0;
+    property <int> cells: root.items.length + root.skeletons;
+    property <length> grid-h: ceil(root.cells / root.cols) * root.row-h;
+
+    changed is-open => { grid.content-y = 0; }
+    property <string> query-title: root.view.title + root.view.filters[0] + root.view.filters[1] + root.view.filters[2];
+    changed query-title => { grid.content-y = 0; }
+    function check-end() {
+        if (root.is-open && root.view.state == 0 && -grid.content-y + grid.height > root.grid-h - root.row-h * 3) {
+            DiscoverBridge.near-end();
+        }
+    }
+
+    grid := Flickable {
+        y: root.top-h;
+        height: root.height - self.y - PhoneMetrics.tab-bar;
+        content-height: root.grid-h + Space.xl;
+        changed content-y => { root.check-end(); }
+        for item[i] in root.items: PhoneCard {
+            x: PhoneMetrics.margin + mod(i, root.cols) * (root.cell-w + Sizes.card-gap);
+            y: floor(i / root.cols) * root.row-h;
+            width: root.cell-w;
+            data: item;
+            tapped => { DiscoverBridge.double-clicked(i); }
+            held(x, y) => {
+                FocusState.menu-x = x;
+                FocusState.menu-y = y;
+                FocusState.context(FocusScopeId.discover, 1, i);
+            }
+        }
+        for k in root.skeletons: Skeleton {
+            x: PhoneMetrics.margin + mod(root.items.length + k, root.cols) * (root.cell-w + Sizes.card-gap);
+            y: floor((root.items.length + k) / root.cols) * root.row-h;
+            width: root.cell-w;
+            height: root.cell-w * 1.5;
+            radius: Radius.sm;
+        }
+    }
+    changed grid-h => { root.check-end(); }
+
+    if root.view.state >= 2: Text {
+        x: PhoneMetrics.margin * 2;
+        y: root.top-h;
+        width: root.width - PhoneMetrics.margin * 4;
+        height: root.height * 0.5;
+        text: root.view.message;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        font-size: Type.body;
+        color: Palette.text-dim;
+    }
+
+    // ---- top bar and filters -----------------------------------------------
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.top-h;
+        background: Palette.base.with-alpha(0.97);
+        HorizontalLayout {
+            y: Theme.inset-top;
+            height: PhoneMetrics.top-bar;
+            padding-left: 6px;
+            padding-right: PhoneMetrics.margin;
+            spacing: 4px;
+            VerticalLayout {
+                alignment: center;
+                PhoneIconButton {
+                    icon: "back";
+                    tapped => { FocusState.activate(FocusScopeId.discover, 0, 0); }
+                }
+            }
+            Text {
+                text: root.view.title;
+                font-family: Type.family-display;
+                font-size: Type.title;
+                font-weight: Type.bold;
+                color: Palette.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        Flickable {
+            y: Theme.inset-top + PhoneMetrics.top-bar;
+            height: 44px;
+            content-width: max(self.width, frow.preferred-width + PhoneMetrics.margin * 2);
+            frow := HorizontalLayout {
+                x: PhoneMetrics.margin;
+                y: 2px;
+                height: 34px;
+                spacing: Space.xs;
+                for f[k] in root.view.filters: FilterButton {
+                    text: f;
+                    open: root.view.dropdown == k;
+                    tapped => { FocusState.activate(FocusScopeId.discover, 0, k + 1); }
+                }
+            }
+        }
+    }
+
+    // ---- filter options: a bottom sheet ----------------------------------------
+    if root.view.dropdown >= 0: Rectangle {
+        background: #000000a0;
+        TouchArea { clicked => { FocusState.activate(FocusScopeId.discover, 3, 9999); } }
+    }
+    if root.view.dropdown >= 0: sheet := Rectangle {
+        property <length> item-h: 48px;
+        property <length> h: min(root.height * 0.7, root.view.options.length * self.item-h + 40px + Theme.inset-bottom);
+        x: 0;
+        y: root.height - self.h;
+        width: root.width;
+        height: self.h + Radius.lg;
+        border-radius: Radius.lg;
+        background: Palette.raised;
+        TouchArea { }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 8px;
+            width: 36px;
+            height: 4px;
+            border-radius: 2px;
+            background: Palette.outline-strong;
+        }
+        opts := Flickable {
+            y: 24px;
+            height: sheet.h - self.y;
+            content-height: root.view.options.length * sheet.item-h + Theme.inset-bottom + 16px;
+            init => {
+                let top = root.view.option-selected * sheet.item-h;
+                if (top + sheet.item-h > self.height) { self.content-y = -(top + sheet.item-h - self.height); }
+            }
+            for o[i] in root.view.options: Rectangle {
+                x: 0;
+                y: i * sheet.item-h;
+                width: parent.width;
+                height: sheet.item-h;
+                background: ot.pressed ? #ffffff14 : transparent;
+                Text {
+                    x: PhoneMetrics.margin + 4px;
+                    width: parent.width - self.x - 56px;
+                    height: parent.height;
+                    text: o;
+                    font-size: Type.body-lg;
+                    font-weight: i == root.view.option-selected ? Type.semibold : Type.regular;
+                    color: i == root.view.option-selected ? Palette.accent : Palette.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if i == root.view.option-selected: Icon {
+                    x: parent.width - PhoneMetrics.margin - self.width;
+                    y: (parent.height - self.height) / 2;
+                    name: "check";
+                    size: 20px;
+                    color: Palette.accent;
+                }
+                ot := TouchArea { clicked => { FocusState.activate(FocusScopeId.discover, 3, i); } }
+            }
+        }
+    }
+}

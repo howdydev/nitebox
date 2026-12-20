@@ -31,6 +31,7 @@ mod menu;
 mod modal_tick;
 mod models;
 mod perf;
+mod phone;
 mod playback;
 mod profiles;
 mod search;
@@ -169,6 +170,8 @@ struct App {
     prefs: Prefs,
     /// The window was minimised at the last tick.
     was_minimized: bool,
+    /// Phones: what the phone hooks last asked of Android.
+    phone: phone::PhoneState,
     /// Android: closing after a long time in the background.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     closing: bool,
@@ -4233,6 +4236,9 @@ impl App {
         #[cfg(target_os = "android")]
         if !self.closing
             && android::background_for().is_some_and(|d| d >= android::BACKGROUND_EXIT_AFTER)
+            && !(phone::phone()
+                && self.prefs.background_audio
+                && self.session.as_ref().is_some_and(|s| !s.paused))
         {
             tracing::info!("closing after a long time in the background");
             self.closing = true;
@@ -4342,6 +4348,7 @@ impl App {
                     .with_winit_window(|w| w.set_cursor_visible(!hide_cursor));
             }
         }
+        self.phone_tick(&ui);
         // Keep the screen on while something plays.
         set_awake(
             self.session
@@ -4357,8 +4364,12 @@ impl App {
         let minimized = ui.window().is_minimized();
         // Android: the Home button (or another app) always pauses, like
         // other TV apps; nothing should keep playing out of sight.
+        // Phones may keep playing out of sight (Settings > Playback), but
+        // closing the floating video window pauses.
         #[cfg(target_os = "android")]
-        let minimized = minimized || android::background_for().is_some();
+        let minimized = minimized
+            || (android::background_for().is_some()
+                && !(phone::phone() && self.prefs.background_audio && !self.phone.was_pip));
         let pause_on_minimize = self.prefs.pause_on_minimize || cfg!(target_os = "android");
         if minimized && !self.was_minimized && pause_on_minimize {
             let fx = self
@@ -5047,7 +5058,11 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.global::<Theme>().set_lite(
         cfg!(target_os = "android") || std::env::var("NITEBOX_LITE").is_ok_and(|v| v == "1"),
     );
-    ui.global::<Theme>().set_tv(cfg!(target_os = "android"));
+    // Phones and tablets get the touch layout (ui/phone); TVs and PCs keep
+    // theirs.
+    let is_phone = phone::detect();
+    ui.global::<Theme>().set_phone(is_phone);
+    ui.global::<Theme>().set_tv(cfg!(target_os = "android") && !is_phone);
     ui.global::<HomeBridge>()
         .set_window_buttons(!cfg!(target_os = "android"));
     render_profile_badge(&ui, &services);
@@ -5176,6 +5191,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         discord_id: services.discord_client_id(),
         prefs: Prefs::of(&services.settings()),
         was_minimized: false,
+        phone: phone::PhoneState::default(),
         closing: false,
         last_full: None,
         pip_restore: None,
@@ -5603,6 +5619,94 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
                 EventResult::Propagate
             });
         }
+        // Phone layout (ui/phone): tab bar, touch gestures, search field.
+        let ph = ui.global::<PhoneBridge>();
+        let a = app.clone();
+        ph.on_tab(move |i| {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+            {
+                a.phone_tab(&ui, i);
+            }
+        });
+        let a = app.clone();
+        ph.on_tap(move || {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                a.with_session(Session::tap);
+            }
+        });
+        let a = app.clone();
+        ph.on_seek_by(move |secs| {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                a.with_session(|s| s.tap_seek(f64::from(secs)));
+            }
+        });
+        let a = app.clone();
+        ph.on_zoom(move |fill| {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                a.with_session(|s| s.set_zoom(fill));
+            }
+        });
+        let a = app.clone();
+        ph.on_close_panel(move || {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                a.with_session(|s| {
+                    s.dismiss_panel();
+                    Vec::new()
+                });
+            }
+        });
+        ph.on_enter_pip(|| {
+            #[cfg(target_os = "android")]
+            android::exo::enter_pip(16.0 / 9.0);
+        });
+        let w = ui.as_weak();
+        ph.on_begin_swipe(move || {
+            #[cfg(target_os = "android")]
+            if let Some(ui) = w.upgrade() {
+                let ph = ui.global::<PhoneBridge>();
+                ph.set_brightness(android::exo::brightness());
+                ph.set_volume(android::exo::media_volume());
+            }
+            #[cfg(not(target_os = "android"))]
+            let _ = &w;
+        });
+        let a = app.clone();
+        ph.on_set_brightness(move |b| {
+            if let Ok(mut a) = a.try_borrow_mut() {
+                a.phone.brightness_set = true;
+            }
+            #[cfg(target_os = "android")]
+            android::exo::set_brightness(b.clamp(0.0, 1.0));
+            #[cfg(not(target_os = "android"))]
+            let _ = b;
+        });
+        ph.on_set_volume(|v| {
+            #[cfg(target_os = "android")]
+            android::exo::set_media_volume(v.clamp(0.0, 1.0));
+            #[cfg(not(target_os = "android"))]
+            let _ = v;
+        });
+        let a = app.clone();
+        ph.on_query_edited(move |q| {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(s) = a.search.as_mut()
+            {
+                let action = s.edit_query(&q);
+                a.search_action(&ui, action);
+            }
+        });
+        let a = app.clone();
+        ph.on_search_submit(move || {
+            if let Ok(mut a) = a.try_borrow_mut()
+                && let Some(ui) = a.ui()
+                && let Some(s) = a.search.as_mut()
+            {
+                let action = s.submit();
+                a.search_action(&ui, action);
+            }
+        });
         let pb = ui.global::<PlayerBridge>();
         let a = app.clone();
         pb.on_activity(move || {
@@ -6229,6 +6333,9 @@ struct PipRestore {
 struct Prefs {
     pause_on_minimize: bool,
     discord: bool,
+    /// Phones: keep playing (with a notification) out of sight.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    background_audio: bool,
 }
 
 impl Prefs {
@@ -6236,6 +6343,7 @@ impl Prefs {
         Self {
             pause_on_minimize: s.playback.pause_on_minimize,
             discord: s.integrations.discord_presence,
+            background_audio: s.playback.background_audio,
         }
     }
 }

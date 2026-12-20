@@ -17,8 +17,15 @@ import { SettingsScreen } from "screens/settings.slint";
 import { SeekPreview } from "theme/seek-preview.slint";
 import { Notice } from "components/notice.slint";
 import { TrailerModal, TrailerBridge } from "components/trailer-modal.slint";
+import { PhoneBridge } from "theme/types.slint";
+import { PhoneHome } from "phone/home.slint";
+import { PhoneDetail } from "phone/detail.slint";
+import { PhonePlayer } from "phone/player.slint";
+import { PhoneSearch } from "phone/search.slint";
+import { PhoneDiscover } from "phone/discover.slint";
+import { PhoneTabBar } from "phone/parts.slint";
 
-export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, ChipData, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingsDialog, SettingsBridge, SurpriseView, ProfilesView, ProfileTile, ProfilesBridge, Theme, Palette, SeekPreview, TrailerBridge }
+export { NavKey, CardData, RowData, HeroData, PanelItem, StatLine, PlayerView, FocusState, FocusScopeId, PlayerBridge, HomeBridge, SourceList, ChipData, MenuItemData, MenuView, StreamData, DetailView, RatingData, PersonData, DiscoverView, DiscoverBridge, SearchView, SearchKeyData, SearchLineData, SearchBridge, SettingRow, SettingsDialog, SettingsBridge, SurpriseView, ProfilesView, ProfileTile, ProfilesBridge, Theme, Palette, SeekPreview, TrailerBridge, PhoneBridge }
 
 export component AppWindow inherits Window {
     title: "Nitebox";
@@ -71,7 +78,7 @@ export component AppWindow inherits Window {
     // Discover / See all (over the home screen, under the detail page).
     in property <DiscoverView> discover;
     in property <[CardData]> discover-items;
-    out property <int> discover-cols: discover-screen.cols;
+    out property <int> discover-cols: Theme.phone ? phone-discover.cols : discover-screen.cols;
 
     // Search screen (over home, under the detail page).
     in property <SearchView> search;
@@ -126,11 +133,25 @@ export component AppWindow inherits Window {
     changed profiles-view => { if (!self.profiles-view.name-editing) { keys.focus(); } }
     changed width => { Theme.window-width = self.width; }
     changed height => { Theme.window-height = self.height; }
+    // Phone: status bar / cutout and navigation bar sizes.
+    changed safe-area-insets => {
+        Theme.inset-top = self.safe-area-insets.top;
+        Theme.inset-bottom = self.safe-area-insets.bottom;
+    }
     init => {
         Theme.window-width = self.width;
         Theme.window-height = self.height;
+        Theme.inset-top = self.safe-area-insets.top;
+        Theme.inset-bottom = self.safe-area-insets.bottom;
         keys.focus();
     }
+
+    // Phone: the bottom tab bar shows over Home, Discover, Search and
+    // Settings (not over a title page, the player or a dialog).
+    property <bool> phone-tabs: Theme.phone && !root.full-player && !root.detail.open && !root.profiles-view.open
+        && !root.surprise.open && !root.menu.open && !root.settings-dialog.open && root.discover.dropdown < 0
+        && root.virtual-keyboard-size.height <= 0;
+    property <int> phone-tab: root.settings-open ? 4 : (root.search.open ? 2 : (root.discover.open ? 1 : (root.active-tab == 5 ? 3 : 0)));
 
     keys := FocusScope {
         key-pressed(event) => {
@@ -164,7 +185,24 @@ export component AppWindow inherits Window {
             reject
         }
 
-        if !root.full-player: HomeScreen {
+        if !root.full-player && !Theme.phone: HomeScreen {
+            visible: !root.home-covered;
+            backdrop-a: root.backdrop-a;
+            backdrop-b: root.backdrop-b;
+            show-b: root.backdrop-show-b;
+            hero: root.hero;
+            rows: root.rows;
+            tabs: root.tabs;
+            active-tab: root.active-tab;
+            state: root.home-state;
+            page-message: root.page-message;
+            install-busy: root.install-busy;
+            install-message: root.install-message;
+            install-error: root.install-error;
+            install-url <=> root.install-url;
+            release-focus => { keys.focus(); }
+        }
+        if !root.full-player && Theme.phone: PhoneHome {
             visible: !root.home-covered;
             backdrop-a: root.backdrop-a;
             backdrop-b: root.backdrop-b;
@@ -187,19 +225,40 @@ export component AppWindow inherits Window {
             y: 0;
             width: root.width;
             height: root.height;
-            visible: root.discover.open && !root.full-player && !root.page-covers && !root.search.open;
+            visible: root.discover.open && !root.full-player && !root.page-covers && !root.search.open && !Theme.phone;
+            view: root.discover;
+            items: root.discover-items;
+        }
+        phone-discover := PhoneDiscover {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            visible: Theme.phone && root.discover.open && !root.full-player && !root.page-covers && !root.search.open;
             view: root.discover;
             items: root.discover-items;
         }
 
-        if !root.full-player && root.search.open: SearchScreen {
+        if !root.full-player && root.search.open && Theme.phone: PhoneSearch {
+            visible: !root.page-covers;
+            width: root.width;
+            height: root.height;
+            view: root.search;
+            release-focus => { keys.focus(); }
+        }
+        if !root.full-player && root.search.open && !Theme.phone: SearchScreen {
             visible: !root.page-covers;
             width: root.width;
             height: root.height;
             view: root.search;
         }
 
-        if !root.full-player: DetailScreen {
+        if !root.full-player && !Theme.phone: DetailScreen {
+            width: root.width;
+            height: root.height;
+            view: root.detail;
+        }
+        if !root.full-player && Theme.phone: PhoneDetail {
             width: root.width;
             height: root.height;
             view: root.detail;
@@ -218,7 +277,10 @@ export component AppWindow inherits Window {
             covered: root.full-player;
         }
 
-        if root.full-player: PlayerScreen {
+        if root.full-player && !Theme.phone: PlayerScreen {
+            view: root.player;
+        }
+        if root.full-player && Theme.phone: PhonePlayer {
             view: root.player;
         }
 
@@ -233,6 +295,14 @@ export component AppWindow inherits Window {
             title: root.settings-title;
             keyboard-top: root.virtual-keyboard-size.height > 0 ? root.virtual-keyboard-position.y : root.height;
             key-text <=> root.settings-key;
+        }
+
+        if root.phone-tabs: PhoneTabBar {
+            x: 0;
+            y: root.height - self.height;
+            width: root.width;
+            active: root.phone-tab;
+            picked(i) => { PhoneBridge.tab(i); }
         }
 
         if root.player-open && TrailerBridge.open: TrailerModal {

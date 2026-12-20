@@ -1,0 +1,308 @@
+// Phone home page (Home, Movies, Series, Calendar, Watchlist, Library):
+// a featured title at the top, then swipeable rows, all in one vertical
+// scroll. The top bar (brand, Surprise me, profile) and the section chips
+// stay put; the bottom tab bar is drawn by AppWindow.
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme } from "../theme/tokens.slint";
+import { RowData, HeroData, FocusState, FocusScopeId, HomeBridge } from "../theme/types.slint";
+import { Icon, BrandMark } from "../components/icons.slint";
+import { Avatar } from "../components/avatar.slint";
+import { Tag } from "../components/backdrop.slint";
+import { EmptyState } from "../components/empty-state.slint";
+import { Skeleton, SkeletonText } from "../components/skeleton.slint";
+import { PhoneMetrics, PhoneRow, PhoneChip, PhoneIconButton, PhoneButton } from "parts.slint";
+
+export component PhoneHome inherits Rectangle {
+    in property <image> backdrop-a;
+    in property <image> backdrop-b;
+    in property <bool> show-b;
+    in property <HeroData> hero;
+    in property <[RowData]> rows;
+    in property <[string]> tabs;
+    in property <int> active-tab;
+    in property <int> state;
+    in property <string> page-message;
+    in property <bool> install-busy;
+    in property <string> install-message;
+    in property <bool> install-error;
+    in-out property <string> install-url;
+    callback release-focus();
+
+    // Same lanes and columns as the TV / PC home (src/home.rs).
+    property <int> nav-lane: 0;
+    property <int> hero-lane: 1;
+    property <int> first-row-lane: 2;
+    property <int> search-col: root.tabs.length;
+    property <int> surprise-col: root.tabs.length + 1;
+    property <int> profile-col: root.tabs.length + 3;
+
+    background: Palette.base;
+
+    property <length> head-h: Theme.inset-top + PhoneMetrics.top-bar + 44px;
+    property <length> art-h: root.head-h + root.width * 0.62;
+    property <bool> scrolled: flick.content-y < -24px;
+    changed active-tab => { flick.content-y = 0; }
+
+    flick := Flickable {
+        y: 0;
+        height: root.height - PhoneMetrics.tab-bar;
+        content-height: max(self.height, col.preferred-height);
+        interactive: root.state == 0 || root.state == 1;
+
+        col := VerticalLayout {
+            width: flick.width;
+            alignment: start;
+            spacing: PhoneMetrics.row-gap;
+            padding-bottom: Space.xl;
+
+            // ---- featured title ----------------------------------------
+            if root.state == 0: Rectangle {
+                height: hero-col.preferred-height;
+                // Backdrop behind the bar and the title, fading into the page.
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: root.art-h;
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.backdrop-a;
+                        image-fit: cover;
+                        opacity: root.show-b || self.source.width == 0 ? 0 : 1;
+                        animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
+                    }
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.backdrop-b;
+                        image-fit: cover;
+                        opacity: root.show-b && self.source.width > 0 ? 1 : 0;
+                        animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
+                    }
+                    Rectangle {
+                        background: @linear-gradient(180deg, Palette.ink.with-alpha(0.75) 0%, Palette.ink.with-alpha(0.0) 30%, Palette.base.with-alpha(0.0) 48%, Palette.base.with-alpha(0.85) 82%, Palette.base 100%);
+                    }
+                }
+                hero-col := VerticalLayout {
+                    padding-top: root.art-h - 150px;
+                    padding-left: PhoneMetrics.margin;
+                    padding-right: PhoneMetrics.margin;
+                    spacing: 6px;
+                    alignment: start;
+                    Text {
+                        text: root.hero.eyebrow;
+                        font-size: Type.caption;
+                        font-weight: Type.bold;
+                        letter-spacing: 1.5px;
+                        color: Palette.accent;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.hero.title;
+                        font-family: Type.family-display;
+                        font-size: Type.display;
+                        font-weight: Type.heavy;
+                        color: Palette.text;
+                        wrap: word-wrap;
+                        max-lines: 2;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        spacing: Space.xs;
+                        alignment: start;
+                        Text {
+                            text: root.hero.meta;
+                            font-size: Type.caption;
+                            font-weight: Type.medium;
+                            color: Palette.text-dim;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if root.hero.rating != "": VerticalLayout {
+                            alignment: center;
+                            Tag { text: root.hero.rating; }
+                        }
+                    }
+                    Text {
+                        text: root.hero.description;
+                        font-size: Type.body;
+                        color: Palette.text-dim;
+                        wrap: word-wrap;
+                        max-lines: 2;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        padding-top: 8px;
+                        spacing: Space.xs;
+                        PhoneButton {
+                            horizontal-stretch: 1;
+                            text: "Play";
+                            icon: "play";
+                            tapped => { FocusState.activate(FocusScopeId.home, root.hero-lane, 0); }
+                        }
+                        PhoneButton {
+                            horizontal-stretch: 0;
+                            min-width: 46px;
+                            primary: false;
+                            icon: root.hero.in-list ? "check" : "plus";
+                            tapped => { FocusState.activate(FocusScopeId.home, root.hero-lane, 2); }
+                        }
+                        PhoneButton {
+                            horizontal-stretch: 0;
+                            min-width: 46px;
+                            primary: false;
+                            icon: "info";
+                            tapped => { FocusState.activate(FocusScopeId.home, root.hero-lane, 1); }
+                        }
+                    }
+                }
+            }
+
+            // ---- rows ----------------------------------------------------
+            if root.state == 0: VerticalLayout {
+                spacing: PhoneMetrics.row-gap;
+                for row[i] in root.rows: PhoneRow {
+                    width: col.width;
+                    data: row;
+                    lane: root.first-row-lane + i;
+                    see-all => { HomeBridge.see-all(root.first-row-lane + i); }
+                }
+            }
+
+            // ---- loading -------------------------------------------------
+            if root.state == 1: VerticalLayout {
+                padding-top: root.head-h + Space.md;
+                padding-left: PhoneMetrics.margin;
+                padding-right: PhoneMetrics.margin;
+                spacing: 10px;
+                Skeleton { height: col.width * 0.56; radius: Radius.md; }
+                SkeletonText { line-height: Type.display * 1.2; fill: 0.7; }
+                SkeletonText { line-height: Type.body * 1.3; fill: 0.45; }
+                Skeleton { height: 46px; radius: Radius.sm; }
+            }
+            for k in (root.state == 1 ? 3 : 0): VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    padding-left: PhoneMetrics.margin;
+                    alignment: start;
+                    SkeletonText {
+                        width: 160px;
+                        line-height: Type.row-title * 1.3;
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: PhoneMetrics.margin;
+                    spacing: Sizes.card-gap;
+                    alignment: start;
+                    for c in 4: Skeleton {
+                        width: Sizes.poster-w;
+                        height: Sizes.poster-w * 1.5;
+                        radius: Radius.sm;
+                    }
+                }
+            }
+        }
+    }
+
+    // First run (no add-ons) and empty sections.
+    if root.state == 2: EmptyState {
+        y: root.head-h;
+        width: root.width;
+        height: root.height - root.head-h - PhoneMetrics.tab-bar;
+        loading: false;
+        busy: root.install-busy;
+        message: root.install-message;
+        error: root.install-error;
+        url <=> root.install-url;
+        lane: root.first-row-lane;
+        release-focus => { root.release-focus(); }
+    }
+    if root.state == 3: Text {
+        x: PhoneMetrics.margin;
+        y: root.head-h + Space.xl;
+        width: root.width - PhoneMetrics.margin * 2;
+        text: root.page-message;
+        font-size: Type.body-lg;
+        color: Palette.text-dim;
+        wrap: word-wrap;
+    }
+
+    // ---- top bar and section chips -------------------------------------
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.head-h;
+        background: root.scrolled || root.state != 0 ? Palette.base.with-alpha(0.97) : Palette.base.with-alpha(0.0);
+        animate background { duration: Motion.base; }
+
+        HorizontalLayout {
+            y: Theme.inset-top;
+            height: PhoneMetrics.top-bar;
+            padding-left: PhoneMetrics.margin;
+            padding-right: PhoneMetrics.margin - 6px;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                BrandMark { size: 28px; }
+            }
+            Text {
+                text: "NITEBOX";
+                font-family: Type.family-display;
+                font-size: 17px;
+                font-weight: Type.bold;
+                letter-spacing: 1.2px;
+                color: #fbefd6;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                PhoneIconButton {
+                    icon: "shuffle";
+                    tapped => { FocusState.activate(FocusScopeId.home, root.nav-lane, root.surprise-col); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: PhoneMetrics.touch;
+                    height: PhoneMetrics.touch;
+                    Avatar {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 30px;
+                        height: 30px;
+                        round: true;
+                        icon: HomeBridge.profile-icon;
+                        initial: HomeBridge.profile-initial;
+                        color-index: HomeBridge.profile-color;
+                    }
+                    TouchArea {
+                        clicked => { FocusState.activate(FocusScopeId.home, root.nav-lane, root.profile-col); }
+                    }
+                }
+            }
+        }
+
+        // Sections: Home plus the ones that are lists of rows (Discover and
+        // Watchlist sit in the tab bar).
+        Flickable {
+            y: Theme.inset-top + PhoneMetrics.top-bar;
+            height: 44px;
+            content-width: max(self.width, chips.preferred-width + PhoneMetrics.margin * 2);
+            chips := HorizontalLayout {
+                x: PhoneMetrics.margin;
+                height: 34px;
+                y: 2px;
+                spacing: Space.xs;
+                for t in [0, 2, 3, 4, 6]: PhoneChip {
+                    text: t == 0 ? "All" : (t < root.tabs.length ? root.tabs[t] : "");
+                    on: root.active-tab == t;
+                    tapped => { FocusState.activate(FocusScopeId.home, root.nav-lane, t); }
+                }
+            }
+        }
+    }
+}

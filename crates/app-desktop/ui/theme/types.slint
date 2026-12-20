@@ -535,3 +535,32 @@ export global SearchBridge {
     in-out property <int> columns-fit: 0;
     callback columns(int);
 }
+
+// ---- Phone layout (Theme.phone; Android phones and tablets only) --------
+
+export global PhoneBridge {
+    // Bottom tab bar: 0 Home, 1 Discover, 2 Search, 3 Watchlist, 4 Settings.
+    callback tab(int);
+    // Player: a single tap on the video (show / hide the controls).
+    callback tap();
+    // Player: double-tap skip, seconds (negative = back).
+    callback seek-by(float);
+    // Player: pinch out (true: fill the screen) or in (false: fit).
+    callback zoom(bool);
+    // Player: close the open track / speed / adjustments sheet.
+    callback close-panel();
+    // Player: picture-in-picture (system floating window).
+    in property <bool> pip-supported;
+    callback enter-pip();
+    // Player swipes: a swipe starts (Rust refreshes brightness / volume),
+    // then each new level, 0..1.
+    in property <float> brightness: 0.5;
+    in property <float> volume: 0.5;
+    callback begin-swipe();
+    callback set-brightness(float);
+    callback set-volume(float);
+    // Search field: the whole query after each edit, and the keyboard's
+    // search key.
+    callback query-edited(string);
+    callback search-submit();
+}

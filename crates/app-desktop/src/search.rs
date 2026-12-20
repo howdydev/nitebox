@@ -293,6 +293,16 @@ impl Search {
         self.query_changed()
     }
 
+    /// Phone: the text field's whole query after an edit.
+    pub fn edit_query(&mut self, q: &str) -> SearchAction {
+        let q: String = q.chars().take(MAX_QUERY).collect();
+        if q == self.query {
+            return SearchAction::None;
+        }
+        self.query = q;
+        self.query_changed()
+    }
+
     /// Replace the query (a recent search was picked).
     pub fn set_query(&mut self, q: &str) -> SearchAction {
         self.query = q.chars().take(MAX_QUERY).collect();

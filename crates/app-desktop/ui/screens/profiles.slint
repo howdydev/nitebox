@@ -239,8 +239,9 @@ export component ProfilesScreen inherits Rectangle {
     property <length> gap: 44px * Theme.s;
     property <length> tile: min(200px * Theme.s, (root.width - Space.page * 2 - root.gap * (root.count - 1)) / max(1, root.count));
     // Editor sizes.
-    property <length> cell: 58px * Theme.s;
-    property <length> cell-gap: 14px * Theme.s;
+    // Phone: ten swatches across the screen.
+    property <length> cell-gap: Theme.phone ? 6px : 14px * Theme.s;
+    property <length> cell: Theme.phone ? min(40px, (root.width - Space.page * 2 - 9 * root.cell-gap) / 10) : 58px * Theme.s;
 
     background: Palette.deep;
 
@@ -356,8 +357,8 @@ export component ProfilesScreen inherits Rectangle {
         padding-bottom: Space.xl;
         spacing: Space.huge;
 
-        // Live preview.
-        VerticalLayout {
+        // Live preview (not on a phone: no room beside the editor).
+        if !Theme.phone: VerticalLayout {
             alignment: center;
             spacing: Space.lg;
             Rectangle {

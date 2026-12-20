@@ -421,6 +421,9 @@ pub struct Playback {
     pub dialogue_boost: bool,
     /// A notice when a new episode of a followed show is out.
     pub new_episode_reminders: bool,
+    /// Phones: keep playing (sound) with the screen off or another app in
+    /// front, with a Play / Pause notification.
+    pub background_audio: bool,
 }
 
 /// Android's playback engine.
@@ -451,6 +454,7 @@ impl Default for Playback {
             night_mode: false,
             dialogue_boost: false,
             new_episode_reminders: true,
+            background_audio: true,
         }
     }
 }

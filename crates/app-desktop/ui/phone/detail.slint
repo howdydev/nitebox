@@ -1,0 +1,728 @@
+// Phone title page: backdrop, title, Play, actions and the description in
+// one vertical scroll, then (series) seasons and an episode list, cast,
+// trailers and similar titles. Sources open in a bottom sheet. Taps go to
+// Rust with the detail lanes of src/detail.rs, as on the TV / PC page.
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme } from "../theme/tokens.slint";
+import { DetailView, StreamData, CardData, PersonData, FocusState, FocusScopeId, SourceList } from "../theme/types.slint";
+import { Icon } from "../components/icons.slint";
+import { Tag } from "../components/backdrop.slint";
+import { RatingBadge } from "../components/extras.slint";
+import { ProgressBar } from "../components/cards.slint";
+import { Skeleton, SkeletonText } from "../components/skeleton.slint";
+import { PhoneMetrics, PhoneRow, PhoneChip, PhoneIconButton, PhoneButton, PhoneAction, Tappable } from "parts.slint";
+
+// One episode: thumbnail on the left, title and line on the right.
+component EpisodeItem {
+    in property <CardData> data;
+    in property <bool> selected;
+    callback tapped();
+    callback held(length, length);
+    property <length> thumb-w: 132px;
+    height: self.thumb-w * 9 / 16 + 12px;
+
+    Rectangle {
+        border-radius: Radius.sm;
+        background: tap.pressed ? #ffffff14 : (root.selected ? #ffffff0b : transparent);
+    }
+    Rectangle {
+        x: 0;
+        y: 6px;
+        width: root.thumb-w;
+        height: root.thumb-w * 9 / 16;
+        border-radius: Radius.sm;
+        background: Palette.surface;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.data.art;
+            image-fit: cover;
+        }
+        Rectangle {
+            width: 30px;
+            height: 30px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 15px;
+            background: Palette.ink.with-alpha(0.6);
+            border-width: 1px;
+            border-color: #ffffff80;
+            Icon {
+                x: (parent.width - self.width) / 2 + 1px;
+                y: (parent.height - self.height) / 2;
+                name: "play";
+                size: 14px;
+                color: Palette.text;
+            }
+        }
+        if root.data.progress >= 0: ProgressBar {
+            x: 0;
+            y: parent.height - self.height;
+            width: parent.width;
+            height: 3px;
+            value: root.data.progress;
+        }
+    }
+    VerticalLayout {
+        x: root.thumb-w + 12px;
+        width: root.width - self.x;
+        alignment: center;
+        spacing: 3px;
+        Text {
+            text: root.data.title;
+            font-size: Type.label;
+            font-weight: Type.semibold;
+            color: root.selected ? Palette.accent : Palette.text;
+            wrap: word-wrap;
+            max-lines: 2;
+            overflow: elide;
+        }
+        Text {
+            text: root.data.subtitle;
+            font-size: Type.caption;
+            color: Palette.text-mute;
+            overflow: elide;
+        }
+        if root.data.badge != "": Text {
+            text: root.data.badge;
+            font-size: Type.micro;
+            font-weight: Type.bold;
+            color: Palette.accent;
+        }
+    }
+    tap := Tappable {
+        tapped => { root.tapped(); }
+        held(x, y) => { root.held(x, y); }
+    }
+}
+
+// One source in the sheet: resolution tile, release, details, how it plays.
+component PhoneSource {
+    in property <StreamData> data;
+    callback tapped();
+    height: col.preferred-height + 20px;
+
+    Rectangle {
+        border-radius: Radius.md;
+        background: touch.pressed ? Palette.surface-hi : #ffffff0b;
+        border-width: 1px;
+        border-color: root.data.last-used ? Palette.accent.with-alpha(0.6) : Palette.outline;
+    }
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 12px;
+        Rectangle {
+            width: 54px;
+            border-radius: Radius.sm;
+            background: root.data.resolution == "4K" ? Palette.accent-soft : #ffffff12;
+            Text {
+                width: parent.width - 4px;
+                text: root.data.resolution == "" ? "?" : root.data.resolution;
+                font-size: root.data.resolution.character-count > 5 ? Type.micro : Type.body;
+                font-weight: Type.heavy;
+                color: root.data.resolution == "4K" ? Palette.accent : Palette.text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        col := VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: root.data.release;
+                font-size: Type.caption;
+                font-weight: Type.semibold;
+                color: Palette.text;
+                wrap: word-wrap;
+                max-lines: 2;
+                overflow: elide;
+            }
+            Text {
+                property <string> facts: root.data.size
+                    + (root.data.seeders != "" ? (root.data.size != "" ? "  ·  " : "") + root.data.seeders + " seeders" : "");
+                visible: self.facts != "";
+                text: self.facts;
+                font-size: Type.micro;
+                color: Palette.text-dim;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: root.data.route == "P2P" ? "Torrent" : (root.data.route == "Direct" ? "Direct link" : root.data.route);
+                    font-size: Type.micro;
+                    font-weight: Type.bold;
+                    color: Palette.text;
+                }
+                Text {
+                    visible: root.data.route != "P2P" && root.data.route != "Direct";
+                    text: root.data.cached ? "Cached" : "Not cached";
+                    font-size: Type.micro;
+                    font-weight: Type.semibold;
+                    color: root.data.cached ? Palette.accent : Palette.text-mute;
+                }
+                Text {
+                    text: root.data.addon;
+                    font-size: Type.micro;
+                    color: Palette.text-mute;
+                    overflow: elide;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 17px;
+                background: touch.pressed ? Palette.accent : #ffffff14;
+                Icon {
+                    x: (parent.width - self.width) / 2 + 1px;
+                    y: (parent.height - self.height) / 2;
+                    name: "play";
+                    size: 16px;
+                    color: touch.pressed ? Palette.on-accent : Palette.text-dim;
+                }
+            }
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.tapped(); }
+    }
+}
+
+export component PhoneDetail inherits Rectangle {
+    in property <DetailView> view;
+    property <int> top-lane: 0;
+    property <int> actions-lane: 1;
+    property <int> seasons-lane: 2;
+    property <int> episodes-lane: 3;
+    property <int> cast-lane: root.view.extras-lane;
+    property <int> trailers-lane: root.view.extras-lane + 1;
+    property <int> similar-lane: root.view.extras-lane + 2;
+
+    background: Palette.base;
+    visible: root.view.open;
+    // Nothing under the page reacts.
+    TouchArea { }
+
+    property <length> art-h: Theme.inset-top + root.width * 9 / 16;
+    property <bool> scrolled: flick.content-y < -(root.art-h - Theme.inset-top - PhoneMetrics.top-bar);
+    property <bool> more-text;
+    property <bool> is-open: root.view.open;
+    changed is-open => { flick.content-y = 0; root.more-text = false; }
+
+    flick := Flickable {
+        visible: root.view.ready;
+        content-height: max(self.height, col.preferred-height);
+
+        col := VerticalLayout {
+            width: flick.width;
+            alignment: start;
+            padding-bottom: Space.xl + Theme.inset-bottom;
+            spacing: 0;
+
+            // Backdrop.
+            Rectangle {
+                height: root.art-h;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.view.backdrop;
+                    image-fit: cover;
+                }
+                Rectangle {
+                    background: @linear-gradient(180deg, Palette.ink.with-alpha(0.6) 0%, Palette.ink.with-alpha(0.0) 28%, Palette.base.with-alpha(0.0) 60%, Palette.base 100%);
+                }
+            }
+
+            VerticalLayout {
+                padding-left: PhoneMetrics.margin;
+                padding-right: PhoneMetrics.margin;
+                spacing: 8px;
+
+                if root.view.eyebrow != "": Text {
+                    text: root.view.eyebrow;
+                    font-size: Type.caption;
+                    font-weight: Type.bold;
+                    letter-spacing: 1.5px;
+                    color: Palette.accent;
+                }
+                if !root.view.has-logo: Text {
+                    text: root.view.title;
+                    font-family: Type.family-display;
+                    font-size: Type.display * 0.9;
+                    font-weight: Type.heavy;
+                    color: Palette.text;
+                    wrap: word-wrap;
+                }
+                if root.view.has-logo: HorizontalLayout {
+                    alignment: start;
+                    Image {
+                        source: root.view.logo;
+                        image-fit: contain;
+                        horizontal-alignment: left;
+                        height: 64px;
+                        width: min(col.width * 0.7, self.height * self.source.width / max(1, self.source.height));
+                        accessible-role: image;
+                        accessible-label: root.view.title;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Space.xs;
+                    alignment: start;
+                    Text {
+                        text: root.view.meta;
+                        font-size: Type.caption;
+                        font-weight: Type.medium;
+                        color: Palette.text-dim;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if root.view.rating != "": VerticalLayout {
+                        alignment: center;
+                        Tag { text: root.view.rating; }
+                    }
+                    if root.view.watched: VerticalLayout {
+                        alignment: center;
+                        Tag { text: "Watched"; }
+                    }
+                }
+                if root.view.ratings.length > 0: HorizontalLayout {
+                    spacing: Space.xs;
+                    alignment: start;
+                    for r in root.view.ratings: RatingBadge { data: r; }
+                }
+
+                Rectangle { height: 4px; }
+                PhoneButton {
+                    text: root.view.play-label;
+                    icon: "play";
+                    tapped => { FocusState.activate(FocusScopeId.detail, root.actions-lane, 0); }
+                }
+                HorizontalLayout {
+                    spacing: 0;
+                    alignment: space-around;
+                    PhoneAction {
+                        icon: root.view.in-list ? "check" : "plus";
+                        text: "Watchlist";
+                        active: root.view.in-list;
+                        tapped => { FocusState.activate(FocusScopeId.detail, root.actions-lane, 1); }
+                    }
+                    PhoneAction {
+                        icon: root.view.watched ? "check" : "eye";
+                        text: root.view.watched ? "Watched" : "Mark watched";
+                        active: root.view.watched;
+                        tapped => { FocusState.activate(FocusScopeId.detail, root.actions-lane, 2); }
+                    }
+                    if root.view.has-trailer: PhoneAction {
+                        icon: "film";
+                        text: "Trailer";
+                        tapped => { FocusState.activate(FocusScopeId.detail, root.actions-lane, 3); }
+                    }
+                }
+
+                if root.view.tagline != "": Text {
+                    text: root.view.tagline;
+                    font-size: Type.body;
+                    font-italic: true;
+                    color: Palette.text;
+                    wrap: word-wrap;
+                }
+                if root.view.description == "" && root.view.meta-loading: VerticalLayout {
+                    spacing: 4px;
+                    for k in 3: SkeletonText { line-height: Type.body * 1.35; fill: k == 2 ? 0.55 : 0.95; }
+                }
+                if root.view.description != "": Rectangle {
+                    height: desc.preferred-height;
+                    desc := Text {
+                        width: parent.width;
+                        text: root.view.description;
+                        font-size: Type.body;
+                        color: Palette.text-dim;
+                        wrap: word-wrap;
+                        max-lines: root.more-text ? 0 : 4;
+                        overflow: elide;
+                    }
+                    // Tap to read it all.
+                    TouchArea { clicked => { root.more-text = !root.more-text; } }
+                }
+                if root.view.credits != "": Text {
+                    text: root.view.credits;
+                    font-size: Type.caption;
+                    color: Palette.text-dim;
+                    wrap: word-wrap;
+                }
+                if root.view.info != "": Text {
+                    text: root.view.info;
+                    font-size: Type.caption;
+                    color: Palette.text-mute;
+                    wrap: word-wrap;
+                }
+            }
+
+            // ---- seasons and episodes (series) ---------------------------
+            if root.view.is-series: VerticalLayout {
+                padding-top: PhoneMetrics.row-gap;
+                spacing: 8px;
+                HorizontalLayout {
+                    padding-left: PhoneMetrics.margin;
+                    Text {
+                        text: "Episodes";
+                        font-family: Type.family-display;
+                        font-size: Type.row-title;
+                        font-weight: Type.bold;
+                        color: Palette.text;
+                    }
+                }
+                Flickable {
+                    height: 40px;
+                    content-width: max(self.width, seasons.preferred-width + PhoneMetrics.margin * 2);
+                    seasons := HorizontalLayout {
+                        x: PhoneMetrics.margin;
+                        y: 3px;
+                        height: 34px;
+                        spacing: Space.xs;
+                        for s[i] in root.view.seasons: PhoneChip {
+                            text: s;
+                            on: i == root.view.season;
+                            tapped => { FocusState.activate(FocusScopeId.detail, root.seasons-lane, i); }
+                        }
+                        if root.view.season-action != "": PhoneChip {
+                            text: root.view.season-action;
+                            outline: false;
+                            tapped => { FocusState.activate(FocusScopeId.detail, root.seasons-lane, root.view.seasons.length); }
+                        }
+                        for k in (root.view.episodes-loading && root.view.seasons.length == 0 ? 3 : 0): Skeleton {
+                            width: 90px;
+                            height: 34px;
+                            radius: 17px;
+                        }
+                    }
+                }
+                if root.view.episode-heading != "" && root.view.selected-episode >= 0: VerticalLayout {
+                    padding-left: PhoneMetrics.margin;
+                    padding-right: PhoneMetrics.margin;
+                    spacing: 2px;
+                    Text {
+                        text: root.view.episode-heading;
+                        font-size: Type.label;
+                        font-weight: Type.semibold;
+                        color: Palette.text;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.view.episode-overview;
+                        font-size: Type.caption;
+                        color: Palette.text-dim;
+                        wrap: word-wrap;
+                        max-lines: 3;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    padding-left: PhoneMetrics.margin - 6px;
+                    padding-right: PhoneMetrics.margin - 6px;
+                    spacing: 2px;
+                    for e[i] in root.view.episodes: EpisodeItem {
+                        data: e;
+                        selected: i == root.view.selected-episode;
+                        tapped => { FocusState.activate(FocusScopeId.detail, root.episodes-lane, i); }
+                        held(x, y) => {
+                            FocusState.menu-x = x;
+                            FocusState.menu-y = y;
+                            FocusState.context(FocusScopeId.detail, root.episodes-lane, i);
+                        }
+                    }
+                    for k in (root.view.episodes-loading && root.view.episodes.length == 0 ? 4 : 0): HorizontalLayout {
+                        padding: 6px;
+                        spacing: 12px;
+                        Skeleton { width: 132px; height: 132px * 9 / 16; radius: Radius.sm; }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            SkeletonText { line-height: Type.label * 1.3; fill: 0.8; }
+                            SkeletonText { line-height: Type.caption * 1.3; fill: 0.5; }
+                        }
+                    }
+                }
+            }
+
+            // ---- cast ---------------------------------------------------
+            if root.view.cast.length > 0: VerticalLayout {
+                padding-top: PhoneMetrics.row-gap;
+                spacing: 6px;
+                HorizontalLayout {
+                    padding-left: PhoneMetrics.margin;
+                    Text {
+                        text: "Cast";
+                        font-family: Type.family-display;
+                        font-size: Type.row-title;
+                        font-weight: Type.bold;
+                        color: Palette.text;
+                    }
+                }
+                Flickable {
+                    height: 116px;
+                    content-width: PhoneMetrics.margin * 2 + root.view.cast.length * 84px;
+                    for p[i] in root.view.cast: Rectangle {
+                        x: PhoneMetrics.margin + i * 84px;
+                        width: 76px;
+                        height: 116px;
+                        Rectangle {
+                            x: (parent.width - self.width) / 2;
+                            y: 0;
+                            width: 64px;
+                            height: 64px;
+                            border-radius: 32px;
+                            background: Palette.surface;
+                            clip: true;
+                            if p.has-photo: Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: p.photo;
+                                image-fit: cover;
+                            }
+                            if !p.has-photo: Text {
+                                text: p.initials;
+                                font-size: Type.body-lg;
+                                font-weight: Type.bold;
+                                color: Palette.text-dim;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        VerticalLayout {
+                            y: 70px;
+                            height: 46px;
+                            alignment: start;
+                            Text {
+                                text: p.name;
+                                font-size: Type.micro;
+                                font-weight: Type.semibold;
+                                color: Palette.text;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                                max-lines: 2;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: p.role;
+                                font-size: 10px;
+                                color: Palette.text-mute;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        TouchArea {
+                            clicked => { FocusState.activate(FocusScopeId.detail, root.cast-lane, i); }
+                        }
+                    }
+                }
+            }
+
+            if root.view.trailers.length > 0: VerticalLayout {
+                padding-top: PhoneMetrics.row-gap;
+                PhoneRow {
+                    scope: FocusScopeId.detail;
+                    lane: root.trailers-lane;
+                    menus: false;
+                    data: { title: "Trailers & teasers", landscape: true, items: root.view.trailers };
+                }
+            }
+            if root.view.similar.length > 0: VerticalLayout {
+                padding-top: PhoneMetrics.row-gap;
+                PhoneRow {
+                    scope: FocusScopeId.detail;
+                    lane: root.similar-lane;
+                    menus: false;
+                    data: { title: "More like this", landscape: false, items: root.view.similar };
+                }
+            }
+        }
+    }
+
+    // Until the page is ready: a skeleton in the same shape.
+    if !root.view.ready: VerticalLayout {
+        alignment: start;
+        spacing: 10px;
+        Skeleton { height: root.art-h; radius: 0; }
+        VerticalLayout {
+            padding-left: PhoneMetrics.margin;
+            padding-right: PhoneMetrics.margin;
+            spacing: 10px;
+            SkeletonText { line-height: Type.display * 1.2; fill: 0.7; }
+            SkeletonText { line-height: Type.caption * 1.4; fill: 0.4; }
+            Skeleton { height: 46px; radius: Radius.sm; }
+            for k in 4: SkeletonText { line-height: Type.body * 1.35; fill: k == 3 ? 0.5 : 0.95; }
+        }
+    }
+
+    // ---- top bar: back, and the title once the backdrop scrolls away ----
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: Theme.inset-top + PhoneMetrics.top-bar;
+        background: root.scrolled ? Palette.base.with-alpha(0.97) : Palette.base.with-alpha(0.0);
+        animate background { duration: Motion.base; }
+        HorizontalLayout {
+            y: Theme.inset-top;
+            height: PhoneMetrics.top-bar;
+            padding-left: 6px;
+            padding-right: PhoneMetrics.margin;
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                PhoneIconButton {
+                    icon: "back";
+                    scrim: !root.scrolled;
+                    tapped => { FocusState.activate(FocusScopeId.detail, root.top-lane, 0); }
+                }
+            }
+            Text {
+                text: root.scrolled ? root.view.title : "";
+                font-family: Type.family-display;
+                font-size: Type.body-lg;
+                font-weight: Type.bold;
+                color: Palette.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+
+    // ---- source sheet ---------------------------------------------------
+    if root.view.picker-open: Rectangle {
+        background: #000000a8;
+        TouchArea {
+            clicked => { FocusState.activate(FocusScopeId.detail, 999, 0); }
+        }
+    }
+    sheet := Rectangle {
+        property <length> h: root.height * 0.82;
+        x: 0;
+        width: root.width;
+        // Taller than shown, so the rounded bottom corners stay off screen.
+        height: self.h + Radius.lg;
+        y: root.view.picker-open ? root.height - self.h : root.height + 8px;
+        animate y { duration: Motion.base; easing: Motion.emphasized; }
+        visible: self.y < root.height;
+        border-radius: Radius.lg;
+        background: Palette.raised;
+        // Taps on the sheet don't close it.
+        TouchArea { }
+
+        // Grab handle.
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 8px;
+            width: 36px;
+            height: 4px;
+            border-radius: 2px;
+            background: Palette.outline-strong;
+        }
+        HorizontalLayout {
+            x: PhoneMetrics.margin;
+            y: 18px;
+            width: parent.width - PhoneMetrics.margin * 2 + 6px;
+            height: 48px;
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.view.picker-title;
+                    font-family: Type.family-display;
+                    font-size: Type.title;
+                    font-weight: Type.bold;
+                    color: Palette.text;
+                    overflow: elide;
+                }
+                Text {
+                    text: SourceList.total < SourceList.all
+                        ? root.view.picker-subtitle + "  ·  " + SourceList.total + " of " + SourceList.all
+                        : root.view.picker-subtitle;
+                    font-size: Type.caption;
+                    color: Palette.text-dim;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                PhoneIconButton {
+                    icon: "close";
+                    tapped => { FocusState.activate(FocusScopeId.detail, 999, 0); }
+                }
+            }
+        }
+        property <length> chips-h: SourceList.chips.length > 0 ? 44px : 0px;
+        if SourceList.chips.length > 0: Flickable {
+            y: 72px;
+            height: 40px;
+            content-width: max(self.width, chiprow.preferred-width + PhoneMetrics.margin * 2);
+            chiprow := HorizontalLayout {
+                x: PhoneMetrics.margin;
+                y: 3px;
+                height: 34px;
+                spacing: Space.xs;
+                for c[i] in SourceList.chips: PhoneChip {
+                    text: c.label;
+                    on: c.on;
+                    tapped => { FocusState.activate(FocusScopeId.detail, 2000 + i, 0); }
+                }
+            }
+        }
+        property <length> list-y: 76px + self.chips-h;
+        if root.view.streams-state == 1: VerticalLayout {
+            x: PhoneMetrics.margin;
+            y: sheet.list-y;
+            width: parent.width - PhoneMetrics.margin * 2;
+            alignment: start;
+            spacing: 8px;
+            for k in 5: Skeleton { height: 72px; radius: Radius.md; }
+        }
+        if root.view.streams-state == 2 || (root.view.streams-state == 0 && SourceList.total == 0): Text {
+            x: PhoneMetrics.margin * 1.5;
+            y: sheet.list-y;
+            width: parent.width - PhoneMetrics.margin * 3;
+            height: sheet.h - self.y - Space.xxl;
+            text: root.view.streams-state == 2 ? root.view.streams-message : "No sources match these filters. Turn a filter off to see more.";
+            font-size: Type.body;
+            color: Palette.text-dim;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        list := Flickable {
+            visible: root.view.streams-state == 0;
+            y: sheet.list-y;
+            height: sheet.h - self.y;
+            content-height: rows.preferred-height;
+            changed content-y => {
+                if (SourceList.rows.length < SourceList.total && -self.content-y + self.height * 2 > rows.preferred-height) {
+                    SourceList.more();
+                }
+            }
+            rows := VerticalLayout {
+                width: list.width;
+                alignment: start;
+                padding-left: PhoneMetrics.margin;
+                padding-right: PhoneMetrics.margin;
+                padding-bottom: Space.xl + Theme.inset-bottom;
+                spacing: 8px;
+                for s[i] in SourceList.rows: PhoneSource {
+                    data: s;
+                    tapped => { FocusState.activate(FocusScopeId.detail, 1000 + i, 0); }
+                }
+            }
+        }
+        property <bool> open: root.view.picker-open;
+        changed open => { list.content-y = 0; }
+    }
+}
