@@ -39,6 +39,30 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
+/// Nitebox: when the activity was stopped (Home button, another app in
+/// front), or None while it is visible. See [`background_since`].
+static BACKGROUND_SINCE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Nitebox: how often the event loop still wakes while the app is in the
+/// background. Timers (the app's player clock, worker polling) only run at
+/// these wakeups, so a stopped app costs the TV next to nothing.
+const BACKGROUND_WAKE: Duration = Duration::from_secs(2);
+
+/// Nitebox: since when the app has been in the background (activity
+/// stopped), or None while it is on screen.
+pub fn background_since() -> Option<std::time::Instant> {
+    *BACKGROUND_SINCE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn set_background(background: bool) {
+    let mut since = BACKGROUND_SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    match (background, since.is_some()) {
+        (true, false) => *since = Some(std::time::Instant::now()),
+        (false, true) => *since = None,
+        _ => {}
+    }
+}
+
 thread_local! {
     static CURRENT_WINDOW: RefCell<Weak<AndroidWindowAdapter>> = RefCell::new(Default::default());
 }
@@ -121,7 +145,10 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
             let mut timeout = ctx.duration_until_next_timer_update();
             // While animating, the vsync thread wakes this loop at each display refresh
             // so rendering tracks the refresh rate instead of a fixed poll timeout.
-            let animating = self.window.window.has_active_animations();
+            // Nitebox: in the background nothing is drawn, so no vsync
+            // frames, no redraws and only a slow wakeup for the timers.
+            let background = background_since().is_some();
+            let animating = !background && self.window.window.has_active_animations();
             vsync.set_animating(animating);
             if animating && !vsync.is_driving() {
                 // The vsync thread is not driving frames (still starting, or unavailable);
@@ -131,8 +158,11 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
             }
             // `request_redraw()` only raises the flag, so a request issued outside the
             // poll would otherwise wait here for an unrelated wakeup.
-            if self.window.pending_redraw.get() {
+            if self.window.pending_redraw.get() && !background {
                 timeout = Some(Duration::ZERO);
+            }
+            if background {
+                timeout = Some(timeout.map_or(BACKGROUND_WAKE, |t| t.max(BACKGROUND_WAKE)));
             }
             let mut r = Ok(ControlFlow::Continue(()));
             self.app.poll_events(timeout, |e| {

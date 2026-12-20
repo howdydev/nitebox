@@ -115,21 +115,22 @@ pub fn cancel_exit_prompt() {
     }
 }
 
-/// Back on the home screen: leave the app like the Home button does
-/// (Activity.moveTaskToBack), so it opens again where it was.
+/// Back on the home screen: close the app for real. Leaving it running in
+/// the background (as the Home button does) kept its memory, threads and
+/// timers alive and slowed down low-memory TVs (Fire TV) long after.
 pub fn leave() {
-    if let Err(e) = move_task_to_back() {
-        eprintln!("moveTaskToBack: {e}");
-    }
+    exo::finish_app();
 }
 
-fn move_task_to_back() -> jni::errors::Result<()> {
-    // Through the Java helper: it holds the Activity (the NDK context is
-    // the Application on some devices, e.g. Fire TV, which has no
-    // moveTaskToBack and aborted the app).
-    exo::move_task_to_back();
-    Ok(())
+/// How long the app has been in the background (Home button, another app
+/// in front), or None while it is on screen.
+pub fn background_for() -> Option<std::time::Duration> {
+    i_slint_backend_android_activity::background_since().map(|t| t.elapsed())
 }
+
+/// Close the app after this long in the background, so it gives its memory
+/// back to the TV. Progress is saved; opening it again starts fresh.
+pub const BACKGROUND_EXIT_AFTER: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// The native video layer: a SurfaceView behind the UI window (added by the
 /// Slint Java helper). While it exists, mpv draws straight into it (vo=gpu,
@@ -458,8 +459,8 @@ pub mod exo {
     pub fn keep_screen_on(on: bool) {
         call("setKeepScreenOn", "(Z)V", &[JValue::Bool(on as u8)]);
     }
-    pub fn move_task_to_back() {
-        call("moveTaskToBack", "()V", &[]);
+    pub fn finish_app() {
+        call("finishApp", "()V", &[]);
     }
     /// Hide the on-screen keyboard (a text field went away).
     pub fn hide_keyboard() {

@@ -313,6 +313,10 @@ impl AndroidWindowAdapter {
                     );
                 }
             }
+            // Nitebox: track whether the app is in the background (see
+            // crate::background_since).
+            PollEvent::Main(MainEvent::Stop) => crate::set_background(true),
+            PollEvent::Main(MainEvent::Start) => crate::set_background(false),
             PollEvent::Main(MainEvent::Destroy) => {
                 return Ok(ControlFlow::Break(()));
             }

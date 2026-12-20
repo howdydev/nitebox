@@ -626,17 +626,20 @@ public final class NiteboxExo {
         });
     }
 
-    /** Back on the home screen: leave like the Home button does. */
-    public static void moveTaskToBack() {
+    /**
+     * Close the app for real (Back twice on the home screen, or a long time
+     * in the background). The native side ends the process once the
+     * activity is destroyed, so nothing stays in memory.
+     */
+    public static void finishApp() {
         post(() -> {
             if (sActivity != null) {
                 if (sExitToast != null) {
                     sExitToast.cancel();
                     sExitToast = null;
                 }
-                // No task-switch animation: leave at once.
                 sActivity.overridePendingTransition(0, 0);
-                sActivity.moveTaskToBack(true);
+                sActivity.finish();
             }
         });
     }

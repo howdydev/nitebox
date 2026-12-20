@@ -169,6 +169,9 @@ struct App {
     prefs: Prefs,
     /// The window was minimised at the last tick.
     was_minimized: bool,
+    /// Android: closing after a long time in the background.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    closing: bool,
     /// The window was fullscreen at the last tick.
     last_full: Option<bool>,
     /// Window geometry to go back to after picture-in-picture.
@@ -4224,6 +4227,21 @@ impl App {
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
         let Some(ui) = self.ui() else { return };
+        // Android: a long time in the background (Home button) closes the
+        // app, so it hands its memory back to the TV (Fire TV slowed down
+        // while it sat there). Progress is saved first.
+        #[cfg(target_os = "android")]
+        if !self.closing
+            && android::background_for().is_some_and(|d| d >= android::BACKGROUND_EXIT_AFTER)
+        {
+            tracing::info!("closing after a long time in the background");
+            self.closing = true;
+            if self.session.is_some() {
+                self.leave_player(&ui);
+            }
+            slint::Timer::single_shot(Duration::from_secs(3), android::leave);
+            return;
+        }
         #[cfg(windows)]
         let web_msgs = match self.trailer_web.as_mut() {
             Some(w) => {
@@ -4337,7 +4355,12 @@ impl App {
         // Pause when the window is minimised (only on the way down, so
         // pressing play from the taskbar preview still works).
         let minimized = ui.window().is_minimized();
-        if minimized && !self.was_minimized && self.prefs.pause_on_minimize {
+        // Android: the Home button (or another app) always pauses, like
+        // other TV apps; nothing should keep playing out of sight.
+        #[cfg(target_os = "android")]
+        let minimized = minimized || android::background_for().is_some();
+        let pause_on_minimize = self.prefs.pause_on_minimize || cfg!(target_os = "android");
+        if minimized && !self.was_minimized && pause_on_minimize {
             let fx = self
                 .session
                 .as_mut()
@@ -5153,6 +5176,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         discord_id: services.discord_client_id(),
         prefs: Prefs::of(&services.settings()),
         was_minimized: false,
+        closing: false,
         last_full: None,
         pip_restore: None,
         detail: None,
