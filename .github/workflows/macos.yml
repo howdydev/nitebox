@@ -11,78 +11,18 @@ name: macOS test build
 on:
   workflow_dispatch:
     inputs:
-      publish:
-        description: "Publish on the macos-test pre-release"
-        type: boolean
-        default: true
 
-concurrency:
-  group: macos-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: write
-
-jobs:
-  dmg:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15        # Apple Silicon, runs on macOS 15+
-            name: AppleSilicon
-          - runner: macos-15-intel  # Intel, runs on macOS 15+
-            name: Intel
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Homebrew packages
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: brew install mpv dylibbundler librsvg
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: macos-${{ matrix.name }}
-
-      - name: Build and package
-        run: bash packaging/macos/build-macos.sh
-
-      - name: Rename
-        run: |
-          mkdir -p upload
-          cp dist/Nitebox-*-macOS-*.dmg "upload/Nitebox-macOS-${{ matrix.name }}.dmg"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Nitebox-macOS-${{ matrix.name }}
-          path: upload/Nitebox-macOS-${{ matrix.name }}.dmg
-          if-no-files-found: error
-
-  publish:
-    needs: dmg
-    # Publish whatever built, also if the other Mac failed.
-    if: ${{ !cancelled() && inputs.publish }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: upload
-          merge-multiple: true
+      # Each Mac publishes its own .dmg as soon as it is done (the Intel
+      # build can take much longer).
       - name: Publish to the macos-test pre-release
+        if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           notes="Unsigned macOS test build, not a release. First launch: open the app once, then System Settings > Privacy & Security > Open Anyway. Needs macOS 15 (Sequoia) or newer."
-          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/tags/macos-test"
-          if gh release view macos-test >/dev/null 2>&1; then
-            gh release edit macos-test --notes "$notes"
-          else
-            gh release create macos-test --prerelease --target "$GITHUB_SHA" \
-              --title "macOS (test build)" --notes "$notes"
+          if ! gh release view macos-test >/dev/null 2>&1; then
+            git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/tags/macos-test" || true
+            gh release create macos-test --prerelease --verify-tag \
+              --title "macOS (test build)" --notes "$notes" || true
           fi
-          gh release upload macos-test upload/*.dmg --clobber
+          gh release upload macos-test "upload/Nitebox-macOS-${{ matrix.name }}.dmg" --clobber
