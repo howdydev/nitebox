@@ -11,7 +11,10 @@ import android.media.audiofx.DynamicsProcessing;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
 import android.view.SurfaceView;
+import android.view.View;
+import android.widget.FrameLayout;
 
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -71,12 +74,83 @@ public final class NiteboxExo {
     static boolean sDialogue = false;
     static int sSession = C.AUDIO_SESSION_ID_UNSET;
     static DynamicsProcessing sDrc;
+    // Picture (player Adjust panel): forced aspect (0 = the video's own),
+    // fill (crop to screen), stretch, zoom factor.
+    static float sAspect = 0;
+    static boolean sFill = false;
+    static boolean sStretch = false;
+    static float sScale = 1;
 
     /** Called by SlintAndroidJavaHelper once the video layer exists. */
     static void attach(Activity activity, SurfaceView view) {
         sActivity = activity;
         sView = view;
         sMain = new Handler(Looper.getMainLooper());
+        // Keep the picture right if the screen size changes.
+        view.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            View parent = (View) v.getParent();
+            if (parent != null && (parent.getWidth() != sParentW || parent.getHeight() != sParentH)) {
+                sMain.post(NiteboxExo::layoutVideo);
+            }
+        });
+    }
+
+    static int sParentW = 0;
+    static int sParentH = 0;
+
+    /**
+     * Size the video layer to the picture. ExoPlayer scales frames to fill
+     * whatever surface it gets, so without this a 2.39:1 film (most 4K
+     * WEB-DLs are 3840x1600) or an anamorphic one is stretched to 16:9.
+     * mpv letterboxes itself, so it gets the full screen back.
+     */
+    static void layoutVideo() {
+        if (sView == null) {
+            return;
+        }
+        View parent = (View) sView.getParent();
+        int pw = parent != null ? parent.getWidth() : 0;
+        int ph = parent != null ? parent.getHeight() : 0;
+        sParentW = pw;
+        sParentH = ph;
+        int w = FrameLayout.LayoutParams.MATCH_PARENT;
+        int h = FrameLayout.LayoutParams.MATCH_PARENT;
+        VideoSize vs = sPlayer != null ? sPlayer.getVideoSize() : VideoSize.UNKNOWN;
+        if (sPlayer != null && !sStretch && pw > 0 && ph > 0 && vs.width > 0 && vs.height > 0) {
+            float par = vs.pixelWidthHeightRatio > 0 ? vs.pixelWidthHeightRatio : 1f;
+            float aspect = sAspect > 0 ? sAspect : vs.width * par / vs.height;
+            float screen = (float) pw / ph;
+            // Fit: touch the screen on one side; fill: cover it (crop).
+            boolean wide = aspect > screen;
+            float fw, fh;
+            if (wide != sFill) {
+                fw = pw;
+                fh = pw / aspect;
+            } else {
+                fh = ph;
+                fw = ph * aspect;
+            }
+            w = Math.max(1, Math.round(fw * sScale));
+            h = Math.max(1, Math.round(fh * sScale));
+        }
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
+        android.view.ViewGroup.LayoutParams cur = sView.getLayoutParams();
+        if (cur instanceof FrameLayout.LayoutParams && cur.width == w && cur.height == h
+                && ((FrameLayout.LayoutParams) cur).gravity == Gravity.CENTER) {
+            return;
+        }
+        sView.setLayoutParams(lp);
+    }
+
+    /** Picture settings from the player's Adjust panel. */
+    public static void setPicture(float aspect, boolean fill, boolean stretch, float scale) {
+        post(() -> {
+            sAspect = aspect;
+            sFill = fill;
+            sStretch = stretch;
+            sScale = scale > 0 ? scale : 1;
+            layoutVideo();
+        });
     }
 
     private static void post(Runnable r) {
@@ -126,6 +200,11 @@ public final class NiteboxExo {
                     sCueLog.append(group.presentationTimeUs).append('\t')
                             .append(sCues.replace('\n', '\u0001').replace('\t', ' ')).append('\n');
                 }
+            }
+
+            @Override
+            public void onVideoSizeChanged(VideoSize size) {
+                layoutVideo();
             }
 
             @Override
@@ -326,6 +405,8 @@ public final class NiteboxExo {
                 sPlayer.release();
                 sPlayer = null;
             }
+            // mpv letterboxes on its own: give it the whole screen.
+            layoutVideo();
         });
     }
 

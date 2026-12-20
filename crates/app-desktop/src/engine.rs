@@ -195,6 +195,19 @@ impl Engine {
                     value.contains(crate::session::NIGHT_FILTER),
                     value.contains(crate::session::DIALOGUE_FILTER),
                 ),
+                "video-aspect-override" | "panscan" | "keepaspect" | "video-zoom" => {
+                    let p = PICTURE.with(|p| {
+                        let mut p = p.borrow_mut();
+                        match name {
+                            "video-aspect-override" => p.0 = parse_aspect(value),
+                            "panscan" => p.1 = value.parse::<f32>().unwrap_or(0.0) > 0.5,
+                            "keepaspect" => p.2 = value == "no",
+                            _ => p.3 = 2f32.powf(value.parse().unwrap_or(0.0)),
+                        }
+                        *p
+                    });
+                    crate::android::exo::set_picture(p.0, p.1, p.2, p.3);
+                }
                 "sub-delay" => self.subs.borrow_mut().delay = value.parse().unwrap_or(0.0),
                 n if n.starts_with("sub-") => {
                     self.subs
@@ -400,6 +413,25 @@ impl Engine {
 thread_local! {
     /// Last alang / slang, sent to ExoPlayer together.
     static LANGS: std::cell::RefCell<(String, String)> = Default::default();
+    /// Picture for ExoPlayer's video layer: aspect override (0 = the
+    /// video's own), fill (crop), stretch, zoom factor.
+    #[cfg(target_os = "android")]
+    static PICTURE: std::cell::RefCell<(f32, bool, bool, f32)> =
+        const { std::cell::RefCell::new((0.0, false, false, 1.0)) };
+}
+
+/// mpv `video-aspect-override` value ("no", "16:9", "2.39") as a ratio;
+/// 0 means use the video's own aspect.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn parse_aspect(v: &str) -> f32 {
+    let r = match v.split_once(':') {
+        Some((w, h)) => match (w.trim().parse::<f32>(), h.trim().parse::<f32>()) {
+            (Ok(w), Ok(h)) if h > 0.0 => w / h,
+            _ => 0.0,
+        },
+        None => v.trim().parse().unwrap_or(0.0),
+    };
+    if r.is_finite() && r > 0.0 { r } else { 0.0 }
 }
 
 /// A subtitle file's text: a URL or a local path.

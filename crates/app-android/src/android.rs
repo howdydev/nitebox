@@ -499,6 +499,21 @@ pub mod exo {
             &[JValue::Bool(night as u8), JValue::Bool(dialogue as u8)],
         );
     }
+    /// Size the video layer to the picture: `aspect` 0 = the video's own
+    /// (pixel aspect included), else forced; fill crops to the screen,
+    /// stretch ignores aspect, `scale` zooms in.
+    pub fn set_picture(aspect: f32, fill: bool, stretch: bool, scale: f32) {
+        call(
+            "setPicture",
+            "(FZZF)V",
+            &[
+                JValue::Float(aspect),
+                JValue::Bool(fill as u8),
+                JValue::Bool(stretch as u8),
+                JValue::Float(scale),
+            ],
+        );
+    }
     pub fn error() -> String {
         get_string("error")
     }
