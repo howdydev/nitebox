@@ -1,0 +1,89 @@
+# macOS test builds (unsigned): one .dmg per CPU, run by hand only.
+#   Actions > macOS test build > Run workflow
+# The .dmgs land on the "macos-test" pre-release (fixed URLs, no GitHub
+# account needed to download) and as the run's artifact. Not part of v*
+# releases yet; the in-app updater is off on macOS.
+#   https://github.com/howdydev/nitebox/releases/download/macos-test/Nitebox-macOS-AppleSilicon.dmg
+#   https://github.com/howdydev/nitebox/releases/download/macos-test/Nitebox-macOS-Intel.dmg
+# See packaging/macos/build-macos.sh.
+name: macOS test build
+
+on:
+  push:
+    branches: [claude/project-thread-c882kz]  # TEMP while getting it green
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish on the macos-test pre-release"
+        type: boolean
+        default: true
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14        # Apple Silicon, runs on macOS 14+
+            name: AppleSilicon
+          - runner: macos-15-intel  # Intel, runs on macOS 15+
+            name: Intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Homebrew packages
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install mpv dylibbundler librsvg
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-${{ matrix.name }}
+
+      - name: Build and package
+        run: bash packaging/macos/build-macos.sh
+
+      - name: Rename
+        run: |
+          mkdir -p upload
+          cp dist/Nitebox-*-macOS-*.dmg "upload/Nitebox-macOS-${{ matrix.name }}.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nitebox-macOS-${{ matrix.name }}
+          path: upload/Nitebox-macOS-${{ matrix.name }}.dmg
+          if-no-files-found: error
+
+  publish:
+    needs: dmg
+    if: inputs.publish || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: upload
+          merge-multiple: true
+      - name: Publish to the macos-test pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="Unsigned macOS test build, not a release. First launch: open the app once, then System Settings > Privacy & Security > Open Anyway. Apple Silicon needs macOS 14+, Intel macOS 15+."
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/tags/macos-test"
+          if gh release view macos-test >/dev/null 2>&1; then
+            gh release edit macos-test --notes "$notes"
+          else
+            gh release create macos-test --prerelease --target "$GITHUB_SHA" \
+              --title "macOS (test build)" --notes "$notes"
+          fi
+          gh release upload macos-test upload/*.dmg --clobber

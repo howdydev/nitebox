@@ -79,7 +79,8 @@ pub enum Request {
 }
 
 /// Whether the app can update itself here. Linux builds are updated by the
-/// package manager (Flatpak, AUR, .deb) or by a new AppImage instead.
+/// package manager (Flatpak, AUR, .deb) or by a new AppImage instead;
+/// macOS test builds are installed by hand.
 pub const SUPPORTED: bool = cfg!(any(windows, target_os = "android"));
 
 pub fn spawn() -> (std_mpsc::Sender<Request>, std_mpsc::Receiver<Status>) {

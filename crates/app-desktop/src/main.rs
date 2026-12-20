@@ -5992,8 +5992,8 @@ fn hit_subtitle(h: &mp_search::SearchHit) -> String {
         .join(" · ")
 }
 
-/// Ask Windows not to dim the screen or sleep while video plays (and let
-/// it again on pause or stop). Elsewhere a no-op for now.
+/// Ask the system not to dim the screen or sleep while video plays (and
+/// let it again on pause or stop). Windows, macOS and Android.
 fn set_awake(on: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static AWAKE: AtomicBool = AtomicBool::new(false);
@@ -6013,6 +6013,27 @@ fn set_awake(on: bool) {
         // SAFETY: plain Win32 call with valid flags; per thread, and this is
         // always the UI thread.
         unsafe { SetThreadExecutionState(flags) };
+    }
+    // macOS: the system's `caffeinate` holds a display-and-idle-sleep
+    // assertion for as long as it runs (and ends by itself if we exit).
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::Mutex;
+        static CAFFEINATE: Mutex<Option<std::process::Child>> = Mutex::new(None);
+        let mut slot = CAFFEINATE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut c) = slot.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if on {
+            match std::process::Command::new("/usr/bin/caffeinate")
+                .args(["-d", "-i", "-w", &std::process::id().to_string()])
+                .spawn()
+            {
+                Ok(c) => *slot = Some(c),
+                Err(e) => tracing::warn!("caffeinate: {e}"),
+            }
+        }
     }
     // Android TV / Fire TV: the window's keep-screen-on flag.
     #[cfg(target_os = "android")]

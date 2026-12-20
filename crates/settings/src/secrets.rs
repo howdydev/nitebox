@@ -152,8 +152,22 @@ impl KeyringStore {
             .fold(Self::new(store, SERVICE), |s, l| s.with_legacy(*l)))
     }
 
+    /// macOS: the user's login Keychain.
+    #[cfg(target_os = "macos")]
+    pub fn os() -> Result<Self, SecretError> {
+        let store = apple_native_keyring_store::keychain::Store::new().map_err(map_err)?;
+        Ok(LEGACY_SERVICES
+            .iter()
+            .fold(Self::new(store, SERVICE), |s, l| s.with_legacy(*l)))
+    }
+
     /// No OS store is wired up on this platform yet.
-    #[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
+    #[cfg(not(any(
+        windows,
+        target_os = "android",
+        target_os = "linux",
+        target_os = "macos"
+    )))]
     pub fn os() -> Result<Self, SecretError> {
         Err(SecretError::Unavailable(
             "no credential store for this platform".into(),
