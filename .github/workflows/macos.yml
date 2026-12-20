@@ -31,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14        # Apple Silicon, runs on macOS 14+
+          - runner: macos-15        # Apple Silicon, runs on macOS 15+
             name: AppleSilicon
           - runner: macos-15-intel  # Intel, runs on macOS 15+
             name: Intel
@@ -78,7 +78,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="Unsigned macOS test build, not a release. First launch: open the app once, then System Settings > Privacy & Security > Open Anyway. Apple Silicon needs macOS 14+, Intel macOS 15+."
+          notes="Unsigned macOS test build, not a release. First launch: open the app once, then System Settings > Privacy & Security > Open Anyway. Needs macOS 15 (Sequoia) or newer."
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/tags/macos-test"
           if gh release view macos-test >/dev/null 2>&1; then
             gh release edit macos-test --notes "$notes"
