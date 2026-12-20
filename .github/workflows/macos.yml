@@ -9,8 +9,6 @@
 name: macOS test build
 
 on:
-  push:
-    branches: [claude/project-thread-c882kz]  # TEMP while getting it green
   workflow_dispatch:
     inputs:
       publish:
@@ -66,7 +64,8 @@ jobs:
 
   publish:
     needs: dmg
-    if: inputs.publish || github.event_name == 'push'
+    # Publish whatever built, also if the other Mac failed.
+    if: ${{ !cancelled() && inputs.publish }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
