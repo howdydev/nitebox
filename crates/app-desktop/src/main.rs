@@ -2209,9 +2209,10 @@ impl App {
                 self.discover_cards.push(card);
             }
             if !self.home.art.poster.contains_key(&id)
-                && let Some(url) = self.home.item(id).and_then(|i| i.poster_url.clone())
+                && let Some(it) = self.home.item(id)
+                && let Some(url) = it.poster_url.clone()
             {
-                posters.push((id, url));
+                posters.push((id, it.source.clone(), url));
             }
         }
         if let (Some(tx), false) = (&self.requests, posters.is_empty()) {
@@ -2571,7 +2572,8 @@ impl App {
                     if let (Some(url), Some(tx)) = (backdrop, &self.requests)
                         && !self.home.art.backdrop.contains_key(&item)
                     {
-                        let _ = tx.send(Request::Backdrop { item, url });
+                        let key = self.home.item(item).and_then(|i| i.source.clone());
+                        let _ = tx.send(Request::Backdrop { item, key, url });
                     }
                 }
                 Err(e) => {
@@ -3288,10 +3290,11 @@ impl App {
         let mut missing = Vec::new();
         for &id in &self.surprise.reel {
             if !self.home.art.poster.contains_key(&id)
-                && let Some(url) = self.home.item(id).and_then(|i| i.poster_url.clone())
-                && !missing.iter().any(|(m, _)| *m == id)
+                && let Some(it) = self.home.item(id)
+                && let Some(url) = it.poster_url.clone()
+                && !missing.iter().any(|(m, _, _)| *m == id)
             {
-                missing.push((id, url));
+                missing.push((id, it.source.clone(), url));
             }
         }
         if let (Some(tx), false) = (&self.requests, missing.is_empty()) {
@@ -4542,7 +4545,13 @@ impl App {
                 ui.set_install_error(true);
                 ui.set_install_message(format!("Couldn't install that add-on: {why}").into());
             }
-            Event::Poster { item, image } => {
+            // Art fetched for an older set of home rows: the id now
+            // belongs to another title, so drop it.
+            Event::Poster { item, key, .. }
+            | Event::CardThumb { item, key, .. }
+            | Event::Backdrop { item, key, .. }
+                if !self.home.same_title(item, &key) => {}
+            Event::Poster { item, image, .. } => {
                 self.home.add_poster(item, image);
                 self.surprise_poster(item);
                 if let Some(d) = self.discover.as_ref() {
@@ -4555,8 +4564,8 @@ impl App {
                     }
                 }
             }
-            Event::CardThumb { item, image } => self.home.add_thumb(item, image),
-            Event::Backdrop { item, image } => {
+            Event::CardThumb { item, image, .. } => self.home.add_thumb(item, image),
+            Event::Backdrop { item, image, .. } => {
                 self.home.add_backdrop(ui, item, image);
                 if self.surprise_open && !self.surprise.spinning() {
                     self.surprise_backdrop(ui);

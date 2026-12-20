@@ -1152,8 +1152,9 @@ impl Home {
         let Some(url) = self.item(id).and_then(|i| i.backdrop_url.clone()) else {
             return;
         };
+        let key = self.item(id).and_then(|i| i.source.clone());
         if self.requested_backdrops.insert(id) {
-            let _ = tx.send(Request::Backdrop { item: id, url });
+            let _ = tx.send(Request::Backdrop { item: id, key, url });
         }
     }
 
@@ -1175,6 +1176,14 @@ impl Home {
         for id in ids {
             self.request_backdrop(id);
         }
+    }
+
+    /// Whether card id `id` still means the title art was fetched for.
+    /// Ids are reassigned when the home rows rebuild (after playback, a
+    /// sync, a profile switch), and art still downloading for the old rows
+    /// would otherwise land on a different title.
+    pub fn same_title(&self, id: u32, key: &crate::sources::ItemKey) -> bool {
+        self.item(id).is_some_and(|i| &i.source == key)
     }
 
     /// A poster finished downloading: swap it into every card showing it.

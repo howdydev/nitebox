@@ -50,7 +50,11 @@ pub enum Request {
     /// Install an add-on by manifest URL, then reload the home rows.
     Install(String),
     /// Fetch a backdrop for an item.
-    Backdrop { item: u32, url: String },
+    Backdrop {
+        item: u32,
+        key: ItemKey,
+        url: String,
+    },
     /// Full meta (description, episodes) for the detail page.
     Meta {
         item: u32,
@@ -75,8 +79,9 @@ pub enum Request {
         genre: Option<String>,
         skip: usize,
     },
-    /// Posters for titles that appeared after the home load (Discover).
-    Posters(Vec<(u32, String)>),
+    /// Posters for titles that appeared after the home load (Discover):
+    /// item, its add-on id, poster URL.
+    Posters(Vec<(u32, ItemKey, String)>),
     /// An episode thumbnail for the detail page.
     Thumb {
         item: u32,
@@ -157,17 +162,23 @@ pub enum Event {
         name: String,
     },
     InstallFailed(String),
+    /// Art events carry the title's add-on id as well as its card id: card
+    /// ids are handed out afresh with every home rebuild, so art fetched for
+    /// an older catalog must not land on whichever title now has that id.
     Poster {
         item: u32,
+        key: ItemKey,
         image: SharedPixelBuffer<Rgba8Pixel>,
     },
     /// 16:9 art for a Continue watching card.
     CardThumb {
         item: u32,
+        key: ItemKey,
         image: SharedPixelBuffer<Rgba8Pixel>,
     },
     Backdrop {
         item: u32,
+        key: ItemKey,
         image: SharedPixelBuffer<Rgba8Pixel>,
     },
     Meta {
@@ -545,14 +556,17 @@ impl Worker {
                 let http = self.http.clone();
                 rt.spawn(async move {
                     futures_util::stream::iter(jobs)
-                        .map(|(item, url)| {
+                        .map(|(item, key, url)| {
                             let http = http.clone();
-                            async move { (item, fetch_image(&http, &url, scaled(POSTER_SIZE)).await) }
+                            async move {
+                                let image = fetch_image(&http, &url, scaled(POSTER_SIZE)).await;
+                                (item, key, image)
+                            }
                         })
                         .buffered(POSTER_CONCURRENCY)
-                        .for_each(|(item, image)| {
+                        .for_each(|(item, key, image)| {
                             if let Some(image) = image {
-                                send(Event::Poster { item, image });
+                                send(Event::Poster { item, key, image });
                             }
                             async {}
                         })
@@ -634,11 +648,11 @@ impl Worker {
                     ))));
                 });
             }
-            Request::Backdrop { item, url } => {
+            Request::Backdrop { item, key, url } => {
                 let http = self.http.clone();
                 rt.spawn(async move {
                     if let Some(image) = fetch_image(&http, &url, scaled(BACKDROP_SIZE)).await {
-                        send(Event::Backdrop { item, image });
+                        send(Event::Backdrop { item, key, image });
                     }
                 });
             }
@@ -1200,7 +1214,7 @@ impl Worker {
 
         // Poster jobs in row order, so the visible rows fill in first.
         let mut seen = std::collections::HashSet::new();
-        let jobs: Vec<(u32, String)> = catalog
+        let jobs: Vec<(u32, ItemKey, String)> = catalog
             .rows
             .iter()
             .flat_map(|r| r.entries.iter().map(|e| e.item))
@@ -1212,10 +1226,8 @@ impl Worker {
             )
             .filter(|id| seen.insert(*id))
             .filter_map(|id| {
-                catalog
-                    .item(id)
-                    .and_then(|i| i.poster_url.clone())
-                    .map(|u| (id, u))
+                let i = catalog.item(id)?;
+                Some((id, i.source.clone(), i.poster_url.clone()?))
             })
             .collect();
         tracing::info!(
@@ -1259,20 +1271,20 @@ impl Worker {
                     async move {
                         let mut url = backdrop;
                         if url.is_none()
-                            && let Some((type_, id)) = source
-                            && let Ok(m) = w.meta(&type_, &id).await
+                            && let Some((type_, id)) = &source
+                            && let Ok(m) = w.meta(type_, id).await
                         {
                             url = m.background.filter(|u| u.starts_with("http"));
                         }
                         let url = url.or(poster)?;
                         let image = fetch_image(&w.http, &url, scaled(THUMB_SIZE)).await?;
-                        Some((item, image))
+                        Some((item, source, image))
                     }
                 })
                 .buffered(POSTER_CONCURRENCY)
                 .for_each(|r| {
-                    if let Some((item, image)) = r {
-                        send_thumbs(Event::CardThumb { item, image });
+                    if let Some((item, key, image)) = r {
+                        send_thumbs(Event::CardThumb { item, key, image });
                     }
                     async {}
                 })
@@ -1281,14 +1293,17 @@ impl Worker {
         let http = self.http.clone();
         rt.spawn(async move {
             futures_util::stream::iter(jobs)
-                .map(|(item, url)| {
+                .map(|(item, key, url)| {
                     let http = http.clone();
-                    async move { (item, fetch_image(&http, &url, scaled(POSTER_SIZE)).await) }
+                    async move {
+                        let image = fetch_image(&http, &url, scaled(POSTER_SIZE)).await;
+                        (item, key, image)
+                    }
                 })
                 .buffered(POSTER_CONCURRENCY)
-                .for_each(|(item, image)| {
+                .for_each(|(item, key, image)| {
                     if let Some(image) = image {
-                        send(Event::Poster { item, image });
+                        send(Event::Poster { item, key, image });
                     }
                     async {}
                 })
@@ -1297,13 +1312,11 @@ impl Worker {
     }
 }
 
+/// A title's add-on id (type, id); `None` for titles without one.
+pub type ItemKey = Option<(String, String)>;
+
 /// A Continue watching card's art job: item, backdrop, poster, add-on id.
-type CardThumbJob = (
-    u32,
-    Option<String>,
-    Option<String>,
-    Option<(String, String)>,
-);
+type CardThumbJob = (u32, Option<String>, Option<String>, ItemKey);
 
 /// How an image is scaled to its target size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
