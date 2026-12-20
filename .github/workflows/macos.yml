@@ -11,6 +11,56 @@ name: macOS test build
 on:
   workflow_dispatch:
     inputs:
+      publish:
+        description: "Publish on the macos-test pre-release"
+        type: boolean
+        default: true
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15        # Apple Silicon, runs on macOS 15+
+            name: AppleSilicon
+          - runner: macos-15-intel  # Intel, runs on macOS 15+
+            name: Intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Homebrew packages
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install mpv dylibbundler librsvg
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-${{ matrix.name }}
+
+      - name: Build and package
+        run: bash packaging/macos/build-macos.sh
+
+      - name: Rename
+        run: |
+          mkdir -p upload
+          cp dist/Nitebox-*-macOS-*.dmg "upload/Nitebox-macOS-${{ matrix.name }}.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nitebox-macOS-${{ matrix.name }}
+          path: upload/Nitebox-macOS-${{ matrix.name }}.dmg
+          if-no-files-found: error
 
       # Each Mac publishes its own .dmg as soon as it is done (the Intel
       # build can take much longer).
