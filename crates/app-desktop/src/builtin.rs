@@ -161,14 +161,21 @@ fn enabled() -> bool {
     )
 }
 
-/// The server in use (as for cloud sync), without the services handle.
+/// The server in use (as for cloud sync), without the services handle,
+/// with a self-hosted server's access code in the path.
 fn server(services: Option<&crate::services::Services>) -> String {
     match services {
-        Some(s) => crate::cloud::server_url(s),
-        None => std::env::var("NITEBOX_SYNC_URL")
-            .ok()
-            .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| mp_cloud::DEFAULT_SERVER.into()),
+        Some(s) => mp_cloud::catalog_base(
+            &crate::cloud::server_url(s),
+            crate::cloud::access_code(s).as_deref(),
+        ),
+        None => mp_cloud::catalog_base(
+            &std::env::var("NITEBOX_SYNC_URL")
+                .ok()
+                .filter(|u| !u.is_empty())
+                .unwrap_or_else(|| mp_cloud::DEFAULT_SERVER.into()),
+            std::env::var("NITEBOX_SYNC_CODE").ok().as_deref(),
+        ),
     }
 }
 

@@ -1187,6 +1187,23 @@ impl App {
         self.render_notice(ui);
     }
 
+    /// First launch: Settings > Accounts with the server setup.
+    fn open_welcome(&mut self, ui: &AppWindow) {
+        if self.settings.is_none() {
+            self.open_settings(ui);
+        }
+        if let Some(p) = self.settings.as_mut() {
+            let accounts = settings_page::Section::shown()
+                .iter()
+                .position(|&s| s == settings_page::Section::Accounts)
+                .unwrap_or(0);
+            p.select_section(accounts);
+            p.sidebar = false;
+            p.welcome_dialog();
+        }
+        self.render_settings(ui);
+    }
+
     /// Open Settings > About with a prompt.
     fn open_about(&mut self, ui: &AppWindow, dialog: settings_page::AboutDialog) {
         if self.settings.is_none() {
@@ -1496,7 +1513,7 @@ impl App {
         }
         if matches!(
             ev,
-            E::Synced(_) | E::SignedIn | E::ShowRecovery(..) | E::StartedFresh(_)
+            E::Synced(_) | E::SignedIn | E::ShowRecovery(..) | E::StartedFresh(_) | E::ServerSet(_)
         ) && self.session.is_none()
             && let Some(tx) = &self.requests
         {
@@ -1540,6 +1557,7 @@ impl App {
             E::Failed(msg) => p.cloud_failed(msg),
             E::LinkCode(code) => p.cloud_link_code(code),
             E::LinkDone(name) => p.cloud_link_done(name),
+            E::ServerSet(msg) => p.cloud_server_set(account, msg),
         }
         self.render_settings(ui);
     }
@@ -5144,7 +5162,11 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
             a.notice = Some(Notice::Crash);
         }
         a.render_notice(&ui);
-        if std::mem::take(&mut a.ask_profile) {
+        if !services.account().welcome_done && !mock {
+            // First launch: choose the sync server once.
+            a.ask_profile = false;
+            a.open_welcome(&ui);
+        } else if std::mem::take(&mut a.ask_profile) {
             a.open_profiles(&ui);
         }
         if update::SUPPORTED && services.settings().updates.check_on_start && !mock {

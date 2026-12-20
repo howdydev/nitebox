@@ -95,6 +95,16 @@ pub enum Request {
     DeleteAccount,
     /// Abandon a sign-in in progress.
     Cancel,
+    /// Use a self-hosted sync server (empty address: the default one),
+    /// after checking it answers and the access code is right. Only in
+    /// Guest mode.
+    SetServer {
+        address: String,
+        code: Secret,
+    },
+    /// The first-launch server setup was skipped (Guest mode): don't ask
+    /// again.
+    FinishWelcome,
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +131,8 @@ pub enum Event {
     LinkCode(String),
     /// This device signed in.
     LinkDone(String),
+    /// The sync server changed; what to tell the user.
+    ServerSet(String),
 }
 
 /// What the sync server stores, and how to delete an account.
@@ -133,6 +145,19 @@ pub fn server_url(services: &Services) -> String {
         .filter(|u| !u.is_empty())
         .or(services.account().server)
         .unwrap_or_else(|| mp_cloud::DEFAULT_SERVER.into())
+}
+
+/// The self-hosted server's access code, if any.
+pub fn access_code(services: &Services) -> Option<String> {
+    std::env::var("NITEBOX_SYNC_CODE")
+        .ok()
+        .filter(|c| !c.is_empty())
+        .or(services.account().access_code)
+}
+
+/// A client for the server in use, with its access code.
+fn client(services: &Services, token: Option<String>) -> Client {
+    Client::new(&server_url(services), token).with_access_code(access_code(services))
 }
 
 fn device_name() -> String {
@@ -209,7 +234,7 @@ async fn run(
         None
     };
     let mut w = Worker {
-        client: Client::new(&server_url(&services), token),
+        client: client(&services, token),
         services,
         events,
         key,
@@ -284,7 +309,7 @@ impl Worker {
             Request::ResetStart { email } => {
                 let email = email.trim().to_lowercase();
                 self.pending = Pending::default();
-                self.client = Client::new(&server_url(&self.services), None);
+                self.client = client(&self.services, None);
                 match self.client.reset_start(&email).await {
                     Ok(()) => self.send(Event::ResetCodeSent),
                     Err(e) => self.send(Event::Failed(e.to_string())),
@@ -375,6 +400,12 @@ impl Worker {
                     Err(e) => self.send(Event::Failed(e.to_string())),
                 }
             }
+            Request::SetServer { address, code } => self.set_server(address, code.0).await,
+            Request::FinishWelcome => {
+                if let Ok(mut a) = self.services.account.lock() {
+                    let _ = a.update(|a| a.welcome_done = true);
+                }
+            }
             Request::Cancel => {
                 self.linking = None;
                 if self.key.is_none() && self.pending.token.is_some() {
@@ -387,10 +418,70 @@ impl Worker {
         }
     }
 
+    async fn set_server(&mut self, address: String, code: String) {
+        if !self.services.account().is_guest() {
+            return self.send(Event::Failed(
+                "Sign out of cloud sync before changing the server".into(),
+            ));
+        }
+        let code = Some(code.trim().to_owned()).filter(|c| !c.is_empty());
+        let Some(url) = mp_cloud::normalize_server(&address)
+            .filter(|u| u.trim_end_matches('/') != mp_cloud::DEFAULT_SERVER)
+        else {
+            self.save_server(None, None);
+            return self.send(Event::ServerSet(
+                "Using the Nitebox server again.".into(),
+            ));
+        };
+        let probe = Client::new(&url, None).with_access_code(code.clone());
+        let info = match probe.server_info().await {
+            Ok(i) => i,
+            Err(mp_cloud::Error::Network(e)) => {
+                return self.send(Event::Failed(format!("Can't reach {url}: {e}")));
+            }
+            Err(mp_cloud::Error::Server(404, _)) => {
+                return self.send(Event::Failed(
+                    "That address isn't a Nitebox sync server (or it's an old version)".into(),
+                ));
+            }
+            Err(e) => return self.send(Event::Failed(e.to_string())),
+        };
+        if info.access_code && !info.code_ok {
+            return self.send(Event::Failed(if code.is_none() {
+                "This server needs an access code. Ask whoever runs it".into()
+            } else {
+                "Wrong access code".into()
+            }));
+        }
+        let mut msg = format!("Nitebox now uses {url}. Sign in or create an account on it.");
+        if !info.signups {
+            msg.push_str(" It isn't taking new accounts, so use one that already exists there.");
+        }
+        if !info.catalog {
+            msg.push_str(" Its built-in catalog is off (it has no TMDB key), so Home shows your other add-ons.");
+        }
+        self.save_server(Some(url), code.filter(|_| info.access_code));
+        self.send(Event::ServerSet(msg));
+    }
+
+    fn save_server(&mut self, url: Option<String>, code: Option<String>) {
+        if let Ok(mut a) = self.services.account.lock() {
+            let _ = a.update(|a| {
+                a.server = url;
+                a.access_code = code;
+                a.welcome_done = true;
+            });
+        }
+        // Synced data belongs to the old server.
+        let _ = std::fs::remove_file(base_file(&self.services));
+        self.pending = Pending::default();
+        self.client = client(&self.services, None);
+    }
+
     async fn sign_in(&mut self, email: String, password: Secret, register: bool) {
         let email = email.trim().to_lowercase();
         self.pending = Pending::default();
-        self.client = Client::new(&server_url(&self.services), None);
+        self.client = client(&self.services, None);
         // Argon2id takes a moment; this thread does nothing else meanwhile.
         let pw = PasswordKeys::derive(&email, &password.0);
         let signed = if register {
@@ -410,7 +501,7 @@ impl Worker {
     async fn reset_finish(&mut self, email: String, code: String, password: Secret) {
         let email = email.trim().to_lowercase();
         self.pending = Pending::default();
-        self.client = Client::new(&server_url(&self.services), None);
+        self.client = client(&self.services, None);
         let pw = PasswordKeys::derive(&email, &password.0);
         match self
             .client
@@ -498,7 +589,7 @@ impl Worker {
     /// New device: sign in with a code from a signed-in device.
     async fn link_claim(&mut self, code: String) {
         self.pending = Pending::default();
-        self.client = Client::new(&server_url(&self.services), None);
+        self.client = client(&self.services, None);
         let dk = DeviceKey::generate();
         let claim = match self
             .client
