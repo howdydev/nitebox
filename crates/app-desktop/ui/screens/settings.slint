@@ -580,7 +580,36 @@ export component SettingsScreen inherits Rectangle {
                         clicked => { SettingsBridge.dialog-button(i); }
                     }
                 }
-                HorizontalLayout {
+                // Phone: one full-width button per line, the main one first,
+                // so nothing runs off a narrow screen.
+                if Theme.phone: VerticalLayout {
+                    spacing: Space.sm;
+                    if root.dialog.busy: Text {
+                        text: "Waiting…";
+                        font-size: Type.label;
+                        color: Palette.text-mute;
+                        horizontal-alignment: center;
+                    }
+                    if root.dialog.key-entry && !root.dialog.busy: Button {
+                        text: root.dialog.submit-label;
+                        kind: "primary";
+                        clicked => { SettingsBridge.submit-key(root.key-text); }
+                    }
+                    if root.dialog.buttons.length <= 3: VerticalLayout {
+                        spacing: Space.sm;
+                        for label[i] in root.dialog.buttons: Button {
+                            text: label;
+                            kind: i == 0 && !root.dialog.key-entry ? "primary" : "secondary";
+                            clicked => { SettingsBridge.dialog-button(i); }
+                        }
+                    }
+                    if root.dialog.buttons.length == 0: Button {
+                        text: root.dialog.busy || root.dialog.key-entry ? "Cancel" : "Close";
+                        kind: root.dialog.busy || root.dialog.key-entry ? "secondary" : "primary";
+                        clicked => { SettingsBridge.close-dialog(); }
+                    }
+                }
+                if !Theme.phone: HorizontalLayout {
                     alignment: end;
                     spacing: Space.md;
                     if root.dialog.busy: Text {

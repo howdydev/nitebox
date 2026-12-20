@@ -279,7 +279,7 @@ export component SurpriseScreen inherits Rectangle {
             }
         }
 
-        HorizontalLayout {
+        if !Theme.phone: HorizontalLayout {
             spacing: Space.sm;
             alignment: start;
             for chip[i] in root.view.chips: Chip {
@@ -288,6 +288,22 @@ export component SurpriseScreen inherits Rectangle {
                 focused: FocusState.is(FocusScopeId.surprise, 0, i);
                 hovered => { FocusState.hover(FocusScopeId.surprise, 0, i); }
                 clicked => { FocusState.activate(FocusScopeId.surprise, 0, i); }
+            }
+        }
+        // Phone: the chips swipe sideways.
+        if Theme.phone: Flickable {
+            height: chip-row.preferred-height;
+            content-width: max(self.width, chip-row.preferred-width);
+            chip-row := HorizontalLayout {
+                width: self.preferred-width;
+                spacing: Space.sm;
+                for chip[i] in root.view.chips: Chip {
+                    text: chip.label;
+                    on: chip.on;
+                    focused: FocusState.is(FocusScopeId.surprise, 0, i);
+                    hovered => { FocusState.hover(FocusScopeId.surprise, 0, i); }
+                    clicked => { FocusState.activate(FocusScopeId.surprise, 0, i); }
+                }
             }
         }
 
@@ -349,7 +365,40 @@ export component SurpriseScreen inherits Rectangle {
             }
         }
 
-        HorizontalLayout {
+        // Phone: the main button on its own line, the rest under it.
+        if Theme.phone: VerticalLayout {
+            spacing: Space.sm;
+            Button {
+                text: root.view.series ? "Start watching" : "Watch now";
+                icon: "play";
+                kind: "primary";
+                clicked => { FocusState.activate(FocusScopeId.surprise, 1, 0); }
+            }
+            HorizontalLayout {
+                spacing: Space.sm;
+                Button {
+                    horizontal-stretch: 1;
+                    text: "Spin again";
+                    icon: "shuffle";
+                    kind: "secondary";
+                    clicked => { FocusState.activate(FocusScopeId.surprise, 1, root.trailer-shift + 1); }
+                }
+                Button {
+                    horizontal-stretch: 1;
+                    text: "My List";
+                    icon: root.view.in-list ? "check" : "plus";
+                    kind: "secondary";
+                    clicked => { FocusState.activate(FocusScopeId.surprise, 1, root.trailer-shift + 2); }
+                }
+            }
+            if root.view.has-trailer: Button {
+                text: "Trailer";
+                icon: "film";
+                kind: "secondary";
+                clicked => { FocusState.activate(FocusScopeId.surprise, 1, 1); }
+            }
+        }
+        if !Theme.phone: HorizontalLayout {
             spacing: Space.md;
             alignment: center;
             Button {

@@ -24,7 +24,7 @@ export global PhoneMetrics {
 // A touch surface: tap, or press and hold (about half a second without
 // moving; a scroll cancels it). `held` gets the press point in window
 // coordinates for menus that open where the finger is.
-export component Tappable {
+export component Tappable inherits Rectangle {
     in property <bool> enabled: true;
     callback tapped();
     callback held(length, length);

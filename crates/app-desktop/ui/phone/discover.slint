@@ -71,6 +71,8 @@ export component PhoneDiscover inherits Rectangle {
     }
 
     grid := Flickable {
+        // Vertical only: nothing may widen the page.
+        content-width: self.width;
         y: root.top-h;
         height: root.height - self.y - PhoneMetrics.tab-bar;
         content-height: root.grid-h + Space.xl;
@@ -145,6 +147,7 @@ export component PhoneDiscover inherits Rectangle {
             height: 44px;
             content-width: max(self.width, frow.preferred-width + PhoneMetrics.margin * 2);
             frow := HorizontalLayout {
+                width: self.preferred-width;
                 x: PhoneMetrics.margin;
                 y: 2px;
                 height: 34px;
@@ -182,6 +185,8 @@ export component PhoneDiscover inherits Rectangle {
             background: Palette.outline-strong;
         }
         opts := Flickable {
+            // Vertical only: nothing may widen the page.
+            content-width: self.width;
             y: 24px;
             height: sheet.h - self.y;
             content-height: root.view.options.length * sheet.item-h + Theme.inset-bottom + 16px;

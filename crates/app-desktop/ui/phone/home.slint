@@ -39,11 +39,16 @@ export component PhoneHome inherits Rectangle {
     background: Palette.base;
 
     property <length> head-h: Theme.inset-top + PhoneMetrics.top-bar + 44px;
-    property <length> art-h: root.head-h + root.width * 0.62;
+    // The title starts this far down: below the bar and chips, with some
+    // of the picture showing between.
+    property <length> hero-top: root.head-h + root.width * 0.36;
+    property <length> art-h: root.hero-top + 150px;
     property <bool> scrolled: flick.content-y < -24px;
     changed active-tab => { flick.content-y = 0; }
 
     flick := Flickable {
+        // Vertical only: nothing may widen the page.
+        content-width: self.width;
         y: 0;
         height: root.height - PhoneMetrics.tab-bar;
         content-height: max(self.height, col.preferred-height);
@@ -85,7 +90,7 @@ export component PhoneHome inherits Rectangle {
                     }
                 }
                 hero-col := VerticalLayout {
-                    padding-top: root.art-h - 150px;
+                    padding-top: root.hero-top;
                     padding-left: PhoneMetrics.margin;
                     padding-right: PhoneMetrics.margin;
                     spacing: 6px;
@@ -294,6 +299,7 @@ export component PhoneHome inherits Rectangle {
             content-width: max(self.width, chips.preferred-width + PhoneMetrics.margin * 2);
             chips := HorizontalLayout {
                 x: PhoneMetrics.margin;
+                width: self.preferred-width;
                 height: 34px;
                 y: 2px;
                 spacing: Space.xs;

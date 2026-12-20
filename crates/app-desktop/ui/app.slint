@@ -35,8 +35,8 @@ export component AppWindow inherits Window {
     // Picture-in-picture shrinks this window to a small always-on-top,
     // frameless player.
     property <bool> pip: root.player-open && root.player.pip;
-    min-width: root.pip ? 256px : 960px;
-    min-height: root.pip ? 144px : 540px;
+    min-width: Theme.phone ? 0px : (root.pip ? 256px : 960px);
+    min-height: Theme.phone ? 0px : (root.pip ? 144px : 540px);
     always-on-top: root.pip;
     no-frame: root.pip;
     // Android: transparent while playing on the native video layer, which
@@ -149,7 +149,7 @@ export component AppWindow inherits Window {
     // Phone: the bottom tab bar shows over Home, Discover, Search and
     // Settings (not over a title page, the player or a dialog).
     property <bool> phone-tabs: Theme.phone && !root.full-player && !root.detail.open && !root.profiles-view.open
-        && !root.surprise.open && !root.menu.open && !root.settings-dialog.open && root.discover.dropdown < 0
+        && !root.surprise.open && !root.menu.open && !root.settings-dialog.open && !(root.discover.open && root.discover.dropdown >= 0)
         && root.virtual-keyboard-size.height <= 0;
     property <int> phone-tab: root.settings-open ? 4 : (root.search.open ? 2 : (root.discover.open ? 1 : (root.active-tab == 5 ? 3 : 0)));
 

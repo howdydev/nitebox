@@ -119,6 +119,8 @@ component PhonePanel inherits Rectangle {
         }
     }
     list := Flickable {
+        // Vertical only: nothing may widen the page.
+        content-width: self.width;
         y: 52px;
         height: parent.height - self.y - 8px;
         content-height: rows.preferred-height;

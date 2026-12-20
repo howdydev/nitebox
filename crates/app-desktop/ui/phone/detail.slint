@@ -217,6 +217,8 @@ export component PhoneDetail inherits Rectangle {
     changed is-open => { flick.content-y = 0; root.more-text = false; }
 
     flick := Flickable {
+        // Vertical only: nothing may widen the page.
+        content-width: self.width;
         visible: root.view.ready;
         content-height: max(self.height, col.preferred-height);
 
@@ -292,10 +294,15 @@ export component PhoneDetail inherits Rectangle {
                         Tag { text: "Watched"; }
                     }
                 }
-                if root.view.ratings.length > 0: HorizontalLayout {
-                    spacing: Space.xs;
-                    alignment: start;
-                    for r in root.view.ratings: RatingBadge { data: r; }
+                // Swipes sideways when the badges don't fit.
+                if root.view.ratings.length > 0: Flickable {
+                    height: ratings-row.preferred-height;
+                    content-width: max(self.width, ratings-row.preferred-width);
+                    ratings-row := HorizontalLayout {
+                        width: self.preferred-width;
+                        spacing: Space.xs;
+                        for r in root.view.ratings: RatingBadge { data: r; }
+                    }
                 }
 
                 Rectangle { height: 4px; }
@@ -383,6 +390,7 @@ export component PhoneDetail inherits Rectangle {
                     height: 40px;
                     content-width: max(self.width, seasons.preferred-width + PhoneMetrics.margin * 2);
                     seasons := HorizontalLayout {
+                        width: self.preferred-width;
                         x: PhoneMetrics.margin;
                         y: 3px;
                         height: 34px;
@@ -667,6 +675,7 @@ export component PhoneDetail inherits Rectangle {
             height: 40px;
             content-width: max(self.width, chiprow.preferred-width + PhoneMetrics.margin * 2);
             chiprow := HorizontalLayout {
+                width: self.preferred-width;
                 x: PhoneMetrics.margin;
                 y: 3px;
                 height: 34px;
@@ -700,6 +709,8 @@ export component PhoneDetail inherits Rectangle {
             vertical-alignment: center;
         }
         list := Flickable {
+            // Vertical only: nothing may widen the page.
+            content-width: self.width;
             visible: root.view.streams-state == 0;
             y: sheet.list-y;
             height: sheet.h - self.y;

@@ -108,6 +108,7 @@ export component PhoneSearch inherits Rectangle {
         height: 40px;
         content-width: max(self.width, frow.preferred-width + PhoneMetrics.margin * 2);
         frow := HorizontalLayout {
+            width: self.preferred-width;
             x: PhoneMetrics.margin;
             y: 3px;
             height: 34px;
@@ -128,6 +129,8 @@ export component PhoneSearch inherits Rectangle {
 
     // ---- content ----------------------------------------------------------------
     flick := Flickable {
+        // Vertical only: nothing may widen the page.
+        content-width: self.width;
         y: root.top-h;
         height: root.height - self.y - PhoneMetrics.tab-bar;
         content-height: max(self.height, body.preferred-height);
