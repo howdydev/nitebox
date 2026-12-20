@@ -1,7 +1,6 @@
 # Cloudflare Pages redirects. Short links for typing on a TV (e.g. in Downloader).
-# TV links: the latest release. Pinned to v0.6.1 (versioned asset names); from
-# the next release on use releases/latest/download/Nitebox-AndroidTV-{64,32}bit.apk.
-/tv        https://github.com/howdydev/nitebox/releases/download/v0.6.1/Nitebox-AndroidTV-v0.6.1-64bit.apk  302
-/tv32      https://github.com/howdydev/nitebox/releases/download/v0.6.1/Nitebox-AndroidTV-v0.6.1-32bit.apk  302
+# TV links: the latest release's APKs.
+/tv        https://github.com/howdydev/nitebox/releases/latest/download/Nitebox-AndroidTV-64bit.apk  302
+/tv32      https://github.com/howdydev/nitebox/releases/latest/download/Nitebox-AndroidTV-32bit.apk  302
 /download  https://github.com/howdydev/nitebox/releases/latest  302
 /github    https://github.com/howdydev/nitebox  302

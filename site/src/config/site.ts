@@ -13,11 +13,9 @@ export const site = {
     releases: `https://github.com/${repo}/releases/latest`,
     issues: `https://github.com/${repo}/issues`,
     license: `https://github.com/${repo}/blob/main/LICENSE`,
-    // Android TV APKs of the latest release. Pinned to v0.6.1 (versioned
-    // names); from the next release on use
-    // releases/latest/download/Nitebox-AndroidTV-{64,32}bit.apk.
-    androidTv64: `https://github.com/${repo}/releases/download/v0.6.1/Nitebox-AndroidTV-v0.6.1-64bit.apk`,
-    androidTv32: `https://github.com/${repo}/releases/download/v0.6.1/Nitebox-AndroidTV-v0.6.1-32bit.apk`,
+    // Android TV APKs of the latest release.
+    androidTv64: `https://github.com/${repo}/releases/latest/download/Nitebox-AndroidTV-64bit.apk`,
+    androidTv32: `https://github.com/${repo}/releases/latest/download/Nitebox-AndroidTV-32bit.apk`,
     privacy: "/privacy/",
     selfHost: "/self-host/",
     codeSigning: "/code-signing/",

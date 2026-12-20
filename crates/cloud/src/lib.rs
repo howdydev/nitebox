@@ -62,7 +62,9 @@ fn server_message(status: &u16, code: &str) -> String {
         "too_large" => "Too much data to sync".into(),
         "too_many_tries" => "Too many wrong codes. Try again in 10 minutes".into(),
         "expired" => "The code expired. Make a new one".into(),
-        "access_code" => "This server needs an access code. Check it in Settings > Accounts > Sync server".into(),
+        "access_code" => {
+            "This server needs an access code. Check it in Settings > Accounts > Sync server".into()
+        }
         "signups_closed" => "This server isn't taking new accounts".into(),
         "not_nitebox" => "That address isn't a Nitebox sync server".into(),
         _ => format!("Sync server error {status} ({code})"),
@@ -122,6 +124,8 @@ pub fn catalog_base(server: &str, access_code: Option<&str>) -> String {
     }
 }
 
+pub type Result<T> = std::result::Result<T, Error>;
+
 #[cfg(test)]
 mod server_tests {
     use super::*;
@@ -138,8 +142,9 @@ mod server_tests {
             Some("http://192.168.1.5:8080")
         );
         assert_eq!(catalog_base("https://a.b/", None), "https://a.b");
-        assert_eq!(catalog_base("https://a.b", Some("my code")), "https://a.b/k/my%20code");
+        assert_eq!(
+            catalog_base("https://a.b", Some("my code")),
+            "https://a.b/k/my%20code"
+        );
     }
 }
-
-pub type Result<T> = std::result::Result<T, Error>;

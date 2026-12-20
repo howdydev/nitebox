@@ -169,6 +169,8 @@ jobs:
     steps:
       - name: Submit to winget
         if: env.WINGET_TOKEN != ''
+        # Fails until the first manifest PR (microsoft/winget-pkgs 511620) is merged.
+        continue-on-error: true
         uses: vedantmgoyal9/winget-releaser@main
         with:
           identifier: Nitebox.Nitebox
