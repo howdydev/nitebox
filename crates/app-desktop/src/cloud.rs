@@ -429,9 +429,7 @@ impl Worker {
             .filter(|u| u.trim_end_matches('/') != mp_cloud::DEFAULT_SERVER)
         else {
             self.save_server(None, None);
-            return self.send(Event::ServerSet(
-                "Using the Nitebox server again.".into(),
-            ));
+            return self.send(Event::ServerSet("Using the Nitebox server again.".into()));
         };
         let probe = Client::new(&url, None).with_access_code(code.clone());
         let info = match probe.server_info().await {

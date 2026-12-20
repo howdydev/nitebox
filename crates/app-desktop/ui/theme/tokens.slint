@@ -19,49 +19,91 @@ export global Theme {
     in-out property <bool> lite: false;
     // Android TV: no mouse, an on-screen keyboard that covers the screen.
     in-out property <bool> tv: false;
+    // Settings > Appearance (set from Rust): card size and corner
+    // roundness as factors, and less movement.
+    in-out property <float> card-size: 1.0;
+    in-out property <float> roundness: 1.0;
+    in-out property <bool> reduce-motion: false;
 }
 
-// Dark palette matched to the Nitebox logo: charcoal neutrals, warm off-white
-// text and a single amber "ember" accent (amber #ff9a1f -> orange #ff6a00).
+// Dark palettes. The default matches the Nitebox logo: charcoal neutrals,
+// warm off-white text and an amber "ember" accent. `scheme` picks the
+// surfaces (Settings > Appearance > Theme) and `accent-id` the highlight
+// colour; both are set from Rust (main.rs apply_appearance) and the order
+// of each list matches mp_settings ThemePreset / Accent.
 export global Palette {
-    // Surfaces, darkest to lightest (charcoal, faintly warm).
-    out property <color> ink: #111214;
-    out property <color> base: #17181b;
-    out property <color> raised: #1e1f23;
-    out property <color> surface: #26272c;
-    out property <color> surface-hi: #313238;
-    out property <color> glass: #18191ccc;
-    out property <color> glass-strong: #141518f7;
-    out property <color> outline: #fff4e61f;
-    out property <color> outline-strong: #fff4e63d;
+    // 0 Charcoal, 1 True black, 2 Midnight blue, 3 Dim grey.
+    in-out property <int> scheme: 0;
+    // 0 Amber, 1 Red, 2 Pink, 3 Violet, 4 Blue, 5 Teal, 6 Green, 7 Gold.
+    in-out property <int> accent-id: 0;
+
+    property <[color]> inks: [#111214, #000000, #0a0f1a, #1f2023];
+    property <[color]> deeps: [#0c0c0e, #000000, #070b14, #1a1b1e];
+    property <[color]> bases: [#17181b, #000000, #0e1422, #26272b];
+    property <[color]> raiseds: [#1e1f23, #0d0d0e, #151c2d, #2e2f34];
+    property <[color]> surfaces: [#26272c, #18181a, #1c2539, #37383e];
+    property <[color]> surface-his: [#313238, #232326, #263049, #42434a];
+    property <[color]> skeletons: [#232428, #141416, #182035, #313237];
+    // Text and outline tint: warm off-white, cooler on Midnight.
+    property <[color]> tints: [#fff4e6, #fff4e6, #e6eeff, #fff4e6];
+    property <[color]> texts: [#f2f0ea, #f2f0ea, #edf1f8, #f2f0ea];
+    property <[color]> text-dims: [#c3beb3, #c3beb3, #b8c0cf, #cdc8be];
+    property <[color]> text-mutes: [#8f8a80, #8a857c, #8189a0, #9a958b];
+
+    property <[color]> accents: [#ff8c1a, #ff4d5e, #ff5fa2, #a77bff, #4a9dff, #2ed3c0, #5ad16a, #f5c542];
+    property <[color]> accent-his: [#ffa53d, #ff7380, #ff85b8, #bd9cff, #73b3ff, #5ee0d1, #7fdd8b, #f8d46b];
+    property <[color]> accent-presseds: [#e86a08, #d93244, #e03d84, #8a59f0, #2f7fe6, #1fb3a2, #3fb350, #d9a920];
+    property <[color]> fill-starts: [#ff9a1f, #ff5f6d, #ff6fae, #b48cff, #5aa8ff, #3ddcc8, #6ad978, #f7cf4f];
+    property <[color]> fill-ends: [#ff6a00, #e8263c, #f03c8c, #8b5cf6, #2f7bff, #14b8a6, #34b84a, #eab308];
+    property <[color]> on-accents: [#1c1206, #1f0609, #22060f, #150a26, #061226, #04201c, #07200b, #221a03];
+
+    property <int> t: max(0, min(3, self.scheme));
+    property <int> a: max(0, min(7, self.accent-id));
+
+    // Surfaces, darkest to lightest.
+    out property <color> ink: self.inks[self.t];
+    // Behind full-screen pages (profiles, Surprise me).
+    out property <color> deep: self.deeps[self.t];
+    out property <color> base: self.bases[self.t];
+    out property <color> raised: self.raiseds[self.t];
+    out property <color> surface: self.surfaces[self.t];
+    out property <color> surface-hi: self.surface-his[self.t];
+    out property <color> glass: self.base.with-alpha(0.8);
+    out property <color> glass-strong: self.ink.with-alpha(0.97);
+    out property <color> outline: self.tints[self.t].with-alpha(0.12);
+    out property <color> outline-strong: self.tints[self.t].with-alpha(0.24);
 
     // Content.
-    out property <color> text: #f2f0ea;
-    out property <color> text-dim: #c3beb3;
-    out property <color> text-mute: #8f8a80;
-    out property <color> on-accent: #1c1206;
+    out property <color> text: self.texts[self.t];
+    out property <color> text-dim: self.text-dims[self.t];
+    out property <color> text-mute: self.text-mutes[self.t];
+    out property <color> on-accent: self.on-accents[self.a];
     out property <color> on-light: #17181b;
 
-    // Accent ("ember") and supporting hues.
-    out property <color> accent: #ff8c1a;
-    out property <color> accent-hi: #ffa53d;
-    out property <color> accent-soft: #ff8c1a33;
-    out property <color> accent-pressed: #e86a08;
+    // Accent and supporting hues.
+    out property <color> accent: self.accents[self.a];
+    out property <color> accent-hi: self.accent-his[self.a];
+    out property <color> accent-soft: self.accent.with-alpha(0.2);
+    out property <color> accent-pressed: self.accent-presseds[self.a];
     out property <color> cool: #9ccfe0;
     out property <color> danger: #ff6b5e;
-    // Ember gradient for filled accent surfaces (primary buttons, progress).
-    out property <brush> accent-fill: @linear-gradient(90deg, #ff9a1f 0%, #ff6a00 100%);
-    out property <brush> accent-fill-pressed: @linear-gradient(90deg, #ef8a10 0%, #e85d00 100%);
+    // Gradient for filled accent surfaces (primary buttons, progress).
+    out property <brush> accent-fill: @linear-gradient(90deg, self.fill-starts[self.a] 0%, self.fill-ends[self.a] 100%);
+    out property <brush> accent-fill-pressed: @linear-gradient(90deg, self.fill-starts[self.a].darker(0.08) 0%, self.fill-ends[self.a].darker(0.08) 100%);
 
-    // Loading skeletons: base block, the sweeping highlight and the warm
-    // tint that breathes under it.
-    out property <color> skeleton: #232428;
-    out property <color> skeleton-glint: #fff4e612;
-    out property <color> skeleton-warm: #ff8c1a0d;
+    // Loading skeletons: base block, the sweeping highlight and the
+    // accent tint that breathes under it.
+    out property <color> skeleton: self.skeletons[self.t];
+    out property <color> skeleton-glint: self.tints[self.t].with-alpha(0.07);
+    out property <color> skeleton-warm: self.accent.with-alpha(0.05);
 
     // Track colours for progress and seek bars.
-    out property <color> track: #fff4e62e;
-    out property <color> track-buffered: #fff4e659;
+    out property <color> track: self.tints[self.t].with-alpha(0.18);
+    out property <color> track-buffered: self.tints[self.t].with-alpha(0.35);
+
+    // Swatches for the Appearance settings rows.
+    public pure function accent-of(i: int) -> color { return self.accents[max(0, min(7, i))]; }
+    public pure function scheme-of(i: int) -> color { return self.surfaces[max(0, min(3, i))]; }
 }
 
 // Type scale (TV px at s = 1).
@@ -105,10 +147,10 @@ export global Space {
 }
 
 export global Radius {
-    out property <length> xs: 4px * Theme.s;
-    out property <length> sm: 8px * Theme.s;
-    out property <length> md: 14px * Theme.s;
-    out property <length> lg: 22px * Theme.s;
+    out property <length> xs: 4px * Theme.s * Theme.roundness;
+    out property <length> sm: 8px * Theme.s * Theme.roundness;
+    out property <length> md: 14px * Theme.s * Theme.roundness;
+    out property <length> lg: 22px * Theme.s * Theme.roundness;
     out property <length> pill: 999px;
 }
 
@@ -134,27 +176,29 @@ export global FocusRing {
     out property <color> color: Palette.accent;
     out property <length> width: max(2px, 4px * Theme.s);
     out property <length> gap: max(2px, 4px * Theme.s);
-    out property <float> card-scale: 1.07;
-    out property <float> control-scale: 1.06;
+    out property <float> card-scale: Theme.reduce-motion ? 1.0 : 1.07;
+    out property <float> control-scale: Theme.reduce-motion ? 1.0 : 1.06;
     // Warm ember glow around focused accent elements and cards.
     // Used as shadow colours: none in lite mode.
-    out property <color> glow: Theme.lite ? transparent : #ff7a1a66;
-    out property <color> card-glow: Theme.lite ? transparent : #ff7a1a4d;
-    out property <color> halo: #ff8c1a40;
+    out property <color> glow: Theme.lite ? transparent : Palette.accent.with-alpha(0.4);
+    out property <color> card-glow: Theme.lite ? transparent : Palette.accent.with-alpha(0.3);
+    out property <color> halo: Palette.accent.with-alpha(0.25);
     out property <length> halo-width: max(2px, 6px * Theme.s);
 }
 
 // Motion: durations and easings.
 export global Motion {
-    out property <duration> instant: 90ms;
-    out property <duration> fast: 160ms;
-    out property <duration> base: 240ms;
+    // Reduce motion: movement (sliding, zooming) is instant; colour
+    // changes and fades stay, shorter.
+    out property <duration> instant: Theme.reduce-motion ? 0ms : 90ms;
+    out property <duration> fast: Theme.reduce-motion ? 100ms : 160ms;
+    out property <duration> base: Theme.reduce-motion ? 0ms : 240ms;
     // Row and page scrolling: short enough that held keys never feel behind.
-    out property <duration> slow: 300ms;
+    out property <duration> slow: Theme.reduce-motion ? 0ms : 300ms;
     // Full-screen backdrops blending: every frame of it redraws the whole
     // window, so keep it brief (briefer still on weak GPUs).
-    out property <duration> crossfade: Theme.lite ? 220ms : 420ms;
-    out property <duration> overlay: 420ms;
+    out property <duration> crossfade: Theme.lite || Theme.reduce-motion ? 220ms : 420ms;
+    out property <duration> overlay: Theme.reduce-motion ? 160ms : 420ms;
     // A page (title page) fading in over another: both are drawn for its
     // whole length, so keep it short on weak GPUs.
     out property <duration> page: Theme.lite ? 140ms : 240ms;
@@ -174,9 +218,9 @@ export global Sizes {
     out property <length> control-sm: 52px * Theme.s;
     out property <length> icon: 28px * Theme.s;
     out property <length> icon-sm: 22px * Theme.s;
-    out property <length> poster-w: 216px * Theme.s;
+    out property <length> poster-w: 216px * Theme.s * Theme.card-size;
     out property <length> poster-h: self.poster-w * 1.5;
-    out property <length> landscape-w: 400px * Theme.s;
+    out property <length> landscape-w: 400px * Theme.s * Theme.card-size;
     out property <length> landscape-h: self.landscape-w * 9 / 16;
     out property <length> card-gap: 28px * Theme.s;
     // Room around a card for the scaled-up focus state and its ring.

@@ -146,7 +146,7 @@ export component SurpriseScreen inherits Rectangle {
     property <length> cy: reel-slot.y + root.reel-h / 2;
 
     visible: root.view.open && !root.covered;
-    background: root.view.open ? #0c0c0e : transparent;
+    background: root.view.open ? Palette.deep : transparent;
     animate background { duration: Motion.base; }
 
     // Swallow the pointer: nothing under the overlay reacts.
@@ -164,7 +164,7 @@ export component SurpriseScreen inherits Rectangle {
         animate opacity { duration: Motion.crossfade; easing: Motion.standard; }
     }
     Rectangle {
-        background: @linear-gradient(180deg, #0c0c0ecc 0%, #0c0c0e66 40%, #0c0c0ef2 78%, #0c0c0e 100%);
+        background: @linear-gradient(180deg, Palette.deep.with-alpha(0.80) 0%, Palette.deep.with-alpha(0.40) 40%, Palette.deep.with-alpha(0.95) 78%, Palette.deep 100%);
     }
 
     // The reel.
@@ -192,14 +192,14 @@ export component SurpriseScreen inherits Rectangle {
         y: reel-slot.y;
         width: root.width * 0.24;
         height: root.reel-h;
-        background: @linear-gradient(90deg, #0c0c0e 0%, #0c0c0e00 100%);
+        background: @linear-gradient(90deg, Palette.deep 0%, Palette.deep.with-alpha(0.00) 100%);
     }
     Rectangle {
         x: root.width * 0.76;
         y: reel-slot.y;
         width: root.width * 0.24;
         height: root.reel-h;
-        background: @linear-gradient(90deg, #0c0c0e00 0%, #0c0c0e 100%);
+        background: @linear-gradient(90deg, Palette.deep.with-alpha(0.00) 0%, Palette.deep 100%);
     }
     // Slot markers above and below the window.
     Path {

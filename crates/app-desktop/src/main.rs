@@ -28,8 +28,8 @@ mod langs;
 mod links;
 mod local;
 mod menu;
-mod models;
 mod modal_tick;
+mod models;
 mod perf;
 mod playback;
 mod profiles;
@@ -814,6 +814,8 @@ impl App {
                     if engine {
                         let _ = self.play.send(playback::Request::Reconfigure);
                     }
+                    // The look (Settings > Appearance) changes at once.
+                    render_profile_badge(ui, &self.services);
                 }
                 Action::Profile(a) => {
                     use settings_page::ProfileAction as P;
@@ -1510,6 +1512,8 @@ impl App {
                 p.settings = now;
                 p.addons = Self::addon_views();
             }
+            // The profile's look may have changed on another device.
+            render_profile_badge(ui, &self.services);
         }
         if matches!(
             ev,
@@ -1660,7 +1664,10 @@ impl App {
         let rows: Vec<SettingRow> = p
             .views()
             .into_iter()
-            .map(|r| SettingRow {
+            .zip(p.swatches())
+            .map(|(r, (swatch_kind, swatch))| SettingRow {
+                swatch_kind,
+                swatch,
                 sections: {
                     sections += i32::from(!r.section.is_empty());
                     sections
@@ -2773,7 +2780,10 @@ impl App {
                 on: d.chips_on.contains(&c),
             })
             .collect();
-        sl.set_chips(models::keep(&sl.get_chips(), ModelRc::new(VecModel::from(chips))));
+        sl.set_chips(models::keep(
+            &sl.get_chips(),
+            ModelRc::new(VecModel::from(chips)),
+        ));
         let seasons: Vec<SharedString> = d
             .seasons
             .iter()
@@ -3398,7 +3408,10 @@ impl App {
             pick: s.pick_at as i32,
             has_trailer: s.has_trailer,
             spin_ms: surprise::SPIN.as_millis() as i32,
-            chips: models::keep(&ui.get_surprise().chips, ModelRc::new(VecModel::from(chips))),
+            chips: models::keep(
+                &ui.get_surprise().chips,
+                ModelRc::new(VecModel::from(chips)),
+            ),
             ..Default::default()
         };
         match s.pick.as_ref() {
@@ -6147,6 +6160,28 @@ fn render_profile_badge(ui: &AppWindow, services: &Services) {
     hb.set_profile_kids(p.kids);
     hb.set_profile_icon(profiles::icon_of(p));
     hb.set_profile_color(i32::from(profiles::color_of(p, i)));
+    apply_appearance(ui, &p.appearance);
+}
+
+/// The profile in use's look: theme, accent, card size, corners, motion
+/// (ui/theme/tokens.slint Palette and Theme).
+fn apply_appearance(ui: &AppWindow, a: &mp_core::settings::settings::Appearance) {
+    use mp_core::settings::settings::{CardSize, Corners};
+    let palette = ui.global::<Palette>();
+    palette.set_scheme(a.theme as i32);
+    palette.set_accent_id(a.accent as i32);
+    let theme = ui.global::<Theme>();
+    theme.set_card_size(match a.card_size {
+        CardSize::Compact => 0.85,
+        CardSize::Normal => 1.0,
+        CardSize::Large => 1.18,
+    });
+    theme.set_roundness(match a.corners {
+        Corners::Square => 0.35,
+        Corners::Normal => 1.0,
+        Corners::Round => 1.6,
+    });
+    theme.set_reduce_motion(a.reduce_motion);
 }
 
 /// The window before picture-in-picture.

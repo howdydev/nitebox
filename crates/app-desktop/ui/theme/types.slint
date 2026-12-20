@@ -436,6 +436,8 @@ export struct SettingRow {
     kind: int,              // 0 choice (left / right), 1 switch, 2 button
     on: bool,
     sections: int,          // section headers at or above this row
+    swatch-kind: int,       // 0 none, 1 accent colour, 2 theme (beside the value)
+    swatch: int,            // which accent / theme
 }
 
 // One entry of the settings sidebar.

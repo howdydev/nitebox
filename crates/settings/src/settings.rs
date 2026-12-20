@@ -95,6 +95,82 @@ pub struct Profile {
     /// kept here so each profile has its own (see
     /// [`Settings::use_profile`]). `None` until first saved.
     pub subtitles: Option<ProfileSubtitles>,
+    /// This profile's look: colours, card size, corners, motion.
+    pub appearance: Appearance,
+}
+
+/// How the app looks for one profile (Settings > Appearance).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    // A value from a newer version reads as the default, not an error.
+    #[serde(deserialize_with = "or_default")]
+    pub theme: ThemePreset,
+    #[serde(deserialize_with = "or_default")]
+    pub accent: Accent,
+    #[serde(deserialize_with = "or_default")]
+    pub card_size: CardSize,
+    #[serde(deserialize_with = "or_default")]
+    pub corners: Corners,
+    /// Less movement: no sliding or zooming, short fades.
+    pub reduce_motion: bool,
+}
+
+fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let v = Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+
+/// A full set of background, card and text colours. The order is the
+/// index the UI uses (ui/theme/tokens.slint `Palette.scheme`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreset {
+    #[default]
+    Charcoal,
+    /// Pure black (OLED screens).
+    Black,
+    Midnight,
+    /// A softer, lighter grey.
+    Dim,
+}
+
+/// The highlight colour of buttons, focus rings and progress bars. The
+/// order is the index the UI uses (`Palette.accent-id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    #[default]
+    Amber,
+    Red,
+    Pink,
+    Violet,
+    Blue,
+    Teal,
+    Green,
+    Gold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CardSize {
+    Compact,
+    #[default]
+    Normal,
+    Large,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Corners {
+    Square,
+    #[default]
+    Normal,
+    Round,
 }
 
 /// One profile's subtitle preferences.
@@ -115,6 +191,7 @@ impl Default for Profile {
             icon: None,
             color: None,
             subtitles: None,
+            appearance: Appearance::default(),
         }
     }
 }
@@ -150,6 +227,16 @@ impl Profiles {
             .expect("profiles always hold the main profile")
     }
 
+    /// The profile in use, to change.
+    pub fn current_mut(&mut self) -> &mut Profile {
+        let i = self
+            .list
+            .iter()
+            .position(|p| p.id == self.active)
+            .unwrap_or(0);
+        &mut self.list[i]
+    }
+
     /// Add a profile; returns its id, or `None` when full.
     pub fn add(&mut self, name: &str, kids: bool) -> Option<String> {
         self.add_with(name, kids, None, None)
@@ -179,6 +266,7 @@ impl Profiles {
             icon,
             color,
             subtitles: None,
+            appearance: Appearance::default(),
         });
         Some(id)
     }
@@ -838,6 +926,21 @@ mod tests {
         assert_eq!(s.subtitles.style.font_size, 30);
         assert!(s.remove_profile(&kid));
         assert_eq!(s.subtitles.style.font_size, 60);
+    }
+
+    #[test]
+    fn appearance_tolerates_old_and_new_files() {
+        // No appearance yet (older file): defaults.
+        let p: Profile = serde_json::from_str(r#"{"id":"main","name":"Me"}"#).unwrap();
+        assert_eq!(p.appearance, Appearance::default());
+        // A value from a newer version falls back instead of failing.
+        let p: Profile = serde_json::from_str(
+            r#"{"id":"main","appearance":{"theme":"sunset","accent":"blue","corners":"round"}}"#,
+        )
+        .unwrap();
+        assert_eq!(p.appearance.theme, ThemePreset::Charcoal);
+        assert_eq!(p.appearance.accent, Accent::Blue);
+        assert_eq!(p.appearance.corners, Corners::Round);
     }
 
     #[test]

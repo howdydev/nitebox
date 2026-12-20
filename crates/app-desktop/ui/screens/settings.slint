@@ -55,9 +55,18 @@ component Row inherits Rectangle {
             if root.data.kind == 0: HorizontalLayout {
                 spacing: Space.sm;
                 Icon { name: "chevron-right"; size: Sizes.icon-sm; color: root.focused ? Palette.text : Palette.text-mute; transform-rotation: 180deg; }
+                if root.data.swatch-kind != 0: Rectangle {
+                    width: 28px * Theme.s;
+                    height: self.width;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: self.width / 2;
+                    background: root.data.swatch-kind == 1 ? Palette.accent-of(root.data.swatch) : Palette.scheme-of(root.data.swatch);
+                    border-width: max(1px, 2px * Theme.s);
+                    border-color: root.data.swatch-kind == 1 ? Palette.text.with-alpha(0.35) : Palette.accent;
+                }
                 Text {
                     text: root.data.value;
-                    width: 280px * Theme.s;
+                    width: (root.data.swatch-kind != 0 ? 240px : 280px) * Theme.s;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     font-size: Type.body;
@@ -107,8 +116,10 @@ component SideItem inherits Rectangle {
     in property <int> index;
     in property <bool> selected;
     property <bool> focused: FocusState.is(FocusScopeId.settings, root.index, 1);
+    // Shrinks when the sidebar is short (small windows, TV).
+    in property <length> fit-height: 60px * Theme.s;
 
-    height: 60px * Theme.s;
+    height: min(60px * Theme.s, self.fit-height);
     border-radius: Radius.md;
     background: root.focused ? Palette.surface-hi : (root.selected ? Palette.surface : (touch.has-hover ? #ffffff0d : transparent));
     border-width: root.focused ? FocusRing.width : 0;
@@ -258,6 +269,7 @@ export component SettingsScreen inherits Rectangle {
         alignment: start;
         spacing: Space.xxs;
         for s[i] in root.sections: SideItem {
+            fit-height: (root.height - root.top-y - Space.xl) / max(1, root.sections.length) - Space.xxs;
             data: s;
             index: i;
             selected: i == root.section;
