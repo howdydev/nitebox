@@ -1,8 +1,9 @@
 # Nitebox
 
-Nitebox is a fast, open-source media center for Windows, written in Rust,
-with its own libmpv-based player. It has a TV-style interface that works
-just as well with a mouse and keyboard, a remote or a gamepad.
+Nitebox is a fast, open-source media center for Windows, Linux and Android
+(phones, tablets and TVs), written in Rust, with its own player. It has a
+TV-style interface that works just as well with a mouse and keyboard, a
+remote or a gamepad, and a touch layout on phones.
 
 **Website: [nitebox.app](https://nitebox.app)**
 
@@ -27,7 +28,7 @@ just as well with a mouse and keyboard, a remote or a gamepad.
 ## How it's made
 
 Nitebox is built with heavy help from Claude (AI). Every release is tested
-by hand on Windows and Android TV before it ships.
+by hand on Windows and Android before it ships.
 
 ## Disclaimer
 
@@ -42,11 +43,22 @@ any add-on, debrid or metadata service.
 
 ## Install
 
+### Windows
+
 Download `Nitebox-Setup-<version>.exe` from the
 [latest release](../../releases/latest) and run it. Windows 10 or 11, x64.
 The installer is not code-signed yet, so Windows SmartScreen may show
 "Windows protected your PC": click *More info*, then *Run anyway*.
 A portable zip is attached to each release too.
+
+### Android (phones, tablets and TVs)
+
+Download `Nitebox-Android-64bit.apk` from the
+[latest release](../../releases/latest) and open it to install. Fire TV
+Sticks and older TVs need `Nitebox-Android-32bit.apk`. On a TV, type
+`nitebox.app/tv` (or `nitebox.app/tv32`) into an app like Downloader.
+Phones and tablets get a touch layout; TVs get the remote-friendly one.
+Nitebox updates itself from Settings > About.
 
 ### Linux (x86-64)
 

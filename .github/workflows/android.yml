@@ -5,8 +5,8 @@
 # Every push to main publishes a test build on the "android-latest"
 # pre-release (the app's updater ignores it; releases come from v* tags), at
 # URLs that never change (type one into Downloader on a TV):
-#   https://github.com/howdydev/nitebox/releases/download/android-latest/Nitebox-AndroidTV-32bit.apk
-#   https://github.com/howdydev/nitebox/releases/download/android-latest/Nitebox-AndroidTV-64bit.apk
+#   https://github.com/howdydev/nitebox/releases/download/android-latest/Nitebox-Android-32bit.apk
+#   https://github.com/howdydev/nitebox/releases/download/android-latest/Nitebox-Android-64bit.apk
 # 32bit = armeabi-v7a (runs on every Android TV), 64bit = arm64-v8a.
 # A v* tag attaches the APKs to that version's release (versioned and fixed
 # names); installed apps update only from there (src/update.rs). Branches only build
@@ -115,8 +115,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp crates/app-android/target/apk/nitebox-release-armeabi-v7a.apk Nitebox-AndroidTV-32bit.apk
-          cp crates/app-android/target/apk/nitebox-release-arm64-v8a.apk Nitebox-AndroidTV-64bit.apk
+          cp crates/app-android/target/apk/nitebox-release-armeabi-v7a.apk Nitebox-Android-32bit.apk
+          cp crates/app-android/target/apk/nitebox-release-arm64-v8a.apk Nitebox-Android-64bit.apk
           notes="Test build of main, not a release. It does not update itself; for the normal app use the latest release (nitebox.app)."
           # The tag always moves to this build, also when the release was
           # deleted but the tag kept.
@@ -125,11 +125,11 @@ jobs:
             gh release edit android-latest --notes "$notes"
           else
             gh release create android-latest --prerelease --target "$GITHUB_SHA" \
-              --title "Android TV (latest build)" --notes "$notes"
+              --title "Android (latest build)" --notes "$notes"
           fi
-          gh release upload android-latest Nitebox-AndroidTV-32bit.apk Nitebox-AndroidTV-64bit.apk --clobber
+          gh release upload android-latest Nitebox-Android-32bit.apk Nitebox-Android-64bit.apk --clobber
           # Older asset names.
-          for old in nitebox-android-arm64-v8a.apk nitebox-android-armeabi-v7a.apk nitebox-android.apk nitebox-android-experimental.apk nitebox-android-debug.apk nitebox-android-debug-experimental.apk; do
+          for old in Nitebox-AndroidTV-32bit.apk Nitebox-AndroidTV-64bit.apk nitebox-android-arm64-v8a.apk nitebox-android-armeabi-v7a.apk nitebox-android.apk nitebox-android-experimental.apk nitebox-android-debug.apk nitebox-android-debug-experimental.apk; do
             gh release delete-asset android-latest "$old" -y 2>/dev/null || true
           done
 
@@ -141,14 +141,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${GITHUB_REF#refs/tags/}"
-          cp crates/app-android/target/apk/nitebox-release-armeabi-v7a.apk "Nitebox-AndroidTV-$tag-32bit.apk"
-          cp crates/app-android/target/apk/nitebox-release-arm64-v8a.apk "Nitebox-AndroidTV-$tag-64bit.apk"
+          cp crates/app-android/target/apk/nitebox-release-armeabi-v7a.apk Nitebox-Android-32bit.apk
+          cp crates/app-android/target/apk/nitebox-release-arm64-v8a.apk Nitebox-Android-64bit.apk
           for i in $(seq 1 60); do
             gh release view "$tag" >/dev/null 2>&1 && break
             sleep 30
           done
-          # Fixed names too: the in-app updater and the nitebox.app/tv links use
+          # The same files under the old Android TV names: apps from 0.7.x and
+          # earlier only update from those, and old nitebox.app/tv links use
           # releases/latest/download/Nitebox-AndroidTV-{32,64}bit.apk.
-          cp "Nitebox-AndroidTV-$tag-32bit.apk" Nitebox-AndroidTV-32bit.apk
-          cp "Nitebox-AndroidTV-$tag-64bit.apk" Nitebox-AndroidTV-64bit.apk
-          gh release upload "$tag" Nitebox-AndroidTV-*.apk --clobber
+          cp Nitebox-Android-32bit.apk Nitebox-AndroidTV-32bit.apk
+          cp Nitebox-Android-64bit.apk Nitebox-AndroidTV-64bit.apk
+          gh release upload "$tag" Nitebox-Android-32bit.apk Nitebox-Android-64bit.apk \
+            Nitebox-AndroidTV-32bit.apk Nitebox-AndroidTV-64bit.apk --clobber

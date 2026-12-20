@@ -163,8 +163,9 @@ async fn latest(http: &reqwest::Client) -> Result<Option<Release>, String> {
     Ok(parse_release(&v, is_android_asset))
 }
 
-/// `Nitebox-AndroidTV-32bit.apk` / `-64bit.apk`, or the versioned names of
-/// older releases (`Nitebox-AndroidTV-v0.6.1-32bit.apk`).
+/// `Nitebox-Android-32bit.apk` / `-64bit.apk`, or the Android TV names of
+/// older releases (`Nitebox-AndroidTV-32bit.apk`,
+/// `Nitebox-AndroidTV-v0.6.1-32bit.apk`).
 #[cfg(target_os = "android")]
 fn is_android_asset(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -173,7 +174,7 @@ fn is_android_asset(name: &str) -> bool {
     } else {
         "-32bit.apk"
     };
-    n.starts_with("nitebox-androidtv-") && n.ends_with(bits)
+    (n.starts_with("nitebox-android-") || n.starts_with("nitebox-androidtv-")) && n.ends_with(bits)
 }
 
 /// The latest published release, if it has a Windows installer.
