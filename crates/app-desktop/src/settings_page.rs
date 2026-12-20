@@ -3618,9 +3618,9 @@ mod tests {
         assert!(p.sidebar);
         assert_eq!(p.section, Section::Playback);
         // Hovering an entry highlights it without switching.
-        p.hover(7, 1);
-        assert_eq!((p.sidebar_focus, p.section), (7, Section::Playback));
-        p.click(7, 1);
+        p.hover(8, 1);
+        assert_eq!((p.sidebar_focus, p.section), (8, Section::Playback));
+        p.click(8, 1);
         assert_eq!(p.section, Section::Keys);
         p.hover(0, 0);
         assert!(!p.sidebar);
