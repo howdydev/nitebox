@@ -183,7 +183,7 @@ export component NavBar {
                     height: parent.height + FocusRing.gap * 2;
                     border-radius: self.height / 2;
                     border-width: max(2px, 3px * Theme.s);
-                    border-color: profile.focused ? FocusRing.color : #ff8c1a00;
+                    border-color: profile.focused ? FocusRing.color : FocusRing.color.with-alpha(0);
                     animate border-color { duration: Motion.fast; }
                 }
                 TouchArea {

@@ -101,7 +101,7 @@ export component WelcomePage inherits Rectangle {
         y: -root.height * 0.45;
         width: root.width * 1.2;
         height: root.height * 0.9;
-        background: @radial-gradient(circle, #ff8c1a26 0%, #ff8c1a0d 35%, #ff8c1a00 62%);
+        background: @radial-gradient(circle, Palette.accent.with-alpha(0.15) 0%, Palette.accent.with-alpha(0.05) 35%, Palette.accent.with-alpha(0) 62%);
     }
 
     page := VerticalLayout {

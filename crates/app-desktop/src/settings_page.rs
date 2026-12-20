@@ -13,7 +13,9 @@ use crate::input::Command;
 use mp_core::debrid::{CloudFile, CloudItem};
 use mp_core::settings::Settings;
 use mp_core::settings::secrets::DebridService;
-use mp_core::settings::settings::{SkipMode, SubtitleBorder};
+use mp_core::settings::settings::{
+    Accent, CardSize, Corners, SkipMode, SubtitleBorder, ThemePreset,
+};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +93,12 @@ pub enum RowId {
     LocalAdd,
     LocalScan,
     LocalFolder(usize),
+    /// Settings > Appearance (the profile in use's look).
+    ThemePreset,
+    AccentColor,
+    CardSize,
+    Corners,
+    ReduceMotion,
 }
 
 /// A sidebar entry.
@@ -99,6 +107,8 @@ pub enum Section {
     Accounts,
     /// Who watches: each profile has its own watchlist and progress.
     Profiles,
+    /// Theme, accent colour, card size (per profile).
+    Appearance,
     Addons,
     /// The local library ("My files").
     Library,
@@ -114,9 +124,10 @@ pub enum Section {
 const ANDROID: bool = cfg!(target_os = "android");
 
 impl Section {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Accounts,
         Self::Profiles,
+        Self::Appearance,
         Self::Addons,
         Self::Library,
         Self::Playback,
@@ -131,6 +142,7 @@ impl Section {
         match self {
             Self::Accounts => "Accounts",
             Self::Profiles => "Profiles",
+            Self::Appearance => "Appearance",
             Self::Addons => "Add-ons",
             Self::Library => "My files",
             Self::Playback => "Playback",
@@ -147,6 +159,7 @@ impl Section {
         match self {
             Self::Accounts => "user",
             Self::Profiles => "users",
+            Self::Appearance => "palette",
             Self::Addons => "puzzle",
             Self::Library => "folder",
             Self::Playback => "play",
@@ -478,6 +491,36 @@ const ANDROID_PLAYERS: &[(mp_core::settings::settings::AndroidPlayer, &str)] = &
     (mp_core::settings::settings::AndroidPlayer::Mpv, "mpv"),
 ];
 
+const THEMES: &[(ThemePreset, &str)] = &[
+    (ThemePreset::Charcoal, "Charcoal"),
+    (ThemePreset::Black, "True black"),
+    (ThemePreset::Midnight, "Midnight blue"),
+    (ThemePreset::Dim, "Dim grey"),
+];
+
+const ACCENTS: &[(Accent, &str)] = &[
+    (Accent::Amber, "Amber"),
+    (Accent::Red, "Red"),
+    (Accent::Pink, "Pink"),
+    (Accent::Violet, "Violet"),
+    (Accent::Blue, "Blue"),
+    (Accent::Teal, "Teal"),
+    (Accent::Green, "Green"),
+    (Accent::Gold, "Gold"),
+];
+
+const CARD_SIZES: &[(CardSize, &str)] = &[
+    (CardSize::Compact, "Compact"),
+    (CardSize::Normal, "Normal"),
+    (CardSize::Large, "Large"),
+];
+
+const CORNERS: &[(Corners, &str)] = &[
+    (Corners::Square, "Sharp"),
+    (Corners::Normal, "Normal"),
+    (Corners::Round, "Round"),
+];
+
 const SKIP_MODES: &[(SkipMode, &str)] = &[
     (SkipMode::Ask, "Show a button"),
     (SkipMode::Auto, "Skip automatically"),
@@ -793,6 +836,13 @@ impl SettingsPage {
                 }
                 rows
             }
+            Section::Appearance => vec![
+                (RowId::ThemePreset, "Colours"),
+                (RowId::AccentColor, ""),
+                (RowId::CardSize, "Layout"),
+                (RowId::Corners, ""),
+                (RowId::ReduceMotion, ""),
+            ],
             Section::Library => {
                 let mut rows = vec![(RowId::LocalAdd, ""), (RowId::LocalScan, "")];
                 rows.extend(
@@ -904,6 +954,20 @@ impl SettingsPage {
         rows[self.focus.min(rows.len() - 1)].0
     }
 
+    /// A colour swatch beside each row's value: (kind, index), kind 0
+    /// none, 1 an accent colour, 2 a theme (Palette.accent-of / scheme-of).
+    pub fn swatches(&self) -> Vec<(i32, i32)> {
+        let a = self.settings.profiles.current().appearance;
+        self.rows()
+            .into_iter()
+            .map(|(id, _)| match id {
+                RowId::AccentColor => (1, a.accent as i32),
+                RowId::ThemePreset => (2, a.theme as i32),
+                _ => (0, 0),
+            })
+            .collect()
+    }
+
     pub fn views(&self) -> Vec<RowView> {
         self.rows()
             .into_iter()
@@ -974,7 +1038,12 @@ impl SettingsPage {
                 RowView {
                     section,
                     label: "Sync server".into(),
-                    value: if a.server.is_some() { "Self-hosted" } else { "Change" }.into(),
+                    value: if a.server.is_some() {
+                        "Self-hosted"
+                    } else {
+                        "Change"
+                    }
+                    .into(),
                     detail: detail.into(),
                     kind: 2,
                     on: a.server.is_some(),
@@ -1090,6 +1159,31 @@ impl SettingsPage {
                 "Pause when minimised",
                 s.playback.pause_on_minimize,
                 "Pauses playback when you minimise the window",
+            ),
+            RowId::ThemePreset => choice(
+                "Theme",
+                label_of(THEMES, &s.profiles.current().appearance.theme),
+                "Background, card and text colours",
+            ),
+            RowId::AccentColor => choice(
+                "Accent colour",
+                label_of(ACCENTS, &s.profiles.current().appearance.accent),
+                "Buttons, focus and progress bars",
+            ),
+            RowId::CardSize => choice(
+                "Card size",
+                label_of(CARD_SIZES, &s.profiles.current().appearance.card_size),
+                "Posters in rows and grids",
+            ),
+            RowId::Corners => choice(
+                "Corners",
+                label_of(CORNERS, &s.profiles.current().appearance.corners),
+                "How round cards, buttons and panels are",
+            ),
+            RowId::ReduceMotion => switch(
+                "Reduce motion",
+                s.profiles.current().appearance.reduce_motion,
+                "No sliding or zooming, shorter fades",
             ),
             RowId::NightMode => switch(
                 "Night mode",
@@ -1629,9 +1723,7 @@ impl SettingsPage {
             // Back steps back through the setup; the first page needs a choice.
             match d.cloud {
                 Some(CloudStep::Welcome) => self.dialog = Some(d),
-                Some(CloudStep::ServerCode) if !d.busy => {
-                    self.cloud_server_dialog(String::new())
-                }
+                Some(CloudStep::ServerCode) if !d.busy => self.cloud_server_dialog(String::new()),
                 Some(CloudStep::ServerAddress) if !d.busy => self.welcome_dialog(),
                 _ => self.dialog = Some(d),
             }
@@ -2134,7 +2226,10 @@ impl SettingsPage {
                         title: "Sync server".into(),
                         body: format!(
                             "This device syncs with {}. To use another server, sign out of cloud sync first (everything stays on this device).",
-                            self.account.server.as_deref().unwrap_or("the Nitebox server")
+                            self.account
+                                .server
+                                .as_deref()
+                                .unwrap_or("the Nitebox server")
                         ),
                         ..Default::default()
                     });
@@ -2436,6 +2531,34 @@ impl SettingsPage {
             RowId::AndroidPlayer => {
                 s.playback.android_player = step(ANDROID_PLAYERS, &s.playback.android_player, dir)
             }
+            RowId::ThemePreset => {
+                let a = &mut s.profiles.current_mut().appearance;
+                a.theme = step(THEMES, &a.theme, dir);
+            }
+            RowId::AccentColor => {
+                let a = &mut s.profiles.current_mut().appearance;
+                a.accent = step(ACCENTS, &a.accent, dir);
+            }
+            RowId::CardSize => {
+                let a = &mut s.profiles.current_mut().appearance;
+                // Clamp at the ends like the subtitle size.
+                let i = CARD_SIZES
+                    .iter()
+                    .position(|x| x.0 == a.card_size)
+                    .unwrap_or(1);
+                let j = (i as i32 + dir).clamp(0, CARD_SIZES.len() as i32 - 1) as usize;
+                a.card_size = CARD_SIZES[j].0;
+            }
+            RowId::Corners => {
+                let a = &mut s.profiles.current_mut().appearance;
+                let i = CORNERS.iter().position(|x| x.0 == a.corners).unwrap_or(1);
+                let j = (i as i32 + dir).clamp(0, CORNERS.len() as i32 - 1) as usize;
+                a.corners = CORNERS[j].0;
+            }
+            RowId::ReduceMotion => {
+                let a = &mut s.profiles.current_mut().appearance;
+                a.reduce_motion = !a.reduce_motion;
+            }
             RowId::NightMode => s.playback.night_mode = !s.playback.night_mode,
             RowId::DialogueBoost => s.playback.dialogue_boost = !s.playback.dialogue_boost,
             RowId::EpisodeReminders => {
@@ -2680,13 +2803,21 @@ impl SettingsPage {
         } else {
             format!(
                 "Type your Nitebox sync server's address, with its port if it needs one, like https://sync.example.com or http://192.168.1.20:8080. Setup guide: nitebox.app/self-host. Now using: {}. Accounts are per server, so you'll sign in again on the new one.",
-                self.account.server.as_deref().unwrap_or("the Nitebox server")
+                self.account
+                    .server
+                    .as_deref()
+                    .unwrap_or("the Nitebox server")
             )
         };
         self.dialog = Some(Dialog {
             cloud: Some(CloudStep::ServerAddress),
             welcome,
-            title: if welcome { "Your server's address" } else { "Sync server" }.into(),
+            title: if welcome {
+                "Your server's address"
+            } else {
+                "Sync server"
+            }
+            .into(),
             body,
             error: !error.is_empty(),
             key_entry: true,
@@ -2746,7 +2877,11 @@ impl SettingsPage {
     }
 
     /// The sync server changed.
-    pub fn cloud_server_set(&mut self, account: mp_core::settings::account::Account, message: String) {
+    pub fn cloud_server_set(
+        &mut self,
+        account: mp_core::settings::account::Account,
+        message: String,
+    ) {
         self.account = account;
         self.cloud_server.clear();
         if std::mem::take(&mut self.cloud_welcome) {
