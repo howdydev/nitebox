@@ -34,6 +34,9 @@ pub struct Account {
     pub email: Option<String>,
     /// A self-hosted sync server; `None` uses the default one.
     pub server: Option<String>,
+    /// The self-hosted server's access code, if it needs one. Kept on this
+    /// device only, like the rest of this file.
+    pub access_code: Option<String>,
     /// This device's id in synced data (tags its plays); set at sign-in.
     pub device_uid: Option<String>,
     /// Also sync debrid, OpenSubtitles and metadata sign-ins (encrypted).

@@ -12,6 +12,31 @@ pub struct Client {
     base: String,
     http: reqwest::Client,
     token: Option<String>,
+    /// A self-hosted server's access code, sent with every request.
+    access_code: Option<String>,
+}
+
+/// What a server needs (`GET /v1/info`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ServerInfo {
+    #[serde(default)]
+    pub name: String,
+    /// The server needs an access code.
+    #[serde(default)]
+    pub access_code: bool,
+    /// The code sent was right (or none is needed).
+    #[serde(default = "yes")]
+    pub code_ok: bool,
+    /// New accounts can be made.
+    #[serde(default = "yes")]
+    pub signups: bool,
+    /// The built-in catalog works.
+    #[serde(default)]
+    pub catalog: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -80,7 +105,23 @@ impl Client {
                 .build()
                 .unwrap_or_default(),
             token,
+            access_code: None,
         }
+    }
+
+    /// Send `code` with every request (a self-hosted server's access code).
+    pub fn with_access_code(mut self, code: Option<String>) -> Self {
+        self.access_code = code.filter(|c| !c.trim().is_empty());
+        self
+    }
+
+    /// What the server needs, to check an address and access code.
+    pub async fn server_info(&self) -> Result<ServerInfo> {
+        let res = self.req(Method::GET, "/v1/info").via(self).await?;
+        let res = Self::check(res).await?;
+        res.json::<ServerInfo>()
+            .await
+            .map_err(|_| crate::Error::Server(200, "not_nitebox".into()))
     }
 
     pub fn set_token(&mut self, token: Option<String>) {
@@ -118,7 +159,10 @@ impl Client {
     }
 
     fn req(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        let r = self.http.request(method, format!("{}{path}", self.base));
+        let mut r = self.http.request(method, format!("{}{path}", self.base));
+        if let Some(code) = &self.access_code {
+            r = r.header("x-nitebox-access", code.trim());
+        }
         match &self.token {
             Some(t) => r.bearer_auth(t),
             None => r,

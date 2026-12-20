@@ -18,9 +18,14 @@
 //!   sender; its domain must be verified in Resend.
 //! - `TMDB_API_KEY` (optional): turns on the built-in Nitebox catalog
 //!   (`/tmdb/...`, see `tmdb.rs`).
+//! - `NITEBOX_ACCESS_CODE` (optional): only apps that know this code can
+//!   use the server (see `access.rs`). For private self-hosted servers.
+//! - `NITEBOX_SIGNUPS` (optional, `open` or `closed`, default `open`):
+//!   `closed` stops new accounts being made.
 //!
 //! The same binary is used for the hosted service and for self-hosting.
 
+mod access;
 mod api;
 mod mail;
 mod privacy;
@@ -29,6 +34,9 @@ mod tmdb;
 use std::sync::Arc;
 
 use anyhow::Context;
+use axum::ServiceExt;
+use axum::extract::Request;
+use tower::Layer;
 use sqlx::postgres::PgPoolOptions;
 
 #[derive(Clone)]
@@ -36,6 +44,7 @@ pub struct AppState {
     pub db: sqlx::PgPool,
     pub mail: Arc<mail::Mailer>,
     pub tmdb: Arc<tmdb::Tmdb>,
+    pub access: Arc<access::Access>,
 }
 
 #[tokio::main]
@@ -62,6 +71,7 @@ async fn main() -> anyhow::Result<()> {
         db: db.clone(),
         mail: Arc::new(mail::Mailer::from_env()),
         tmdb: Arc::new(tmdb::Tmdb::from_env()),
+        access: Arc::new(access::Access::from_env()),
     };
     tokio::spawn(api::cleanup_loop(db));
 
@@ -71,7 +81,10 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or(8080);
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     tracing::info!(port, "nitebox-sync listening");
-    axum::serve(listener, api::router(state))
+    // The access check runs before routing, so it can strip `/k/<code>/`.
+    let app = axum::middleware::from_fn_with_state(state.clone(), access::gate)
+        .layer(api::router(state));
+    axum::serve(listener, ServiceExt::<Request>::into_make_service(app))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

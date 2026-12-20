@@ -20,6 +20,8 @@ use std::collections::HashMap;
 pub enum RowId {
     /// Guest mode or the Nitebox cloud sync account.
     NiteboxAccount,
+    /// The sync server: Nitebox's own or a self-hosted one.
+    SyncServer,
     /// Sync debrid and other sign-ins through the cloud account.
     CloudSignins,
     Debrid(DebridService),
@@ -518,6 +520,12 @@ pub enum CloudStep {
     ConfirmFresh,
     /// Signed in: confirm deleting the account from the server.
     ConfirmDelete,
+    /// First launch: pick the Nitebox server, your own, or Guest mode.
+    Welcome,
+    /// A self-hosted sync server's address.
+    ServerAddress,
+    /// Its access code.
+    ServerCode,
 }
 
 /// The extra buttons of a cloud sign-in step (beside the entry's own
@@ -531,6 +539,9 @@ fn cloud_buttons(step: CloudStep) -> Vec<String> {
         CloudStep::Recovery => b(&["I don't have it", "Cancel"]),
         CloudStep::ConfirmFresh => b(&["Erase and start fresh", "Back"]),
         CloudStep::ConfirmDelete => b(&["Delete my account", "Cancel"]),
+        CloudStep::Welcome => b(&["Use the Nitebox server", "Use my own server", "Guest mode"]),
+        CloudStep::ServerAddress => b(&["Use the Nitebox server", "Cancel"]),
+        CloudStep::ServerCode => b(&["It has no code", "Cancel"]),
         _ => Vec::new(),
     }
 }
@@ -634,6 +645,10 @@ pub struct SettingsPage {
     pub account: mp_core::settings::account::Account,
     /// Typed during cloud sign-in, until it finishes.
     cloud_email: String,
+    /// The self-hosted server address typed, while asking for its code.
+    cloud_server: String,
+    /// In the first-launch server setup.
+    cloud_welcome: bool,
     cloud_password: String,
     /// The emailed reset code, kept while the new password is typed.
     cloud_reset_code: String,
@@ -683,6 +698,8 @@ impl SettingsPage {
             settings,
             account: Default::default(),
             cloud_email: String::new(),
+            cloud_server: String::new(),
+            cloud_welcome: false,
             cloud_password: String::new(),
             cloud_reset_code: String::new(),
             signed_in,
@@ -738,6 +755,7 @@ impl SettingsPage {
                 if !self.account.is_guest() {
                     rows.push((RowId::CloudSignins, ""));
                 }
+                rows.push((RowId::SyncServer, ""));
                 rows.extend([
                     (RowId::Debrid(D::RealDebrid), "Debrid services"),
                     (RowId::Debrid(D::AllDebrid), ""),
@@ -942,6 +960,22 @@ impl SettingsPage {
                 self.account.sync_signins,
                 "Debrid, OpenSubtitles and metadata keys, end-to-end encrypted. Trakt signs in on each device",
             ),
+            RowId::SyncServer => {
+                let a = &self.account;
+                let detail = match &a.server {
+                    Some(url) if a.access_code.is_some() => format!("{url} (with access code)"),
+                    Some(url) => url.clone(),
+                    None => "Nitebox's free server. You can use your own instead".into(),
+                };
+                RowView {
+                    section,
+                    label: "Sync server".into(),
+                    value: if a.server.is_some() { "Self-hosted" } else { "Change" }.into(),
+                    detail: detail.into(),
+                    kind: 2,
+                    on: a.server.is_some(),
+                }
+            }
             RowId::NiteboxAccount => {
                 let a = &self.account;
                 let (label, value, detail, on) = if a.is_guest() {
@@ -1587,6 +1621,14 @@ impl SettingsPage {
             self.cloud_password.clear();
             self.cloud_reset_code.clear();
         }
+        if d.cloud == Some(CloudStep::Welcome)
+            || (self.cloud_welcome
+                && matches!(d.cloud, Some(CloudStep::ServerAddress | CloudStep::ServerCode)))
+        {
+            // Not asked again: Guest mode on the Nitebox server.
+            self.cloud_welcome = false;
+            return vec![Action::CloudAccount(crate::cloud::Request::FinishWelcome)];
+        }
         if matches!(
             d.cloud,
             Some(
@@ -1655,6 +1697,37 @@ impl SettingsPage {
                 (CloudStep::ConfirmDelete, _) => {
                     self.cloud_manage_dialog();
                     Vec::new()
+                }
+                (CloudStep::Welcome, 0) => {
+                    self.cloud_busy("Setting up…");
+                    vec![Action::CloudAccount(C::SetServer {
+                        address: String::new(),
+                        code: crate::cloud::Secret(String::new()),
+                    })]
+                }
+                (CloudStep::Welcome, 1) => {
+                    self.cloud_server_dialog(String::new());
+                    Vec::new()
+                }
+                (CloudStep::Welcome, _) => {
+                    self.cloud_welcome = false;
+                    self.dialog = None;
+                    vec![Action::CloudAccount(C::FinishWelcome)]
+                }
+                (CloudStep::ServerAddress, 0) => {
+                    self.cloud_busy("Switching to the Nitebox server…");
+                    vec![Action::CloudAccount(C::SetServer {
+                        address: String::new(),
+                        code: crate::cloud::Secret(String::new()),
+                    })]
+                }
+                (CloudStep::ServerCode, 0) => {
+                    let address = self.cloud_server.clone();
+                    self.cloud_busy(&format!("Checking {address}…"));
+                    vec![Action::CloudAccount(C::SetServer {
+                        address,
+                        code: crate::cloud::Secret(String::new()),
+                    })]
                 }
                 _ => self.cancel_dialog(),
             };
@@ -1811,6 +1884,21 @@ impl SettingsPage {
                     }
                 }
                 CloudStep::Recovery => C::Recovery(text),
+                CloudStep::ServerAddress => {
+                    let Some(url) = mp_cloud::normalize_server(&text) else {
+                        return Vec::new();
+                    };
+                    self.cloud_server = url;
+                    self.cloud_server_code_dialog(String::new());
+                    return Vec::new();
+                }
+                CloudStep::ServerCode => {
+                    d.body = format!("Checking {}…", self.cloud_server);
+                    C::SetServer {
+                        address: self.cloud_server.clone(),
+                        code: crate::cloud::Secret(text),
+                    }
+                }
                 CloudStep::ResetCode => {
                     if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
                         d.error = true;
@@ -1853,6 +1941,7 @@ impl SettingsPage {
                     }
                 }
                 CloudStep::ShowRecovery
+                | CloudStep::Welcome
                 | CloudStep::Manage
                 | CloudStep::LinkTv
                 | CloudStep::ConfirmFresh
@@ -2021,6 +2110,21 @@ impl SettingsPage {
             self.version_taps = 0;
         }
         match self.row() {
+            RowId::SyncServer => {
+                if self.account.is_guest() {
+                    self.cloud_server_dialog(String::new());
+                } else {
+                    self.dialog = Some(Dialog {
+                        title: "Sync server".into(),
+                        body: format!(
+                            "This device syncs with {}. To use another server, sign out of cloud sync first (everything stays on this device).",
+                            self.account.server.as_deref().unwrap_or("the Nitebox server")
+                        ),
+                        ..Default::default()
+                    });
+                }
+                Vec::new()
+            }
             RowId::NiteboxAccount => {
                 if self.account.is_guest() {
                     self.cloud_email_dialog(String::new());
@@ -2257,6 +2361,7 @@ impl SettingsPage {
                 ))];
             }
             RowId::NiteboxAccount
+            | RowId::SyncServer
             | RowId::AddAddon
             | RowId::LocalAdd
             | RowId::LocalScan
@@ -2549,6 +2654,75 @@ impl SettingsPage {
         });
     }
 
+    /// Ask for a self-hosted sync server's address.
+    fn cloud_server_dialog(&mut self, error: String) {
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::ServerAddress),
+            title: "Sync server".into(),
+            body: if error.is_empty() {
+                format!(
+                    "Type your Nitebox sync server's address, with its port if it needs one, like https://sync.example.com or http://192.168.1.20:8080. Setup guide: nitebox.app/self-host. Now using: {}. Accounts are per server, so you'll sign in again on the new one.",
+                    self.account.server.as_deref().unwrap_or("the Nitebox server")
+                )
+            } else {
+                error
+            },
+            key_entry: true,
+            plain_entry: true,
+            buttons: cloud_buttons(CloudStep::ServerAddress),
+            ..Default::default()
+        });
+    }
+
+    /// Ask for the server's access code.
+    fn cloud_server_code_dialog(&mut self, error: String) {
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::ServerCode),
+            title: "Access code".into(),
+            body: if error.is_empty() {
+                format!(
+                    "If {} was set up with an access code, type it here.",
+                    self.cloud_server
+                )
+            } else {
+                error
+            },
+            error: false,
+            key_entry: true,
+            buttons: cloud_buttons(CloudStep::ServerCode),
+            ..Default::default()
+        });
+    }
+
+    /// First launch: choose the server (once; Settings > Accounts > Sync
+    /// server changes it later).
+    pub fn welcome_dialog(&mut self) {
+        self.cloud_welcome = true;
+        self.dialog = Some(Dialog {
+            cloud: Some(CloudStep::Welcome),
+            title: "Welcome to Nitebox".into(),
+            body: "Choose where your account syncs your library, progress and add-ons between devices. Use Nitebox's free server, or your own self-hosted server (its address, port and access code). Guest mode needs no server: everything stays on this device. This is saved here, and you can change it later in Settings > Accounts.".into(),
+            buttons: cloud_buttons(CloudStep::Welcome),
+            ..Default::default()
+        });
+    }
+
+    /// The sync server changed.
+    pub fn cloud_server_set(&mut self, account: mp_core::settings::account::Account, message: String) {
+        self.account = account;
+        self.cloud_server.clear();
+        if std::mem::take(&mut self.cloud_welcome) {
+            // Set up: go on to sign in (Cancel stays in Guest mode).
+            self.cloud_email_dialog(String::new());
+            return;
+        }
+        self.dialog = Some(Dialog {
+            title: "Sync server".into(),
+            body: message,
+            ..Default::default()
+        });
+    }
+
     fn cloud_busy(&mut self, body: &str) {
         if let Some(d) = self.dialog.as_mut() {
             d.busy = true;
@@ -2823,7 +2997,10 @@ impl SettingsPage {
                 | CloudStep::ResetPassword
                 | CloudStep::ResetConfirm
                 | CloudStep::ConfirmFresh
-                | CloudStep::ConfirmDelete),
+                | CloudStep::ConfirmDelete
+                | CloudStep::Welcome
+                | CloudStep::ServerAddress
+                | CloudStep::ServerCode),
             ) => {
                 let d = self.dialog.as_mut().expect("dialog");
                 d.busy = false;

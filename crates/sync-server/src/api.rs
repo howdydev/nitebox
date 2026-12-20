@@ -1,8 +1,14 @@
 //! HTTP API, version 1.
 //!
+//! Server info (always open): `GET /v1/info` -> `{name, version,
+//! access_code, code_ok, signups, catalog}`. A self-hosted server may need
+//! an access code on every other request (`X-Nitebox-Access` header or a
+//! `/k/<code>/` path prefix; 401 `access_code` without it, see access.rs).
+//!
 //! Auth (email + password; the email isn't verified, it's only for resets):
 //! - `POST /v1/auth/register {email, auth_key, device_name, public_key?}`:
-//!   409 `email_taken` if it exists.
+//!   409 `email_taken` if it exists, 403 `signups_closed` if the server
+//!   takes no new accounts.
 //! - `POST /v1/auth/login {email, auth_key, device_name, public_key?}`:
 //!   404 `no_account`, 401 `wrong_password`, 429 `locked` (10 misses).
 //!   `auth_key` is derived from the password on the device (Argon2id); the
@@ -66,6 +72,7 @@ const SENDS_PER_HOUR: i32 = 5;
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/v1/info", get(crate::access::info))
         .route("/v1/auth/register", post(register))
         .route("/v1/auth/login", post(login))
         .route("/v1/auth/reset/start", post(reset_start))
@@ -290,6 +297,9 @@ async fn register(
     State(st): State<AppState>,
     Json(req): Json<Credentials>,
 ) -> ApiResult<Json<SignedIn>> {
+    if !st.access.signups {
+        return Err(ApiError(StatusCode::FORBIDDEN, "signups_closed"));
+    }
     let email = normalize_email(&req.email)?;
     check_auth_key(&req.auth_key)?;
     let public_key = clean_key(req.public_key)?;

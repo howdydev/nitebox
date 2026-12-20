@@ -20,6 +20,8 @@ just as well with a mouse and keyboard, a remote or a gamepad.
   subtitle tracks, skip intro and continue watching.
 - Optional Trakt sync, OpenSubtitles, and TMDB / OMDb / MDBList / Fanart.tv
   metadata with your own free keys.
+- Optional free account to sync between devices, end-to-end encrypted, on
+  our server or [your own](docs/self-hosting.md). Guest mode needs none.
 - In-app updates from GitHub Releases. No telemetry.
 
 ## How it's made

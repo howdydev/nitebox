@@ -6,6 +6,7 @@ const links = [
   { label: "GitHub", href: site.links.github },
   { label: "Releases", href: site.links.releases },
   { label: "Report a bug", href: site.links.issues },
+  { label: "Host your own server", href: site.links.selfHost },
   { label: "Privacy", href: site.links.privacy },
   { label: "Code signing policy", href: site.links.codeSigning },
   { label: "Licence (GPL-3.0)", href: site.links.license },

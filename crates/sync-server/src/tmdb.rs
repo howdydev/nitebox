@@ -78,6 +78,11 @@ impl Tmdb {
             .unwrap_or_default();
         Self { http, key }
     }
+
+    /// Whether the catalog is on (a TMDB key is set).
+    pub fn enabled(&self) -> bool {
+        self.key.is_some()
+    }
 }
 
 pub fn router() -> Router<AppState> {
