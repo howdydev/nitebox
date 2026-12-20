@@ -329,6 +329,8 @@ impl Surprise {
 
     /// Show or hide the Trailer button (the pick's details arrived).
     pub fn set_trailer(&mut self, on: bool) {
+        // No trailers on Android TV (see Detail::set_extras).
+        let on = on && !cfg!(target_os = "android");
         if self.has_trailer == on {
             return;
         }

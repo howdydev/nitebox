@@ -732,8 +732,12 @@ impl Detail {
     }
 
     /// Enrichment arrived from the metadata providers.
-    pub fn set_extras(&mut self, e: mp_meta::Enrichment) {
+    pub fn set_extras(&mut self, mut e: mp_meta::Enrichment) {
         self.extras_done = true;
+        // No trailers on Android TV: YouTube won't serve them to the app.
+        if cfg!(target_os = "android") {
+            e.trailers.clear();
+        }
         // Provider overviews are localised and usually fuller.
         if let Some(o) = e.overview.as_ref().filter(|o| o.len() > 40) {
             self.description = o.clone();

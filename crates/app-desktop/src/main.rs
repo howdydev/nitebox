@@ -1261,7 +1261,7 @@ impl App {
         // Windows: YouTube's embedded player (always allowed, unlike the
         // app's own lookup), else the lookup below.
         #[cfg(windows)]
-        match trailer_web::TrailerWeb::open(ui, &youtube) {
+        match trailer_web::TrailerWeb::open(ui, &youtube, &self.services.paths.data_dir) {
             Ok(w) => {
                 self.trailer_web = Some(w);
                 ui.global::<TrailerBridge>().set_web(true);
@@ -4228,7 +4228,13 @@ impl App {
         let web_msgs = match self.trailer_web.as_mut() {
             Some(w) => {
                 w.place(&ui);
-                w.messages()
+                let mut m = w.messages();
+                // A web view that never loads (WebView2 missing or
+                // broken) must not leave a frozen box on screen.
+                if w.timed_out() {
+                    m.push(trailer_web::WebMsg::Error("timeout".into()));
+                }
+                m
             }
             None => Vec::new(),
         };
@@ -4248,13 +4254,14 @@ impl App {
                     trailer_web::WebMsg::Error(code) => {
                         // Hide the web view so the message and button show.
                         self.trailer_web = None;
+                        ui.global::<TrailerBridge>().set_web(false);
+                        let why = if code == "timeout" {
+                            "The trailer didn't load.".to_owned()
+                        } else {
+                            format!("This trailer can't be played here.\n(YouTube error {code})")
+                        };
                         if let Some(s) = self.session.as_mut() {
-                            s.set_status(
-                                Some(format!(
-                                    "This trailer can't be played here.\n(YouTube error {code})"
-                                )),
-                                true,
-                            );
+                            s.set_status(Some(why), true);
                         }
                         break;
                     }

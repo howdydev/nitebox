@@ -8,7 +8,9 @@
 //! through `window.ipc.postMessage`: "ready", "ended", "close" (Esc) or
 //! "error:<code>".
 
+use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use crate::AppWindow;
 
@@ -22,19 +24,30 @@ pub enum WebMsg {
     Error(String),
 }
 
+/// Give up on a page that hasn't said "ready" by then.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(12);
+
 pub struct TrailerWeb {
     view: wry::WebView,
+    // Kept alive with the view.
+    _context: wry::WebContext,
     rect: (i32, i32, u32, u32),
     rx: Receiver<WebMsg>,
+    opened: Instant,
+    ready: bool,
 }
 
 impl TrailerWeb {
-    pub fn open(ui: &AppWindow, youtube: &str) -> Result<Self, String> {
+    pub fn open(ui: &AppWindow, youtube: &str, data_dir: &Path) -> Result<Self, String> {
         use slint::ComponentHandle;
         let (tx, rx): (Sender<WebMsg>, _) = channel();
         let rect = video_rect(ui);
         let handle = ui.window().window_handle();
-        let view = wry::WebViewBuilder::new()
+        clip_children(&handle);
+        // WebView2 keeps its profile next to the exe by default, which is
+        // read-only under Program Files: then it never draws.
+        let mut context = wry::WebContext::new(Some(data_dir.join("webview2")));
+        let view = wry::WebViewBuilder::new_with_web_context(&mut context)
             .with_url(format!("{PAGE}?v={youtube}"))
             .with_bounds(bounds(rect))
             .with_background_color((0, 0, 0, 255))
@@ -52,7 +65,19 @@ impl TrailerWeb {
             })
             .build_as_child(&handle)
             .map_err(|e| e.to_string())?;
-        Ok(Self { view, rect, rx })
+        Ok(Self {
+            view,
+            _context: context,
+            rect,
+            rx,
+            opened: Instant::now(),
+            ready: false,
+        })
+    }
+
+    /// The page never reported back.
+    pub fn timed_out(&self) -> bool {
+        !self.ready && self.opened.elapsed() > LOAD_TIMEOUT
     }
 
     /// Follow the pop-up when the window is resized.
@@ -67,8 +92,33 @@ impl TrailerWeb {
     }
 
     /// Messages from the page since the last call.
-    pub fn messages(&self) -> Vec<WebMsg> {
-        self.rx.try_iter().collect()
+    pub fn messages(&mut self) -> Vec<WebMsg> {
+        let m: Vec<WebMsg> = self.rx.try_iter().collect();
+        if m.iter().any(|m| *m != WebMsg::Close) {
+            self.ready = true;
+        }
+        m
+    }
+}
+
+/// The app window draws with OpenGL over its whole area; without
+/// WS_CLIPCHILDREN it paints over the web view, which then shows a stale
+/// copy of the page behind it.
+fn clip_children(handle: &slint::WindowHandle) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_CLIPCHILDREN,
+    };
+    let Ok(h) = handle.window_handle() else {
+        return;
+    };
+    if let RawWindowHandle::Win32(w) = h.as_raw() {
+        let hwnd = w.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+        // SAFETY: a live top-level window owned by this thread.
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CLIPCHILDREN as isize);
+        }
     }
 }
 
