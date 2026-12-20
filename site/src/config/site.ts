@@ -4,16 +4,17 @@ const repo = "howdydev/nitebox";
 export const site = {
   name: "Nitebox",
   url: "https://nitebox.app",
-  tagline: "A fast, beautiful media center for your PC and TV.",
+  tagline: "A fast, beautiful media center for your PC, phone and TV.",
   description:
-    "Nitebox is a free, open-source media center for Windows, Linux and Android TV, built in Rust with its own player. Add-ons, debrid support, skip intro and free end-to-end encrypted sync.",
+    "Nitebox is a free, open-source media center for Windows, Linux, Android phones and Android TV, built in Rust with its own player. Add-ons, debrid support, skip intro and free end-to-end encrypted sync.",
   repo,
   links: {
     github: `https://github.com/${repo}`,
     releases: `https://github.com/${repo}/releases/latest`,
     issues: `https://github.com/${repo}/issues`,
     license: `https://github.com/${repo}/blob/main/LICENSE`,
-    // Android TV APKs of the latest release.
+    // Android APKs of the latest release (the old Android TV names are
+    // still attached to every release, so these links keep working).
     androidTv64: `https://github.com/${repo}/releases/latest/download/Nitebox-AndroidTV-64bit.apk`,
     androidTv32: `https://github.com/${repo}/releases/latest/download/Nitebox-AndroidTV-32bit.apk`,
     privacy: "/privacy/",

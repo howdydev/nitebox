@@ -12,7 +12,7 @@ export function Hero() {
       <Container className="flex flex-col items-center text-center">
         <Badge variant="outline" className="mb-6 gap-2 rounded-full px-3 py-1 text-muted-foreground">
           <span className="size-1.5 rounded-full bg-ember" />
-          Free and open source · Windows, Linux and Android TV
+          Free and open source · Windows, Linux and Android
         </Badge>
         <h1 className="max-w-4xl text-5xl font-semibold tracking-tight text-balance sm:text-6xl lg:text-7xl lg:leading-[1.05]">
           One glowing box for your
@@ -22,7 +22,7 @@ export function Hero() {
           />
         </h1>
         <p className="mt-6 max-w-2xl text-lg leading-relaxed text-pretty text-muted-foreground sm:text-xl">
-          Nitebox is a fast media center for your PC and TV, built in Rust with its own player. Bring
+          Nitebox is a fast media center for your PC, phone and TV, built in Rust with its own player. Bring
           your add-ons and debrid service, skip the intros, and pick up on the TV where you left off
           on the PC.
         </p>

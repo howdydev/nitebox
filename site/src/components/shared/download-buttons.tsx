@@ -24,7 +24,7 @@ export function DownloadButtons({ className, align = "start" }: Props) {
         <Button asChild variant="outline" size="xl" className="rounded-xl">
           <a href={release.androidTv64}>
             <Tv />
-            Android TV (64-bit)
+            Android (64-bit)
           </a>
         </Button>
       </div>
@@ -34,7 +34,7 @@ export function DownloadButtons({ className, align = "start" }: Props) {
       <p className="text-sm text-muted-foreground">
         Fire TV Stick and older TVs:{" "}
         <a href={release.androidTv32} className="text-foreground underline underline-offset-4 hover:text-primary">
-          get the 32-bit TV app
+          get the 32-bit Android app
         </a>
       </p>
       <p className="text-sm text-muted-foreground">
