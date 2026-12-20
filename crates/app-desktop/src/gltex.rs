@@ -56,6 +56,8 @@ struct Gl {
 }
 
 impl Gl {
+    // Each entry point's type comes from the field it fills.
+    #[allow(clippy::missing_transmute_annotations)]
     fn load(gpa: &dyn Fn(&CStr) -> *const c_void) -> Option<Self> {
         macro_rules! f {
             ($name:literal) => {{
@@ -64,7 +66,8 @@ impl Gl {
                     return None;
                 }
                 // SAFETY: the GL context returned this entry point for the
-                // named function, whose signature matches the type.
+                // named function, whose signature matches the type (the
+                // field's type, inferred from where the macro is used).
                 unsafe { std::mem::transmute::<*const c_void, _>(p) }
             }};
         }
