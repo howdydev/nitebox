@@ -460,6 +460,8 @@ export struct SettingsDialog {
     buttons: [string],      // custom buttons (device dialogs)
     button: int,            // the focused custom button
     submit-label: string,   // the entry's button: Save, Pair, Play, Install
+    welcome: bool,          // first-launch server setup: a full-screen page
+    notes: [string],        // a line under each button (welcome choices)
 }
 
 export global SettingsBridge {

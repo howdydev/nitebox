@@ -1,4 +1,5 @@
 import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing } from "../theme/tokens.slint";
+import { WelcomePage } from "../components/welcome.slint";
 import { SettingRow, SettingSection, SettingsDialog, FocusState, FocusScopeId, SettingsBridge, HomeBridge } from "../theme/types.slint";
 import { Button, IconButton } from "../components/buttons.slint";
 import { Icon } from "../components/icons.slint";
@@ -325,8 +326,17 @@ export component SettingsScreen inherits Rectangle {
         }
     }
 
+    // First launch: the server setup is a page of its own.
+    if root.dialog.open && root.dialog.welcome: WelcomePage {
+        width: root.width;
+        height: root.height;
+        dialog: root.dialog;
+        key-text <=> root.key-text;
+        keyboard-top: root.keyboard-top;
+    }
+
     // Sign-in dialog.
-    if root.dialog.open: Rectangle {
+    if root.dialog.open && !root.dialog.welcome: Rectangle {
         background: #000000b3;
         TouchArea { clicked => { } }
         card := Rectangle {

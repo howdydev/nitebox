@@ -539,7 +539,7 @@ fn cloud_buttons(step: CloudStep) -> Vec<String> {
         CloudStep::Recovery => b(&["I don't have it", "Cancel"]),
         CloudStep::ConfirmFresh => b(&["Erase and start fresh", "Back"]),
         CloudStep::ConfirmDelete => b(&["Delete my account", "Cancel"]),
-        CloudStep::Welcome => b(&["Use the Nitebox server", "Use my own server", "Guest mode"]),
+        CloudStep::Welcome => b(&["Nitebox server", "My own server", "Guest mode"]),
         CloudStep::ServerAddress => b(&["Use the Nitebox server", "Cancel"]),
         CloudStep::ServerCode => b(&["It has no code", "Cancel"]),
         _ => Vec::new(),
@@ -586,6 +586,10 @@ pub struct Dialog {
     pub api_key: Option<ApiKey>,
     pub busy: bool,
     pub error: bool,
+    /// First-launch server setup: drawn as a full-screen page.
+    pub welcome: bool,
+    /// A line under each button (the welcome choices).
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1621,13 +1625,17 @@ impl SettingsPage {
             self.cloud_password.clear();
             self.cloud_reset_code.clear();
         }
-        if d.cloud == Some(CloudStep::Welcome)
-            || (self.cloud_welcome
-                && matches!(d.cloud, Some(CloudStep::ServerAddress | CloudStep::ServerCode)))
-        {
-            // Not asked again: Guest mode on the Nitebox server.
-            self.cloud_welcome = false;
-            return vec![Action::CloudAccount(crate::cloud::Request::FinishWelcome)];
+        if self.cloud_welcome {
+            // Back steps back through the setup; the first page needs a choice.
+            match d.cloud {
+                Some(CloudStep::Welcome) => self.dialog = Some(d),
+                Some(CloudStep::ServerCode) if !d.busy => {
+                    self.cloud_server_dialog(String::new())
+                }
+                Some(CloudStep::ServerAddress) if !d.busy => self.welcome_dialog(),
+                _ => self.dialog = Some(d),
+            }
+            return Vec::new();
         }
         if matches!(
             d.cloud,
@@ -1712,7 +1720,15 @@ impl SettingsPage {
                 (CloudStep::Welcome, _) => {
                     self.cloud_welcome = false;
                     self.dialog = None;
-                    vec![Action::CloudAccount(C::FinishWelcome)]
+                    vec![Action::CloudAccount(C::FinishWelcome), Action::Close]
+                }
+                (CloudStep::ServerAddress, _) if self.cloud_welcome => {
+                    self.welcome_dialog();
+                    Vec::new()
+                }
+                (CloudStep::ServerCode, 1) if self.cloud_welcome => {
+                    self.cloud_server_dialog(String::new());
+                    Vec::new()
                 }
                 (CloudStep::ServerAddress, 0) => {
                     self.cloud_busy("Switching to the Nitebox server…");
@@ -2656,40 +2672,56 @@ impl SettingsPage {
 
     /// Ask for a self-hosted sync server's address.
     fn cloud_server_dialog(&mut self, error: String) {
+        let welcome = self.cloud_welcome;
+        let body = if !error.is_empty() {
+            error.clone()
+        } else if welcome {
+            "Add the port if it needs one. How to set one up: nitebox.app/self-host".into()
+        } else {
+            format!(
+                "Type your Nitebox sync server's address, with its port if it needs one, like https://sync.example.com or http://192.168.1.20:8080. Setup guide: nitebox.app/self-host. Now using: {}. Accounts are per server, so you'll sign in again on the new one.",
+                self.account.server.as_deref().unwrap_or("the Nitebox server")
+            )
+        };
         self.dialog = Some(Dialog {
             cloud: Some(CloudStep::ServerAddress),
-            title: "Sync server".into(),
-            body: if error.is_empty() {
-                format!(
-                    "Type your Nitebox sync server's address, with its port if it needs one, like https://sync.example.com or http://192.168.1.20:8080. Setup guide: nitebox.app/self-host. Now using: {}. Accounts are per server, so you'll sign in again on the new one.",
-                    self.account.server.as_deref().unwrap_or("the Nitebox server")
-                )
-            } else {
-                error
-            },
+            welcome,
+            title: if welcome { "Your server's address" } else { "Sync server" }.into(),
+            body,
+            error: !error.is_empty(),
             key_entry: true,
             plain_entry: true,
-            buttons: cloud_buttons(CloudStep::ServerAddress),
+            buttons: if welcome {
+                vec!["Back".into()]
+            } else {
+                cloud_buttons(CloudStep::ServerAddress)
+            },
             ..Default::default()
         });
     }
 
     /// Ask for the server's access code.
     fn cloud_server_code_dialog(&mut self, error: String) {
+        let welcome = self.cloud_welcome;
         self.dialog = Some(Dialog {
             cloud: Some(CloudStep::ServerCode),
+            welcome,
             title: "Access code".into(),
             body: if error.is_empty() {
                 format!(
-                    "If {} was set up with an access code, type it here.",
+                    "The code set on {} (NITEBOX_ACCESS_CODE). If it has none, skip this.",
                     self.cloud_server
                 )
             } else {
-                error
+                error.clone()
             },
-            error: false,
+            error: !error.is_empty(),
             key_entry: true,
-            buttons: cloud_buttons(CloudStep::ServerCode),
+            buttons: if welcome {
+                vec!["No code".into(), "Back".into()]
+            } else {
+                cloud_buttons(CloudStep::ServerCode)
+            },
             ..Default::default()
         });
     }
@@ -2700,9 +2732,15 @@ impl SettingsPage {
         self.cloud_welcome = true;
         self.dialog = Some(Dialog {
             cloud: Some(CloudStep::Welcome),
-            title: "Welcome to Nitebox".into(),
-            body: "Choose where your account syncs your library, progress and add-ons between devices. Use Nitebox's free server, or your own self-hosted server (its address, port and access code). Guest mode needs no server: everything stays on this device. This is saved here, and you can change it later in Settings > Accounts.".into(),
+            welcome: true,
+            title: "Where should Nitebox sync?".into(),
+            body: "An account keeps your library, progress and add-ons the same on all your devices, end-to-end encrypted. You choose this once. Change it any time in Settings > Accounts.".into(),
             buttons: cloud_buttons(CloudStep::Welcome),
+            notes: vec![
+                "Free and ready to go. Nothing to set up.".into(),
+                "A server you host yourself, with its address and access code.".into(),
+                "No account. Everything stays on this device.".into(),
+            ],
             ..Default::default()
         });
     }
@@ -2987,6 +3025,21 @@ impl SettingsPage {
     }
 
     pub fn cloud_failed(&mut self, message: String) {
+        if self.cloud_welcome {
+            match self.dialog.as_ref().and_then(|d| d.cloud) {
+                Some(CloudStep::ServerAddress) => return self.cloud_server_dialog(message),
+                Some(CloudStep::ServerCode) => return self.cloud_server_code_dialog(message),
+                Some(CloudStep::Welcome) => {
+                    self.welcome_dialog();
+                    if let Some(d) = self.dialog.as_mut() {
+                        d.body = message;
+                        d.error = true;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         match self.dialog.as_ref().and_then(|d| d.cloud) {
             Some(CloudStep::Email) => self.cloud_email_dialog(message),
             Some(

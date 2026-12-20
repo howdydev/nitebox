@@ -1717,6 +1717,7 @@ impl App {
                     S::Password => "Sign in",
                     S::ConfirmPassword => "Create account",
                     S::ResetConfirm => "Set password",
+                    S::ServerCode => "Connect",
                     _ => "Continue",
                 }
             } else {
@@ -1732,6 +1733,10 @@ impl App {
                 )),
             ),
             button: d.button as i32,
+            welcome: d.welcome,
+            notes: ModelRc::new(VecModel::from(
+                d.notes.iter().map(SharedString::from).collect::<Vec<_>>(),
+            )),
         });
         ui.set_settings_persistent(p.persistent);
         ui.set_settings_title(p.title().into());
@@ -5171,7 +5176,7 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
             a.notice = Some(Notice::Crash);
         }
         a.render_notice(&ui);
-        if !services.account().welcome_done && !mock {
+        if !services.account().welcome_done && services.account().is_guest() && !mock {
             // First launch: choose the sync server once.
             a.ask_profile = false;
             a.open_welcome(&ui);

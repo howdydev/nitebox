@@ -1,0 +1,266 @@
+// First launch: choose the sync server (Nitebox's, your own, or Guest
+// mode), then your server's address and access code. A full-screen page
+// drawn from the settings dialog state (SettingsDialog.welcome), so keys,
+// buttons and the text field work exactly as in the dialog. Logic in
+// src/settings_page.rs (CloudStep::Welcome / ServerAddress / ServerCode).
+//
+// Drawing cost: flat fills, one static glow, no shadows or clips; focus is
+// a ring and a small scale.
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing } from "../theme/tokens.slint";
+import { SettingsDialog, SettingsBridge } from "../theme/types.slint";
+import { Button } from "buttons.slint";
+import { Icon, BrandMark } from "icons.slint";
+
+// One choice on the first page.
+component OptionCard {
+    in property <int> index;
+    in property <string> title;
+    in property <string> note;
+    in property <bool> focused;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    property <bool> lit: root.focused || touch.has-hover;
+
+    min-height: content.preferred-height;
+
+    body := Rectangle {
+        border-radius: Radius.lg;
+        background: root.lit ? Palette.surface-hi : Palette.raised;
+        animate background { duration: Motion.base; }
+        border-width: root.focused ? FocusRing.width : 1px;
+        border-color: root.focused ? FocusRing.color : (root.primary ? Palette.accent.with-alpha(0.45) : Palette.outline);
+        transform-scale: root.focused ? 1.03 : (touch.pressed ? 0.98 : 1.0);
+        animate transform-scale { duration: Motion.base; easing: Motion.emphasized; }
+
+        content := VerticalLayout {
+            padding: Space.xl;
+            spacing: Space.md;
+            alignment: start;
+
+            HorizontalLayout {
+                alignment: start;
+                Rectangle {
+                    width: 56px * Theme.s;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: root.primary ? Palette.accent-soft : Palette.surface;
+                    if root.index == 0: BrandMark { size: parent.width * 0.62; }
+                    if root.index == 1: Icon {
+                        name: "key";
+                        size: parent.width * 0.48;
+                        color: Palette.accent;
+                    }
+                    if root.index == 2: Icon {
+                        name: "user";
+                        size: parent.width * 0.48;
+                        color: Palette.text-dim;
+                    }
+                }
+            }
+            Text {
+                text: root.title;
+                font-family: Type.family-display;
+                font-size: Type.row-title;
+                font-weight: Type.bold;
+                color: Palette.text;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.note;
+                font-family: Type.family-text;
+                font-size: Type.label;
+                color: Palette.text-dim;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        enabled: root.enabled;
+        clicked => { SettingsBridge.dialog-button(root.index); }
+    }
+}
+
+export component WelcomePage inherits Rectangle {
+    in property <SettingsDialog> dialog;
+    in-out property <string> key-text;
+    // Top of the on-screen keyboard (the window height when none is up).
+    in property <length> keyboard-top: 9999px;
+    property <bool> choosing: !root.dialog.key-entry;
+    property <bool> wide: root.width > 940px * Theme.s;
+    property <length> column: min(root.width - Space.page * 2, (root.choosing ? 1120px : 760px) * Theme.s);
+
+    background: Palette.base;
+    TouchArea { clicked => { } }
+
+    // A soft ember light at the top.
+    if !Theme.lite: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: -root.height * 0.45;
+        width: root.width * 1.2;
+        height: root.height * 0.9;
+        background: @radial-gradient(circle, #ff8c1a26 0%, #ff8c1a0d 35%, #ff8c1a00 62%);
+    }
+
+    page := VerticalLayout {
+        x: (root.width - root.column) / 2;
+        width: root.column;
+        // On TV, keep the field above the on-screen keyboard.
+        y: max(Space.xl, min((root.height - self.preferred-height) / 2, root.keyboard-top - self.preferred-height - Space.lg));
+        animate y { duration: Motion.base; easing: Motion.standard; }
+        height: self.preferred-height;
+        spacing: Space.xl;
+
+        HorizontalLayout {
+            alignment: start;
+            spacing: Space.md;
+            BrandMark { size: 44px * Theme.s; }
+            Text {
+                text: "NITEBOX";
+                vertical-alignment: center;
+                font-family: Type.family-display;
+                font-size: Type.label;
+                font-weight: Type.heavy;
+                letter-spacing: 4px * Theme.s;
+                color: Palette.text;
+            }
+        }
+
+        VerticalLayout {
+            spacing: Space.sm;
+            Text {
+                text: root.choosing ? "SET UP" : (root.dialog.plain-entry ? "YOUR SERVER" : "ACCESS CODE");
+                font-size: Type.caption;
+                font-weight: Type.bold;
+                letter-spacing: Type.tracking-wide;
+                color: Palette.accent;
+            }
+            Text {
+                text: root.dialog.title;
+                font-family: Type.family-display;
+                font-size: Type.headline;
+                font-weight: Type.heavy;
+                letter-spacing: Type.tracking-tight;
+                color: Palette.text;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.dialog.body;
+                font-family: Type.family-text;
+                font-size: Type.body;
+                color: root.dialog.error ? Palette.danger : Palette.text-dim;
+                wrap: word-wrap;
+            }
+        }
+
+        // The three choices: a row when there's room, else a column.
+        if root.choosing && root.wide: HorizontalLayout {
+            spacing: Space.lg;
+            for label[i] in root.dialog.buttons: OptionCard {
+                horizontal-stretch: 1;
+                index: i;
+                title: label;
+                note: i < root.dialog.notes.length ? root.dialog.notes[i] : "";
+                focused: i == root.dialog.button && !root.dialog.busy;
+                primary: i == 0;
+                enabled: !root.dialog.busy;
+            }
+        }
+        if root.choosing && !root.wide: VerticalLayout {
+            spacing: Space.md;
+            for label[i] in root.dialog.buttons: OptionCard {
+                index: i;
+                title: label;
+                note: i < root.dialog.notes.length ? root.dialog.notes[i] : "";
+                focused: i == root.dialog.button && !root.dialog.busy;
+                primary: i == 0;
+                enabled: !root.dialog.busy;
+            }
+        }
+
+        // Address or access code.
+        if !root.choosing: Rectangle {
+            height: Sizes.control * 1.25;
+            border-radius: self.height / 2;
+            background: Palette.surface-hi;
+            border-width: key-input.has-focus || field-scope.has-focus ? FocusRing.width : 1px;
+            border-color: root.dialog.error ? Palette.danger : (key-input.has-focus ? FocusRing.color : (field-scope.has-focus ? Palette.text-dim : Palette.outline-strong));
+            field-scope := FocusScope {
+                x: Space.xl;
+                y: 0;
+                width: parent.width - Space.xl * 2;
+                height: parent.height;
+                capture-key-pressed(event) => {
+                    if (event.text == Key.Escape) { SettingsBridge.close-dialog(); return accept; }
+                    // TV remote: Back, Up or Down leave the field (hiding the
+                    // on-screen keyboard); OK goes back in; Back again cancels.
+                    if (key-input.has-focus && (event.text == Key.Back || event.text == Key.UpArrow || event.text == Key.DownArrow)) {
+                        self.focus();
+                        return accept;
+                    }
+                    if (event.text == Key.Back) { SettingsBridge.close-dialog(); return accept; }
+                    reject
+                }
+                key-pressed(event) => {
+                    if (!key-input.has-focus && (event.text == Key.Return || event.text == "\n")) {
+                        key-input.focus();
+                        return accept;
+                    }
+                    reject
+                }
+                key-input := TextInput {
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text <=> root.key-text;
+                    single-line: true;
+                    enabled: !root.dialog.busy;
+                    input-type: root.dialog.plain-entry ? InputType.text : InputType.password;
+                    font-size: Type.body-lg;
+                    color: Palette.text;
+                    accepted => { SettingsBridge.submit-key(self.text); }
+                    init => { self.focus(); }
+                }
+                if root.key-text == "": Text {
+                    width: parent.width;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: root.dialog.plain-entry ? "https://sync.example.com or 192.168.1.20:8080" : "Access code";
+                    font-size: Type.body-lg;
+                    color: Palette.text-mute;
+                }
+            }
+        }
+
+        if !root.choosing: HorizontalLayout {
+            alignment: start;
+            spacing: Space.md;
+            if !root.dialog.busy: Button {
+                text: root.dialog.submit-label;
+                kind: "primary";
+                clicked => { SettingsBridge.submit-key(root.key-text); }
+            }
+            if !root.dialog.busy: Rectangle { width: Space.sm; }
+            for label[i] in root.dialog.buttons: Button {
+                text: label;
+                kind: "secondary";
+                clicked => { SettingsBridge.dialog-button(i); }
+            }
+            if root.dialog.busy: Text {
+                text: "Checking…";
+                font-size: Type.label;
+                color: Palette.text-mute;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.choosing && root.dialog.busy: Text {
+            text: "Setting up…";
+            font-size: Type.label;
+            color: Palette.text-mute;
+        }
+    }
+}
