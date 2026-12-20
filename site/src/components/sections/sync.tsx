@@ -44,6 +44,10 @@ export function SyncSection() {
             <Link href={site.links.privacy} className="text-ember underline-offset-4 hover:underline">
               our privacy page
             </Link>
+            . Prefer to run it yourself?{" "}
+            <Link href={site.links.selfHost} className="text-ember underline-offset-4 hover:underline">
+              Host your own sync server
+            </Link>
             .
           </p>
         </div>

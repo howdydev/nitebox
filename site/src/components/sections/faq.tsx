@@ -33,6 +33,20 @@ const faqs: { q: string; a: ReactNode }[] = [
     ),
   },
   {
+    q: "Can I host my own sync server?",
+    a: (
+      <>
+        Yes. The server is open source and runs with Docker on a home server, NAS, Raspberry Pi or VPS.
+        Follow the{" "}
+        <Link href={site.links.selfHost} className="text-ember hover:underline">
+          self-hosting guide
+        </Link>
+        , then choose &ldquo;Use my own server&rdquo; when Nitebox first opens, or later in Settings &gt;
+        Accounts &gt; Sync server.
+      </>
+    ),
+  },
+  {
     q: "Windows says “Windows protected your PC”. Is that safe?",
     a: "The installer isn't code-signed yet, so SmartScreen warns about any new app. Click More info, then Run anyway. You can check the source code and build it yourself on GitHub.",
   },
