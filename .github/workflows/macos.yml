@@ -1,10 +1,9 @@
-# macOS test builds (unsigned): one .dmg per CPU, run by hand only.
+# macOS test builds (unsigned), run by hand only.
 #   Actions > macOS test build > Run workflow
-# The .dmgs land on the "macos-test" pre-release (fixed URLs, no GitHub
+# Apple Silicon only for now (see the matrix). The .dmg lands on the "macos-test" pre-release (fixed URLs, no GitHub
 # account needed to download) and as the run's artifact. Not part of v*
 # releases yet; the in-app updater is off on macOS.
 #   https://github.com/howdydev/nitebox/releases/download/macos-test/Nitebox-macOS-AppleSilicon.dmg
-#   https://github.com/howdydev/nitebox/releases/download/macos-test/Nitebox-macOS-Intel.dmg
 # See packaging/macos/build-macos.sh.
 name: macOS test build
 
@@ -31,10 +30,12 @@ jobs:
         include:
           - runner: macos-15        # Apple Silicon, runs on macOS 15+
             name: AppleSilicon
-          - runner: macos-15-intel  # Intel, runs on macOS 15+
-            name: Intel
+          # Intel is off: Homebrew has no ready-made mpv for Intel Macs any
+          # more, so it compiles mpv and FFmpeg from source (over 3 hours).
+          # - runner: macos-15-intel
+          #   name: Intel
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
