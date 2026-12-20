@@ -5062,7 +5062,8 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
     // theirs.
     let is_phone = phone::detect();
     ui.global::<Theme>().set_phone(is_phone);
-    ui.global::<Theme>().set_tv(cfg!(target_os = "android") && !is_phone);
+    ui.global::<Theme>()
+        .set_tv(cfg!(target_os = "android") && !is_phone);
     ui.global::<HomeBridge>()
         .set_window_buttons(!cfg!(target_os = "android"));
     render_profile_badge(&ui, &services);

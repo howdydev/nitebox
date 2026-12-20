@@ -1382,7 +1382,14 @@ impl Session {
             return Vec::new();
         }
         self.adjust.zoom = want;
-        self.flash(if fill { "Zoomed to fill" } else { "Fit to screen" }.to_owned());
+        self.flash(
+            if fill {
+                "Zoomed to fill"
+            } else {
+                "Fit to screen"
+            }
+            .to_owned(),
+        );
         self.adjust
             .props()
             .into_iter()

@@ -3598,6 +3598,8 @@ mod tests {
         p.command(Command::Down);
         assert_eq!(p.section, Section::Profiles);
         p.command(Command::Down);
+        assert_eq!(p.section, Section::Appearance);
+        p.command(Command::Down);
         assert_eq!(p.section, Section::Addons);
         p.command(Command::Down);
         assert_eq!(p.section, Section::Library);

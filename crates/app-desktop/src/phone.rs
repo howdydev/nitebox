@@ -5,9 +5,9 @@
 //! phone or tablet (not a TV), so none of this touches the PC or TV apps.
 //! On a PC, `NITEBOX_PHONE=1` shows the phone layout for development.
 
-use crate::{App, AppWindow, home};
 #[cfg(target_os = "android")]
 use crate::PhoneBridge;
+use crate::{App, AppWindow, home};
 #[cfg(target_os = "android")]
 use slint::ComponentHandle;
 use std::sync::atomic::{AtomicBool, Ordering};

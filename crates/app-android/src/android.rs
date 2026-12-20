@@ -115,19 +115,31 @@ pub fn is_phone() -> bool {
             )?
             .l()?;
         if !ui.is_null() {
-            let mode = env.call_method(&ui, "getCurrentModeType", "()I", &[])?.i()?;
+            let mode = env
+                .call_method(&ui, "getCurrentModeType", "()I", &[])?
+                .i()?;
             // Configuration.UI_MODE_TYPE_TELEVISION
             if mode == 4 {
                 return Ok(false);
             }
         }
         let pm = env
-            .call_method(&context, "getPackageManager", "()Landroid/content/pm/PackageManager;", &[])?
+            .call_method(
+                &context,
+                "getPackageManager",
+                "()Landroid/content/pm/PackageManager;",
+                &[],
+            )?
             .l()?;
         let has = |env: &mut jni::JNIEnv, f: &str| -> jni::errors::Result<bool> {
             let f = env.new_string(f)?;
-            env.call_method(&pm, "hasSystemFeature", "(Ljava/lang/String;)Z", &[JValue::Object(&f)])?
-                .z()
+            env.call_method(
+                &pm,
+                "hasSystemFeature",
+                "(Ljava/lang/String;)Z",
+                &[JValue::Object(&f)],
+            )?
+            .z()
         };
         if has(&mut env, "android.software.leanback")? {
             return Ok(false);
