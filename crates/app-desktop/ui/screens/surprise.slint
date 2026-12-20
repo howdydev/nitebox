@@ -291,9 +291,13 @@ export component SurpriseScreen inherits Rectangle {
             }
         }
 
+        // The layout packs from the top (alignment: start), so stretch alone
+        // never grows this slot and the reel came out zero high. Ask for the
+        // full reel height; on short screens the layout shrinks it towards 0.
         reel-slot := Rectangle {
             vertical-stretch: 1;
             min-height: 0;
+            preferred-height: root.full-card-h * 1.22;
             max-height: root.full-card-h * 1.22;
         }
 
