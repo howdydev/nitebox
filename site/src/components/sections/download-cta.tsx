@@ -14,7 +14,7 @@ export function DownloadCta() {
               Light up your next movie night.
             </h2>
             <p className="mt-5 max-w-xl text-lg text-muted-foreground">
-              Free for Windows, Linux and Android TV. Install in a minute, no account needed.
+              Free for Windows, Linux and Android. Install in a minute, no account needed.
             </p>
             <DownloadButtons align="center" className="mt-10" />
           </div>

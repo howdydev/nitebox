@@ -51,8 +51,8 @@ const faqs: { q: string; a: ReactNode }[] = [
     a: "The installer isn't code-signed yet, so SmartScreen warns about any new app. Click More info, then Run anyway. You can check the source code and build it yourself on GitHub.",
   },
   {
-    q: "How do I install it on my Android TV?",
-    a: "Download the APK on your TV with an app like Downloader, or copy it over from your PC, then open it to install. Most TVs need the 64-bit build; older ones need the 32-bit build. After that, Nitebox updates itself from Settings > About.",
+    q: "How do I install it on my Android phone or TV?",
+    a: "Download the APK and open it to install. On a TV, type nitebox.app/tv into an app like Downloader, or copy the APK over from your PC. Phones and most TVs need the 64-bit build; Fire TV Sticks and older TVs need the 32-bit build (nitebox.app/tv32). Phones get a touch layout. After that, Nitebox updates itself from Settings > About.",
   },
   {
     q: "How do I install it on Linux?",
