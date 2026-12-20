@@ -1048,7 +1048,7 @@ impl SettingsPage {
                         "Change"
                     }
                     .into(),
-                    detail: detail.into(),
+                    detail,
                     kind: 2,
                     on: a.server.is_some(),
                 }

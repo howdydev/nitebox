@@ -341,10 +341,10 @@ impl ProfilePage {
                 COLOURS => e.edit.color = col.min(COLORS - 1) as u8,
                 KIDS => e.edit.kids = !e.edit.kids,
                 BUTTONS if e.confirm_delete => {
-                    if col == 0 {
-                        if let Some(id) = e.edit.id.clone() {
-                            return ProfilesAction::Delete(id);
-                        }
+                    if col == 0
+                        && let Some(id) = e.edit.id.clone()
+                    {
+                        return ProfilesAction::Delete(id);
                     }
                     e.confirm_delete = false;
                     e.fit();
