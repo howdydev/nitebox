@@ -9,8 +9,6 @@
 name: macOS test build
 
 on:
-  push:
-    branches: [claude/project-thread-c882kz]  # TEMP while testing Intel
   workflow_dispatch:
     inputs:
       publish:
@@ -95,7 +93,7 @@ jobs:
       # Each Mac publishes its own .dmg as soon as it is done (the Intel
       # build can take much longer).
       - name: Publish to the macos-test pre-release
-        if: inputs.publish || github.event_name == 'push'
+        if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
