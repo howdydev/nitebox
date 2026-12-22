@@ -855,6 +855,16 @@ impl App {
                 }
                 Action::SaveKey(k, value) => {
                     let store = &self.services.store;
+                    // A new Trakt app: the old one's secret doesn't fit it.
+                    if k == settings_page::ApiKey::TraktId
+                        && store.get(&k.store_key()).ok().flatten().as_deref() != Some(&value)
+                    {
+                        let secret = settings_page::ApiKey::TraktSecret;
+                        let _ = store.delete(&secret.store_key());
+                        if let Some(p) = self.settings.as_mut() {
+                            p.keys_set.remove(&secret);
+                        }
+                    }
                     let r = if value.is_empty() {
                         store.delete(&k.store_key())
                     } else {

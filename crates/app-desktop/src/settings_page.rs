@@ -246,7 +246,8 @@ impl ApiKey {
             Self::MdbList => "More ratings (Letterboxd, Trakt…)",
             Self::Fanart => "Title logos and extra artwork",
             Self::OpenSubtitles => "Find subtitles when add-ons have none",
-            Self::TraktId | Self::TraktSecret => "Needed to sign in to Trakt",
+            Self::TraktId => "Needed to sign in to Trakt",
+            Self::TraktSecret => "Only for older Trakt apps. New ones don't have one",
             Self::DiscordApp => "Needed to show what you're watching on Discord",
         }
     }
@@ -259,7 +260,7 @@ impl ApiKey {
             Self::MdbList => "https://mdblist.com/preferences/",
             Self::Fanart => "https://fanart.tv/get-an-api-key/",
             Self::OpenSubtitles => "https://www.opensubtitles.com/consumers",
-            Self::TraktId | Self::TraktSecret => "https://trakt.tv/oauth/applications/new",
+            Self::TraktId | Self::TraktSecret => "https://developer.trakt.tv/apps",
             Self::DiscordApp => "https://discord.com/developers/applications",
         }
     }
@@ -3222,8 +3223,8 @@ impl SettingsPage {
     // ---- account events -------------------------------------------------
 
     /// A service key was saved (or removed).
-    /// Returns what to do next: signing in to Trakt once both halves of
-    /// its app key are in.
+    /// Returns what to do next: signing in to Trakt once its
+    /// client ID is in.
     pub fn key_saved(&mut self, k: ApiKey, set: bool, error: Option<String>) -> Vec<Action> {
         if error.is_none() {
             if set {
@@ -3231,19 +3232,14 @@ impl SettingsPage {
             } else {
                 self.keys_set.remove(&k);
             }
-            if matches!(k, ApiKey::TraktId | ApiKey::TraktSecret) {
-                self.trakt_available = self.keys_set.contains(&ApiKey::TraktId)
-                    && self.keys_set.contains(&ApiKey::TraktSecret);
+            if k == ApiKey::TraktId {
+                self.trakt_available = set;
             }
             if k == ApiKey::DiscordApp {
                 self.discord_available = set;
             }
         }
         if self.trakt_setup && error.is_none() && set {
-            if !self.trakt_available {
-                self.trakt_key_dialog();
-                return Vec::new();
-            }
             self.trakt_setup = false;
             if !self.signed_in.contains_key(&Target::Trakt) {
                 return self.account_action(Target::Trakt);
@@ -3269,19 +3265,10 @@ impl SettingsPage {
         Vec::new()
     }
 
-    /// Ask for the next missing half of the Trakt app key.
+    /// Ask for the Trakt app's client ID.
     fn trakt_key_dialog(&mut self) {
-        let (k, body) = if !self.keys_set.contains(&ApiKey::TraktId) {
-            (
-                ApiKey::TraktId,
-                "Trakt sign-in needs a Trakt app (free, once). At the address below create an app named Nitebox, with urn:ietf:wg:oauth:2.0:oob as its redirect URI, then paste its Client ID here.",
-            )
-        } else {
-            (
-                ApiKey::TraktSecret,
-                "Now paste the app's Client Secret, from the same page.",
-            )
-        };
+        let k = ApiKey::TraktId;
+        let body = "Trakt sign-in needs a Trakt app (free, once). At the address below create an app named Nitebox, with urn:ietf:wg:oauth:2.0:oob as its redirect URI, then paste its Client ID here. There's no secret to copy.";
         self.dialog = Some(Dialog {
             api_key: Some(k),
             title: "Set up Trakt".into(),
@@ -3684,14 +3671,8 @@ mod tests {
             p.submit_key("id"),
             vec![Action::SaveKey(ApiKey::TraktId, "id".into())]
         );
-        assert!(p.key_saved(ApiKey::TraktId, true, None).is_empty());
         assert_eq!(
-            p.dialog.as_ref().unwrap().api_key,
-            Some(ApiKey::TraktSecret)
-        );
-        p.submit_key("secret");
-        assert_eq!(
-            p.key_saved(ApiKey::TraktSecret, true, None),
+            p.key_saved(ApiKey::TraktId, true, None),
             vec![Action::Account(AccountAction::Start(Target::Trakt))]
         );
         assert!(p.trakt_available);

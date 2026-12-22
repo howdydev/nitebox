@@ -7,7 +7,7 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 const MIN: i64 = 60_000;
 
 fn config(server: &MockServer) -> TraktConfig {
-    TraktConfig::new("CID", "SECRET").with_base_url(server.uri())
+    TraktConfig::new("CID", None).with_base_url(server.uri())
 }
 
 fn fresh_token() -> TraktToken {
@@ -46,9 +46,7 @@ async fn device_flow_statuses() {
     }
     Mock::given(method("POST"))
         .and(path("/oauth/device/token"))
-        .and(body_json(
-            json!({"code": "DEV", "client_id": "CID", "client_secret": "SECRET"}),
-        ))
+        .and(body_json(json!({"code": "DEV", "client_id": "CID"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "access_token": "A", "token_type": "bearer", "expires_in": 7_776_000,
             "refresh_token": "R", "scope": "public", "created_at": 1_800_000_000
@@ -75,11 +73,53 @@ async fn device_flow_statuses() {
 }
 
 #[tokio::test]
+async fn older_apps_still_send_their_secret() {
+    let server = MockServer::start().await;
+    let tokens = ResponseTemplate::new(200)
+        .set_body_json(json!({"access_token": "A", "refresh_token": "R", "expires_in": 604_800}));
+    for (p, body) in [
+        (
+            "/oauth/device/token",
+            json!({"code": "DEV", "client_id": "CID", "client_secret": "SECRET"}),
+        ),
+        (
+            "/oauth/token",
+            json!({
+                "refresh_token": "REFRESH", "client_id": "CID", "client_secret": "SECRET",
+                "redirect_uri": "urn:ietf:wg:oauth:2.0:oob", "grant_type": "refresh_token"
+            }),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(p))
+            .and(body_json(body))
+            .respond_with(tokens.clone())
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let config = TraktConfig::new("CID", Some("SECRET")).with_base_url(server.uri());
+    let auth = DeviceAuth::with_client(reqwest::Client::new(), config);
+    let code = DeviceCode {
+        device_code: "DEV".into(),
+        user_code: String::new(),
+        verification_url: String::new(),
+        expires_in: 600,
+        interval: 5,
+    };
+    auth.poll(&code).await.unwrap();
+    auth.refresh(&fresh_token()).await.unwrap();
+}
+
+#[tokio::test]
 async fn refreshes_expired_token_before_calling() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/oauth/token"))
-        .and(body_partial_json(json!({"refresh_token": "OLDR", "grant_type": "refresh_token"})))
+        .and(body_json(json!({
+            "refresh_token": "OLDR", "client_id": "CID", "grant_type": "refresh_token",
+            "redirect_uri": "urn:ietf:wg:oauth:2.0:oob"
+        })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "access_token": "NEWA", "refresh_token": "NEWR", "expires_in": 7_776_000, "created_at": 4_000_000_000i64
         })))

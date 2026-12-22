@@ -8,9 +8,10 @@
 # Never commit the real file. A missing value just turns that feature off.
 
 [trakt]
-# Create an app at https://trakt.tv/oauth/applications
+# Create an app at https://developer.trakt.tv/apps
 # (redirect URI: urn:ietf:wg:oauth:2.0:oob).
 client_id = "<your Trakt client id>"
+# Only for older Trakt apps that have a secret; new ones don't.
 client_secret = "<your Trakt client secret>"
 
 [opensubtitles]

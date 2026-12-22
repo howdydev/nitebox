@@ -7,8 +7,10 @@
 //! * [`TraktSync`]: two-way sync between Trakt and the local library.
 //!
 //! Trakt needs an application registered at
-//! <https://trakt.tv/oauth/applications> (client id and secret). The app
-//! supplies them through [`TraktConfig`]; none are bundled here.
+//! <https://developer.trakt.tv/apps>. New apps only get a client id; apps
+//! made before October 2026 may also have a secret, which is sent when
+//! known. The app supplies them through [`TraktConfig`]; none are bundled
+//! here.
 //!
 //! Since July 2026 Trakt pages the `/sync/watched/*` endpoints and only
 //! includes season progress with `extended=progress`; the client follows
@@ -27,29 +29,36 @@ pub use sync::{SyncReport, TraktSync};
 use std::time::Duration;
 
 pub const DEFAULT_BASE: &str = "https://api.trakt.tv";
+/// Every `/oauth` route lives here, the rest on [`DEFAULT_BASE`].
+pub const DEFAULT_AUTH_BASE: &str = "https://auth.trakt.tv";
 
 /// The registered Trakt application.
 #[derive(Debug, Clone)]
 pub struct TraktConfig {
     pub client_id: String,
-    pub client_secret: String,
+    /// Only older Trakt apps have one.
+    pub client_secret: Option<String>,
     pub base_url: String,
+    pub auth_url: String,
 }
 
 impl TraktConfig {
-    pub fn new(client_id: impl Into<String>, client_secret: impl Into<String>) -> Self {
+    pub fn new(client_id: impl Into<String>, client_secret: Option<&str>) -> Self {
         Self {
             client_id: client_id.into(),
-            client_secret: client_secret.into(),
+            client_secret: client_secret.map(str::to_owned),
             base_url: DEFAULT_BASE.into(),
+            auth_url: DEFAULT_AUTH_BASE.into(),
         }
     }
 
+    /// Use one server for both the API and sign-in.
     pub fn with_base_url(mut self, base: impl Into<String>) -> Self {
         let mut b = base.into();
         while b.ends_with('/') {
             b.pop();
         }
+        self.auth_url = b.clone();
         self.base_url = b;
         self
     }
