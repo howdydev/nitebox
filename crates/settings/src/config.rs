@@ -138,11 +138,12 @@ impl AppConfig {
         }
     }
 
-    /// Both halves of the Trakt app credentials.
-    pub fn trakt(&self) -> Option<(&str, &str)> {
+    /// The Trakt app's client id, and its secret if it has one (apps made
+    /// since October 2026 don't).
+    pub fn trakt(&self) -> Option<(&str, Option<&str>)> {
         Some((
             self.trakt.client_id.as_deref()?,
-            self.trakt.client_secret.as_deref()?,
+            self.trakt.client_secret.as_deref(),
         ))
     }
 
@@ -183,7 +184,7 @@ mod tests {
         .unwrap();
 
         let cfg = AppConfig::load_from(Some(&path), env(&[])).unwrap();
-        assert_eq!(cfg.trakt(), Some(("file-id", "file-secret")));
+        assert_eq!(cfg.trakt(), Some(("file-id", Some("file-secret"))));
         assert_eq!(
             cfg.opensubtitles_api_key(),
             None,
@@ -198,8 +199,16 @@ mod tests {
             ]),
         )
         .unwrap();
-        assert_eq!(cfg.trakt(), Some(("env-id", "file-secret")));
+        assert_eq!(cfg.trakt(), Some(("env-id", Some("file-secret"))));
         assert_eq!(cfg.opensubtitles_api_key(), Some("os-key"));
+    }
+
+    #[test]
+    fn trakt_needs_only_a_client_id() {
+        let cfg = AppConfig::load_from(None, env(&[(ENV_TRAKT_CLIENT_ID, "id")])).unwrap();
+        assert_eq!(cfg.trakt(), Some(("id", None)));
+        let cfg = AppConfig::load_from(None, env(&[(ENV_TRAKT_CLIENT_SECRET, "s")])).unwrap();
+        assert_eq!(cfg.trakt(), None);
     }
 
     #[test]

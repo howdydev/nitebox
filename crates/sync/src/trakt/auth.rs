@@ -69,11 +69,12 @@ impl DeviceAuth {
     async fn post(
         &self,
         path: &str,
-        body: serde_json::Value,
+        mut body: serde_json::Value,
     ) -> Result<(StatusCode, Vec<u8>), TraktError> {
+        body["client_id"] = json!(self.config.client_id);
         let resp = self
             .http
-            .post(format!("{}{}", self.config.base_url, path))
+            .post(format!("{}{}", self.config.auth_url, path))
             .header("trakt-api-version", "2")
             .header("trakt-api-key", &self.config.client_id)
             .json(&body)
@@ -83,14 +84,22 @@ impl DeviceAuth {
         Ok((status, resp.bytes().await?.to_vec()))
     }
 
+    /// [`Self::post`] with the client secret, when the app has one. Apps
+    /// without a secret leave the field out.
+    async fn post_token(
+        &self,
+        path: &str,
+        mut body: serde_json::Value,
+    ) -> Result<(StatusCode, Vec<u8>), TraktError> {
+        if let Some(secret) = &self.config.client_secret {
+            body["client_secret"] = json!(secret);
+        }
+        self.post(path, body).await
+    }
+
     /// Ask for a code to show the user.
     pub async fn start(&self) -> Result<DeviceCode, TraktError> {
-        let (status, body) = self
-            .post(
-                "/oauth/device/code",
-                json!({"client_id": self.config.client_id}),
-            )
-            .await?;
+        let (status, body) = self.post("/oauth/device/code", json!({})).await?;
         if !status.is_success() {
             return Err(api_error(status, &body));
         }
@@ -101,12 +110,10 @@ impl DeviceAuth {
     /// approves; [`TraktError::SlowDown`] means poll less often.
     pub async fn poll(&self, code: &DeviceCode) -> Result<TraktToken, TraktError> {
         let (status, body) = self
-            .post(
+            .post_token(
                 "/oauth/device/token",
                 json!({
                     "code": code.device_code,
-                    "client_id": self.config.client_id,
-                    "client_secret": self.config.client_secret,
                 }),
             )
             .await?;
@@ -143,12 +150,10 @@ impl DeviceAuth {
     /// New tokens from the refresh token.
     pub async fn refresh(&self, token: &TraktToken) -> Result<TraktToken, TraktError> {
         let (status, body) = self
-            .post(
+            .post_token(
                 "/oauth/token",
                 json!({
                     "refresh_token": token.refresh_token,
-                    "client_id": self.config.client_id,
-                    "client_secret": self.config.client_secret,
                     "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
                     "grant_type": "refresh_token",
                 }),
@@ -164,12 +169,10 @@ impl DeviceAuth {
     /// Sign out: revoke the access token.
     pub async fn revoke(&self, token: &TraktToken) -> Result<(), TraktError> {
         let (status, body) = self
-            .post(
+            .post_token(
                 "/oauth/revoke",
                 json!({
                     "token": token.access_token,
-                    "client_id": self.config.client_id,
-                    "client_secret": self.config.client_secret,
                 }),
             )
             .await?;

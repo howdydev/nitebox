@@ -9,7 +9,7 @@
 use crate::services::{Services, kind_of, provider_from_token};
 use mp_core::debrid::{alldebrid, realdebrid};
 use mp_core::settings::secrets::{Account, DebridService};
-use mp_core::sync::trakt::{DeviceAuth as TraktAuth, TraktConfig};
+use mp_core::sync::trakt::{DeviceAuth as TraktAuth, TraktConfig, TraktError};
 use std::sync::mpsc as std_mpsc;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -191,7 +191,7 @@ async fn start(services: Services, ev: std_mpsc::Sender<Event>, target: Target) 
                 return fail(
                     &ev,
                     target,
-                    "Trakt needs an app key: add the Trakt client ID and secret in Settings > API keys.",
+                    "Trakt needs an app key: add the Trakt client ID in Settings > API keys.",
                 );
             };
             let auth = TraktAuth::new(TraktConfig::new(id, secret));
@@ -211,6 +211,13 @@ async fn start(services: Services, ev: std_mpsc::Sender<Event>, target: Target) 
                     }
                     Err(e) => fail(&ev, target, format!("Couldn't save the sign-in: {e}")),
                 },
+                // Also what Trakt answers when an app still in Development
+                // is approved from an account it doesn't list.
+                Err(TraktError::AuthorizationDenied) => fail(
+                    &ev,
+                    target,
+                    "Trakt refused the sign-in. Use the Trakt account that made the app, or add this account to the app on developer.trakt.tv.",
+                ),
                 Err(e) => fail(&ev, target, format!("Sign-in didn't complete: {e}")),
             }
         }

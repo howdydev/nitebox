@@ -206,14 +206,20 @@ impl Services {
                 *slot = Some(v.to_owned());
             }
         };
-        builtin(
-            &mut config.trakt.client_id,
-            option_env!("NITEBOX_TRAKT_CLIENT_ID").or(option_env!("ARDEO_TRAKT_CLIENT_ID")),
-        );
-        builtin(
-            &mut config.trakt.client_secret,
-            option_env!("NITEBOX_TRAKT_CLIENT_SECRET").or(option_env!("ARDEO_TRAKT_CLIENT_SECRET")),
-        );
+        // The built-in secret belongs to the built-in id, never to one the
+        // user typed.
+        if config.trakt.client_id.is_none() {
+            config.trakt.client_secret = None;
+            builtin(
+                &mut config.trakt.client_id,
+                option_env!("NITEBOX_TRAKT_CLIENT_ID").or(option_env!("ARDEO_TRAKT_CLIENT_ID")),
+            );
+            builtin(
+                &mut config.trakt.client_secret,
+                option_env!("NITEBOX_TRAKT_CLIENT_SECRET")
+                    .or(option_env!("ARDEO_TRAKT_CLIENT_SECRET")),
+            );
+        }
         config
     }
 
