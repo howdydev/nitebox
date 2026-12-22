@@ -34,6 +34,7 @@ mod perf;
 mod phone;
 mod playback;
 mod profiles;
+mod reviews;
 mod search;
 mod seek_preview;
 mod sentry;
@@ -2045,6 +2046,11 @@ impl App {
                     type_: type_.clone(),
                     id: id.clone(),
                 });
+                let _ = tx.send(Request::Reviews {
+                    item,
+                    type_: type_.clone(),
+                    id: id.clone(),
+                });
                 let _ = tx.send(Request::Meta {
                     item,
                     type_: type_.clone(),
@@ -2065,6 +2071,7 @@ impl App {
                 d.set_episodes(detail::sample_episodes(&it));
                 let ep = d.selected_episode().map(|e| (e.season, e.number));
                 d.set_streams(Ok(detail::sample_streams(item, ep)));
+                d.set_reviews(reviews::samples());
             }
         }
         self.detail = Some(d);
@@ -2642,6 +2649,7 @@ impl App {
             Event::EnrichNone { item } if item == d.item => {
                 d.extras_done = true;
             }
+            Event::Reviews { item, reviews } if item == d.item => d.set_reviews(reviews),
             Event::ExtraArt { item, slot, image } if item == d.item => {
                 self.extras_art
                     .insert(slot, slint::Image::from_rgba8(image));
@@ -2854,6 +2862,7 @@ impl App {
         view.cast = models::keep(&old.cast, view.cast);
         view.trailers = models::keep(&old.trailers, view.trailers);
         view.similar = models::keep(&old.similar, view.similar);
+        view.reviews = models::keep(&old.reviews, view.reviews);
         ui.set_detail(view);
         if self.menu.is_none() {
             set_focus(ui, FocusScopeId::Detail, d.focused(), true);
@@ -4694,6 +4703,7 @@ impl App {
             | Event::Thumb { .. }
             | Event::Enriched { .. }
             | Event::EnrichNone { .. }
+            | Event::Reviews { .. }
             | Event::ExtraArt { .. }) => self.detail_event(ui, ev),
             ev @ (Event::SearchStarted { .. }
             | Event::Search { .. }

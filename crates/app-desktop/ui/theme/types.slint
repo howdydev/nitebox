@@ -165,6 +165,17 @@ export struct PersonData {
     initials: string,
 }
 
+// A community review. The card shows the excerpt; a spoiler has none, and
+// says so instead until it is opened.
+export struct ReviewData {
+    author: string,
+    initials: string,
+    rating: string,            // "8/10", or "" without one
+    footer: string,            // "Trakt · 42 likes · 2 March 2024"
+    excerpt: string,
+    spoiler: bool,
+}
+
 // Everything the detail page shows.
 export struct DetailView {
     open: bool,
@@ -208,7 +219,14 @@ export struct DetailView {
     cast: [PersonData],
     trailers: [CardData],
     similar: [CardData],
-    // First lane after the episodes: cast, then trailers, then similar.
+    reviews: [ReviewData],
+    // The review open in the reader, and a counter of Down minus Up presses
+    // that scrolls it.
+    review-open: bool,
+    review: ReviewData,
+    review-text: string,
+    review-nudge: int,
+    // First lane after the episodes: cast, trailers, similar, then reviews.
     extras-lane: int,
     // Source picker modal (Play, or picking an episode).
     picker-open: bool,

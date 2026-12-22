@@ -163,7 +163,7 @@ fn enabled() -> bool {
 
 /// The server in use (as for cloud sync), without the services handle,
 /// with a self-hosted server's access code in the path.
-fn server(services: Option<&crate::services::Services>) -> String {
+pub fn server(services: Option<&crate::services::Services>) -> String {
     match services {
         Some(s) => mp_cloud::catalog_base(
             &crate::cloud::server_url(s),

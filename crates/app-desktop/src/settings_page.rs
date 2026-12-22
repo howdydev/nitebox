@@ -1330,9 +1330,14 @@ impl SettingsPage {
             }
             RowId::Credits => RowView {
                 section,
-                label: "Movie and series data from TMDB".into(),
+                label: "Movie and series data from TMDB, reviews from Trakt and TMDB".into(),
                 value: String::new(),
-                detail: crate::builtin::TMDB_NOTICE.into(),
+                detail: format!(
+                    "{}. {}.",
+                    crate::builtin::TMDB_NOTICE,
+                    crate::reviews::TRAKT_NOTICE
+                )
+                .into(),
                 kind: 3,
                 on: false,
             },

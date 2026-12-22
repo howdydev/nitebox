@@ -49,7 +49,7 @@ const PAGE: &str = r#"<!DOCTYPE html>
 <body>
 <main>
 <h1>Nitebox privacy</h1>
-<p class="muted">Last updated 18 December 2026</p>
+<p class="muted">Last updated 22 December 2026</p>
 
 <p>Nitebox is a free, open-source media app made by one developer as a hobby project. This page explains, in plain terms, what the optional Nitebox cloud sync service stores and how to delete it. The app's source code, including this server, is public on <a href="https://github.com/howdydev/nitebox">GitHub</a>, so you can check everything said here.</p>
 
@@ -65,8 +65,8 @@ const PAGE: &str = r#"<!DOCTYPE html>
   <li><strong>Short-lived security records.</strong> Password reset codes and TV sign-in codes are stored hashed and expire after a few minutes. To slow down guessing, the server keeps a count of wrong TV codes per IP address for about 10 minutes, then deletes it.</li>
 </ul>
 
-<h2>The built-in movie and series catalog</h2>
-<p>The server fetches movie and series information from <a href="https://www.themoviedb.org/">TMDB</a> and caches it. The cache holds only TMDB's public data, nothing about you, and the server doesn't attach your account to these requests. Posters and pictures load straight from TMDB's image servers, so TMDB sees your IP address when they load. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+<h2>The built-in catalog and reviews</h2>
+<p>The server fetches movie and series information from <a href="https://www.themoviedb.org/">TMDB</a> and public reviews from TMDB and <a href="https://trakt.tv/">Trakt</a>, and caches them. The cache holds only this public data, nothing about you, and the server doesn't attach your account to these requests. Posters and pictures load straight from TMDB's image servers, so TMDB sees your IP address when they load. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
 
 <h2>Services we use</h2>
 <ul>

@@ -1,0 +1,383 @@
+// Community reviews on the title page: a row of cards, and the reader that
+// opens over the page with the whole review. Shared by the PC / TV and the
+// phone layouts.
+
+import { Palette, Type, Space, Radius, Sizes, Motion, Theme, FocusRing, Elevation } from "../theme/tokens.slint";
+import { DetailView, ReviewData, FocusState, FocusScopeId } from "../theme/types.slint";
+import { FocusRingFrame } from "focus-ring.slint";
+import { IconButton } from "buttons.slint";
+import { Icon } from "icons.slint";
+
+export global ReviewMetrics {
+    out property <length> card-w: Theme.phone ? min(300px, Theme.window-width * 0.8) : max(330px, 560px * Theme.s);
+    out property <length> gap: Theme.phone ? 12px : Sizes.card-gap;
+    out property <length> pad: Theme.phone ? 14px : max(14px, Space.lg);
+    out property <length> avatar: Theme.phone ? 34px : max(32px, 52px * Theme.s);
+    out property <int> lines: 5;
+    out property <length> text-h: Type.label * 1.45 * self.lines;
+    out property <length> footer-h: Type.caption * 1.5;
+    out property <length> card-h: self.pad * 2 + self.avatar + Space.md * 2 + self.text-h + self.footer-h;
+    out property <length> title-h: Type.row-title * 1.45;
+    out property <length> row-h: self.title-h + Space.lg + self.card-h + Sizes.card-bleed;
+}
+
+// Round initials, the author and (when given) the score.
+component ReviewHead {
+    in property <ReviewData> data;
+    in property <length> avatar: ReviewMetrics.avatar;
+    height: self.avatar;
+    HorizontalLayout {
+        spacing: max(10px, Space.sm);
+        Rectangle {
+            width: root.avatar;
+            height: root.avatar;
+            border-radius: self.width / 2;
+            background: Palette.surface-hi;
+            Text {
+                text: root.data.initials;
+                font-family: Type.family-display;
+                font-size: Type.caption;
+                font-weight: Type.bold;
+                color: Palette.text-dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.data.author;
+            font-size: Type.label;
+            font-weight: Type.semibold;
+            color: Palette.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.data.rating != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: score.preferred-width + max(16px, Space.sm * 2);
+                height: score.preferred-height + max(6px, Space.xxs * 2);
+                border-radius: self.height / 2;
+                background: Palette.accent-soft;
+                score := Text {
+                    text: root.data.rating;
+                    font-family: Type.family-display;
+                    font-size: Type.caption;
+                    font-weight: Type.bold;
+                    color: Palette.accent;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+component ReviewCard {
+    in property <ReviewData> data;
+    in property <bool> focused;
+    callback clicked();
+    callback hovered();
+    callback pointer-moved();
+    width: ReviewMetrics.card-w;
+    height: ReviewMetrics.card-h;
+
+    Rectangle {
+        border-radius: Radius.md;
+        background: root.focused || touch.pressed ? Palette.surface-hi : (touch.has-hover ? Palette.surface : Palette.raised);
+        border-width: 1px;
+        border-color: root.focused ? Palette.outline-strong : Palette.outline;
+        animate background { duration: Motion.fast; }
+
+        ReviewHead {
+            x: ReviewMetrics.pad;
+            y: ReviewMetrics.pad;
+            width: parent.width - ReviewMetrics.pad * 2;
+            data: root.data;
+        }
+        body := Rectangle {
+            x: ReviewMetrics.pad;
+            y: ReviewMetrics.pad + ReviewMetrics.avatar + Space.md;
+            width: parent.width - ReviewMetrics.pad * 2;
+            height: ReviewMetrics.text-h;
+            if !root.data.spoiler: Text {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                text: root.data.excerpt;
+                font-family: Type.family-text;
+                font-size: Type.label;
+                color: Palette.text-dim;
+                wrap: word-wrap;
+                max-lines: ReviewMetrics.lines;
+                overflow: elide;
+            }
+            // The text itself isn't here: opening the card is the choice
+            // to read it.
+            if root.data.spoiler: Rectangle {
+                border-radius: Radius.sm;
+                background: #ffffff0a;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: max(4px, Space.xs);
+                    HorizontalLayout {
+                        alignment: center;
+                        Icon {
+                            name: "eye";
+                            size: max(20px, 34px * Theme.s);
+                            color: Palette.text-mute;
+                        }
+                    }
+                    Text {
+                        text: "Contains spoilers";
+                        font-size: Type.label;
+                        font-weight: Type.semibold;
+                        color: Palette.text;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "Open to read";
+                        font-size: Type.caption;
+                        color: Palette.text-mute;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+        Text {
+            x: ReviewMetrics.pad;
+            y: parent.height - ReviewMetrics.pad - self.height;
+            width: parent.width - ReviewMetrics.pad * 2;
+            height: ReviewMetrics.footer-h;
+            text: root.data.footer;
+            font-size: Type.caption;
+            color: Palette.text-mute;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        FocusRingFrame {
+            shown: root.focused && !Theme.phone;
+            target-width: parent.width;
+            target-height: parent.height;
+            radius: parent.border-radius;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.move) {
+                root.pointer-moved();
+                if (FocusState.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y) && !root.focused) { root.hovered(); }
+            }
+        }
+    }
+}
+
+// "Reviews", then the cards. Mouse: arrows at the edges, Shift+wheel or a
+// sideways swipe. Keys and remote: the focused card is kept in view. Hover
+// never scrolls.
+export component ReviewRow {
+    in property <[ReviewData]> reviews;
+    in property <int> lane;
+    in property <length> page-margin: Space.page;
+
+    property <bool> active: FocusState.base-scope == FocusScopeId.detail && FocusState.base-lane == root.lane;
+    property <int> focused-index: FocusState.active && root.active ? FocusState.base-col : -1;
+    property <length> stride: ReviewMetrics.card-w + ReviewMetrics.gap;
+    property <length> content-w: root.page-margin * 2 + root.reviews.length * root.stride - ReviewMetrics.gap;
+    property <length> max-scroll: max(0px, root.content-w - flick.width);
+    height: ReviewMetrics.row-h;
+
+    function keep-focus-visible() {
+        if (root.focused-index < 0) { return; }
+        let left = root.page-margin + root.focused-index * root.stride;
+        let scroll = -flick.content-x;
+        let wanted = left - scroll < root.page-margin ? left - root.page-margin
+            : (left + ReviewMetrics.card-w - scroll > flick.width - root.page-margin ? left + ReviewMetrics.card-w - flick.width + root.page-margin : scroll);
+        flick.content-x = -clamp(wanted, 0px, root.max-scroll);
+    }
+    property <int> seq: FocusState.key-seq;
+    changed seq => { root.keep-focus-visible(); }
+    function page-by(dir: int) {
+        let cards = max(1, floor((flick.width - root.page-margin * 2 + ReviewMetrics.gap) / root.stride));
+        flick.content-x = clamp(flick.content-x - dir * cards * root.stride, -root.max-scroll, 0px);
+    }
+
+    Text {
+        x: root.page-margin;
+        y: 0;
+        height: ReviewMetrics.title-h;
+        text: "Reviews";
+        font-family: Type.family-display;
+        font-size: Type.row-title;
+        font-weight: Theme.phone ? Type.bold : Type.semibold;
+        color: root.active || Theme.phone ? Palette.text : Palette.text-dim;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        y: flick.y;
+        height: flick.height;
+        scroll-event(e) => {
+            let dx = abs(e.delta-x) > abs(e.delta-y) ? e.delta-x : (e.modifiers.shift ? e.delta-y : 0);
+            if (dx == 0) { return reject; }
+            flick.content-x = clamp(flick.content-x + dx, -root.max-scroll, 0px);
+            accept
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.move) { FocusState.hover-lane = root.lane; }
+        }
+    }
+    flick := Flickable {
+        // A finger swipes it on phones; elsewhere see above.
+        interactive: Theme.phone;
+        y: ReviewMetrics.title-h + Space.lg - Sizes.card-bleed;
+        height: ReviewMetrics.card-h + Sizes.card-bleed * 2;
+        content-width: root.content-w;
+        content-height: self.height;
+        animate content-x { duration: Theme.phone ? 0ms : Motion.slow; easing: Motion.emphasized; }
+        for r[i] in root.reviews: ReviewCard {
+            x: root.page-margin + i * root.stride;
+            y: Sizes.card-bleed;
+            data: r;
+            focused: i == root.focused-index;
+            pointer-moved => { FocusState.hover-lane = root.lane; }
+            hovered => { FocusState.hover(FocusScopeId.detail, root.lane, i); }
+            clicked => { FocusState.activate(FocusScopeId.detail, root.lane, i); }
+        }
+    }
+    for side[k] in (Theme.phone ? 0 : 2): Rectangle {
+        property <bool> show: FocusState.hover-lane == root.lane
+            && (k == 0 ? flick.content-x < -1px : flick.content-x > -root.max-scroll + 1px);
+        x: k == 0 ? 0 : root.width - self.width;
+        y: flick.y + Sizes.card-bleed;
+        width: root.page-margin - Space.xs;
+        height: ReviewMetrics.card-h;
+        background: k == 0
+            ? @linear-gradient(90deg, Palette.base.with-alpha(0.9) 0%, Palette.base.with-alpha(0.63) 100%)
+            : @linear-gradient(270deg, Palette.base.with-alpha(0.9) 0%, Palette.base.with-alpha(0.63) 100%);
+        opacity: self.show ? 1 : 0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: Motion.fast; }
+        Icon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            name: k == 0 ? "chevron-left" : "chevron-right";
+            size: max(24px, 44px * Theme.s) * (arrow.has-hover ? 1.2 : 1);
+            animate size { duration: Motion.fast; }
+            color: Palette.text;
+            stroke: max(2px, 3.5px * Theme.s);
+        }
+        arrow := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.page-by(k == 0 ? -1 : 1); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.move) { FocusState.hover-lane = root.lane; }
+            }
+        }
+    }
+}
+
+// The whole review, over the page. Up / Down, the wheel or a finger scroll
+// it; Back, OK, the close button or a click outside closes it.
+export component ReviewReader inherits Rectangle {
+    in property <DetailView> view;
+    property <length> pad: Theme.phone ? 18px : max(18px, Space.xl);
+    property <length> avatar: Theme.phone ? 40px : max(38px, 64px * Theme.s);
+    property <length> head-h: max(root.avatar, Sizes.control-sm);
+    property <length> foot-h: ReviewMetrics.footer-h;
+    property <length> gap: max(12px, Space.lg);
+
+    visible: root.view.review-open;
+
+    property <int> nudge: root.view.review-nudge;
+    property <int> last-nudge: 0;
+    changed nudge => {
+        let steps = root.nudge - root.last-nudge;
+        root.last-nudge = root.nudge;
+        flick.content-y = clamp(flick.content-y - steps * flick.height * 0.4, min(0px, flick.height - flick.content-height), 0px);
+    }
+    property <bool> open: root.view.review-open;
+    changed open => { flick.content-y = 0; }
+
+    function close() { FocusState.activate(FocusScopeId.detail, 999, 0); }
+
+    // Scrim: the wheel never reaches the page.
+    Rectangle { background: #000000b8; }
+    TouchArea {
+        clicked => { root.close(); }
+        scroll-event(e) => { accept }
+    }
+    panel := Rectangle {
+        width: min(root.width - (Theme.phone ? 24px : Space.xl * 2), max(560px, 1040px * Theme.s));
+        height: min(root.height - (Theme.phone ? Theme.inset-top + Theme.inset-bottom + 48px : Space.xxl * 2),
+            root.pad * 2 + root.head-h + root.foot-h + root.gap * 2 + words.preferred-height);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Radius.lg;
+        background: Palette.raised;
+        border-width: 1px;
+        border-color: Palette.outline-strong;
+        drop-shadow-blur: root.view.review-open ? Elevation.e3-blur : 0px;
+        drop-shadow-offset-y: Elevation.e3-y;
+        drop-shadow-color: root.view.review-open ? Elevation.e3-color : transparent;
+
+        // Clicks on the panel don't close it.
+        TouchArea { scroll-event(e) => { accept } }
+
+        ReviewHead {
+            x: root.pad;
+            y: root.pad + (root.head-h - self.height) / 2;
+            width: parent.width - root.pad * 2 - Sizes.control-sm - Space.md;
+            avatar: root.avatar;
+            data: root.view.review;
+        }
+        IconButton {
+            x: parent.width - root.pad - self.width;
+            y: root.pad + (root.head-h - self.height) / 2;
+            icon: "close";
+            diameter: Sizes.control-sm;
+            icon-size: Sizes.icon-sm;
+            clicked => { root.close(); }
+        }
+        flick := Flickable {
+            x: root.pad;
+            y: root.pad + root.head-h + root.gap;
+            width: parent.width - root.pad * 2;
+            height: parent.height - self.y - root.gap - root.foot-h - root.pad;
+            content-width: self.width;
+            content-height: words.preferred-height;
+            words := Text {
+                x: 0;
+                y: 0;
+                width: flick.width;
+                height: self.preferred-height;
+                text: root.view.review-text;
+                font-family: Type.family-text;
+                font-size: Type.body;
+                color: Palette.text;
+                wrap: word-wrap;
+            }
+        }
+        // There is more below.
+        Rectangle {
+            x: root.pad;
+            y: flick.y + flick.height - self.height;
+            width: flick.width;
+            height: Type.body * 1.6;
+            visible: flick.content-y > flick.height - flick.content-height + 2px;
+            background: @linear-gradient(180deg, Palette.raised.with-alpha(0.0) 0%, Palette.raised 100%);
+        }
+        Text {
+            x: root.pad;
+            y: parent.height - root.pad - self.height;
+            width: parent.width - root.pad * 2;
+            height: root.foot-h;
+            text: root.view.review.footer;
+            font-size: Type.caption;
+            color: Palette.text-mute;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}

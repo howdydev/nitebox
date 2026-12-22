@@ -94,6 +94,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/crash", post(crash_send))
         .route("/v1/crash/{code}", get(crash_get))
         .merge(crate::tmdb::router())
+        .merge(crate::reviews::router())
         .merge(crate::privacy::router())
         .layer(DefaultBodyLimit::max(MAX_BLOB + 1024))
         .with_state(state)

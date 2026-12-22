@@ -10,6 +10,7 @@ import { Tag } from "../components/backdrop.slint";
 import { Icon } from "../components/icons.slint";
 import { FocusRingFrame } from "../components/focus-ring.slint";
 import { RatingBadge, PersonRow, PersonMetrics } from "../components/extras.slint";
+import { ReviewRow, ReviewReader, ReviewMetrics } from "../components/reviews.slint";
 import { Skeleton, SkeletonText, SkeletonCards } from "../components/skeleton.slint";
 
 // Three softly pulsing dots.
@@ -265,10 +266,11 @@ export component DetailScreen inherits Rectangle {
     out property <int> seasons-lane: 2;
     out property <int> episodes-lane: 3;
     out property <int> streams-lane: 4;
-    // Cast, trailers and "More like this" follow the streams.
+    // Cast, trailers, "More like this" and reviews follow the streams.
     property <int> cast-lane: root.view.extras-lane;
     property <int> trailers-lane: root.view.extras-lane + 1;
     property <int> similar-lane: root.view.extras-lane + 2;
+    property <int> reviews-lane: root.view.extras-lane + 3;
 
     background: Palette.base;
     opacity: root.view.open ? 1 : 0;
@@ -289,6 +291,7 @@ export component DetailScreen inherits Rectangle {
             : root.lane == root.cast-lane && root.view.cast.length > 0 ? min(root.max-scroll, extras.y + cast-row.y - root.extras-top)
             : root.lane == root.trailers-lane && root.view.trailers.length > 0 ? min(root.max-scroll, extras.y + trailers-row.y - root.extras-top)
             : root.lane == root.similar-lane && root.view.similar.length > 0 ? min(root.max-scroll, extras.y + similar-row.y - root.extras-top)
+            : root.lane == root.reviews-lane && root.view.reviews.length > 0 ? min(root.max-scroll, extras.y + reviews-row.y - root.extras-top)
             : root.scroll;
     }
     property <int> seq: FocusState.key-seq;
@@ -608,6 +611,15 @@ export component DetailScreen inherits Rectangle {
                     data: { title: "More like this", landscape: false, items: root.view.similar, posters-before: 0, landscapes-before: 0 };
                 }
             }
+            reviews-row := Rectangle {
+                height: root.view.reviews.length > 0 ? ReviewMetrics.row-h : 0;
+                visible: root.view.reviews.length > 0;
+                ReviewRow {
+                    width: parent.width;
+                    reviews: root.view.reviews;
+                    lane: root.reviews-lane;
+                }
+            }
         }
 
         col-end := Rectangle {
@@ -897,5 +909,12 @@ export component DetailScreen inherits Rectangle {
                 }
             }
         }
+    }
+
+    // One review in full, over everything.
+    ReviewReader {
+        width: root.width;
+        height: root.height;
+        view: root.view;
     }
 }

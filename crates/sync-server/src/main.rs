@@ -18,6 +18,8 @@
 //!   sender; its domain must be verified in Resend.
 //! - `TMDB_API_KEY` (optional): turns on the built-in Nitebox catalog
 //!   (`/tmdb/...`, see `tmdb.rs`).
+//! - `TRAKT_CLIENT_ID` (optional): a Trakt app's Client ID; adds Trakt
+//!   comments to the reviews on title pages (see `reviews.rs`).
 //! - `NITEBOX_ACCESS_CODE` (optional): only apps that know this code can
 //!   use the server (see `access.rs`). For private self-hosted servers.
 //! - `NITEBOX_SIGNUPS` (optional, `open` or `closed`, default `open`):
@@ -29,6 +31,7 @@ mod access;
 mod api;
 mod mail;
 mod privacy;
+mod reviews;
 mod tmdb;
 
 use std::sync::Arc;
@@ -36,14 +39,15 @@ use std::sync::Arc;
 use anyhow::Context;
 use axum::ServiceExt;
 use axum::extract::Request;
-use tower::Layer;
 use sqlx::postgres::PgPoolOptions;
+use tower::Layer;
 
 #[derive(Clone)]
 pub struct AppState {
     pub db: sqlx::PgPool,
     pub mail: Arc<mail::Mailer>,
     pub tmdb: Arc<tmdb::Tmdb>,
+    pub trakt: Arc<reviews::Trakt>,
     pub access: Arc<access::Access>,
 }
 
@@ -71,6 +75,7 @@ async fn main() -> anyhow::Result<()> {
         db: db.clone(),
         mail: Arc::new(mail::Mailer::from_env()),
         tmdb: Arc::new(tmdb::Tmdb::from_env()),
+        trakt: Arc::new(reviews::Trakt::from_env()),
         access: Arc::new(access::Access::from_env()),
     };
     tokio::spawn(api::cleanup_loop(db));
@@ -82,8 +87,8 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
     tracing::info!(port, "nitebox-sync listening");
     // The access check runs before routing, so it can strip `/k/<code>/`.
-    let app = axum::middleware::from_fn_with_state(state.clone(), access::gate)
-        .layer(api::router(state));
+    let app =
+        axum::middleware::from_fn_with_state(state.clone(), access::gate).layer(api::router(state));
     axum::serve(listener, ServiceExt::<Request>::into_make_service(app))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

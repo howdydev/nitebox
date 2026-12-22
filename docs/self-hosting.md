@@ -43,7 +43,8 @@ with the same account.
 | `NITEBOX_ACCESS_CODE` | Only apps with this code can use the server. |
 | `NITEBOX_SIGNUPS` | `open` (default) or `closed` to stop new accounts. |
 | `PORT` | Port on the machine (default 8080). |
-| `TMDB_API_KEY` | Turns on the built-in catalog. |
+| `TMDB_API_KEY` | Turns on the built-in catalog, and TMDB reviews. |
+| `TRAKT_CLIENT_ID` | Adds Trakt comments to the reviews. The Client ID of your own Trakt app. |
 | `RESEND_API_KEY`, `MAIL_FROM` | Email password reset codes through [Resend](https://resend.com). Without them, codes show in `docker compose logs nitebox`. |
 
 ## Outside your home

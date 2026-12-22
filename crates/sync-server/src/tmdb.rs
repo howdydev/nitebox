@@ -47,18 +47,18 @@ const LANGUAGE: &str = "en-US";
 /// Titles per catalog page (one TMDB page).
 const PAGE: usize = 20;
 
-const HOUR: i64 = 3600;
+pub(crate) const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
 /// Lists change during the day.
 const LIST_TTL: i64 = 6 * HOUR;
-const DETAILS_TTL: i64 = DAY;
+pub(crate) const DETAILS_TTL: i64 = DAY;
 /// TMDB id <-> IMDb id rarely changes.
-const IDS_TTL: i64 = 30 * DAY;
+pub(crate) const IDS_TTL: i64 = 30 * DAY;
 /// Rows older than this are deleted by [`cleanup`].
 const KEEP: i64 = 60 * DAY;
 
 pub struct Tmdb {
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     key: Option<String>,
 }
 
@@ -112,7 +112,7 @@ pub async fn cleanup(db: &sqlx::PgPool, now: i64) {
 // ---------- errors ----------
 
 #[derive(Debug)]
-enum Error {
+pub(crate) enum Error {
     NoKey,
     NotFound,
     BadRequest,
@@ -134,7 +134,7 @@ impl IntoResponse for Error {
     }
 }
 
-type Result<T> = std::result::Result<T, Error>;
+pub(crate) type Result<T> = std::result::Result<T, Error>;
 
 fn with_headers(mut r: Response, max_age: i64) -> Response {
     let h = r.headers_mut();
@@ -154,13 +154,13 @@ fn json_response(body: Value, max_age: i64) -> Response {
 
 // ---------- cached TMDB requests ----------
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-async fn cache_get(db: &sqlx::PgPool, key: &str) -> Option<(Value, i64)> {
+pub(crate) async fn cache_get(db: &sqlx::PgPool, key: &str) -> Option<(Value, i64)> {
     let row: Option<(String, i64)> =
         sqlx::query_as("SELECT body, fetched_at FROM tmdb_cache WHERE key = $1")
             .bind(key)
@@ -173,7 +173,7 @@ async fn cache_get(db: &sqlx::PgPool, key: &str) -> Option<(Value, i64)> {
     serde_json::from_str(&body).ok().map(|v| (v, at))
 }
 
-async fn cache_put(db: &sqlx::PgPool, key: &str, body: &Value) {
+pub(crate) async fn cache_put(db: &sqlx::PgPool, key: &str, body: &Value) {
     let r = sqlx::query(
         "INSERT INTO tmdb_cache (key, body, fetched_at) VALUES ($1, $2, $3)
          ON CONFLICT (key) DO UPDATE SET body = EXCLUDED.body, fetched_at = EXCLUDED.fetched_at",
@@ -190,7 +190,12 @@ async fn cache_put(db: &sqlx::PgPool, key: &str, body: &Value) {
 
 /// `GET {API}{path}?{params}`, cached for `ttl` seconds; a stale answer is
 /// used when TMDB fails.
-async fn tmdb(s: &AppState, path: &str, params: &[(&str, &str)], ttl: i64) -> Result<Value> {
+pub(crate) async fn tmdb(
+    s: &AppState,
+    path: &str,
+    params: &[(&str, &str)],
+    ttl: i64,
+) -> Result<Value> {
     let Some(key) = s.tmdb.key.as_deref() else {
         return Err(Error::NoKey);
     };
@@ -270,7 +275,7 @@ where
 // ---------- types, genres ----------
 
 /// Stremio type -> TMDB media type.
-fn media(type_: &str) -> Result<&'static str> {
+pub(crate) fn media(type_: &str) -> Result<&'static str> {
     match type_ {
         "movie" => Ok("movie"),
         "series" => Ok("tv"),
@@ -476,7 +481,7 @@ async fn catalog_extra(
     )
 }
 
-fn respond(r: Result<Value>, max_age: i64) -> Response {
+pub(crate) fn respond(r: Result<Value>, max_age: i64) -> Response {
     match r {
         Ok(mut v) => {
             v["cacheMaxAge"] = json!(max_age);

@@ -9,6 +9,7 @@ import { Icon } from "../components/icons.slint";
 import { Tag } from "../components/backdrop.slint";
 import { RatingBadge } from "../components/extras.slint";
 import { ProgressBar } from "../components/cards.slint";
+import { ReviewRow, ReviewReader } from "../components/reviews.slint";
 import { Skeleton, SkeletonText } from "../components/skeleton.slint";
 import { PhoneMetrics, PhoneRow, PhoneChip, PhoneIconButton, PhoneButton, PhoneAction, Tappable } from "parts.slint";
 
@@ -551,6 +552,14 @@ export component PhoneDetail inherits Rectangle {
                     data: { title: "More like this", landscape: false, items: root.view.similar };
                 }
             }
+            if root.view.reviews.length > 0: VerticalLayout {
+                padding-top: PhoneMetrics.row-gap;
+                ReviewRow {
+                    reviews: root.view.reviews;
+                    lane: root.view.extras-lane + 3;
+                    page-margin: PhoneMetrics.margin;
+                }
+            }
         }
     }
 
@@ -735,5 +744,11 @@ export component PhoneDetail inherits Rectangle {
         }
         property <bool> open: root.view.picker-open;
         changed open => { list.content-y = 0; }
+    }
+
+    ReviewReader {
+        width: root.width;
+        height: root.height;
+        view: root.view;
     }
 }

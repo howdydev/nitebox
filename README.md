@@ -21,6 +21,8 @@ remote or a gamepad, and a touch layout on phones.
   subtitle tracks, skip intro and continue watching.
 - Optional Trakt sync, OpenSubtitles, and TMDB / OMDb / MDBList / Fanart.tv
   metadata with your own free keys.
+- Community reviews on title pages, from Trakt and TMDB. Nitebox uses Trakt
+  but is not endorsed or certified by Trakt.
 - Optional free account to sync between devices, end-to-end encrypted, on
   our server or [your own](docs/self-hosting.md). Guest mode needs none.
 - In-app updates from GitHub Releases. No telemetry.

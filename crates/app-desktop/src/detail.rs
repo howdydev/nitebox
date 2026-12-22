@@ -13,7 +13,9 @@
 //! * [`LANE_EPISODES`]: episode cards (series only). Activating one selects
 //!   it and loads its streams.
 //! * After the episodes ([`Detail::extras_base`]): cast, trailers and "More
-//!   like this", from the optional metadata providers (mp-meta).
+//!   like this", from the optional metadata providers (mp-meta), then
+//!   community reviews. Activating a review opens it in a reader over the
+//!   page: Up / Down scroll it, Back or Activate closes it.
 //!
 //! Sources are not on the page: Play (or picking an episode) opens the
 //! source picker, a modal over the page. While it is open, Up / Down move
@@ -70,7 +72,9 @@ pub const ACTIONS: usize = 3;
 pub const EXTRA_CAST: usize = 0;
 pub const EXTRA_TRAILERS: usize = 1;
 pub const EXTRA_SIMILAR: usize = 2;
-pub const EXTRA_ROWS: usize = 3;
+/// Last, so reviews arriving late don't move anything.
+pub const EXTRA_REVIEWS: usize = 3;
+pub const EXTRA_ROWS: usize = 4;
 
 /// One episode of a series.
 #[derive(Debug, Clone, PartialEq)]
@@ -224,6 +228,13 @@ pub struct Detail {
     /// Ratings, cast, trailers... from the metadata providers the user
     /// enabled. `None` until they answer (or with none enabled).
     pub extras: Option<Box<mp_meta::Enrichment>>,
+    /// Community reviews (empty until they arrive, or when there are none).
+    pub reviews: Vec<crate::reviews::Review>,
+    /// The review open in the reader.
+    review_open: Option<usize>,
+    /// Counts Down (+1) and Up (-1) presses in the reader; the page scrolls
+    /// the text by each change.
+    pub review_nudge: i32,
     /// Source picker: open, and the highlighted source.
     pub picker_open: bool,
     pub picker_sel: usize,
@@ -292,6 +303,9 @@ impl Detail {
             description: item.description.clone(),
             source: item.source.clone(),
             extras: None,
+            reviews: Vec::new(),
+            review_open: None,
+            review_nudge: 0,
             picker_open: false,
             picker_sel: 0,
             picker_limit: PICKER_BATCH,
@@ -696,6 +710,9 @@ impl Detail {
     }
 
     fn extra_len(&self, row: usize) -> usize {
+        if row == EXTRA_REVIEWS {
+            return self.reviews.len();
+        }
         let Some(e) = self.extras.as_deref() else {
             return 0;
         };
@@ -750,6 +767,19 @@ impl Detail {
         self.move_extra_lanes(base);
     }
 
+    /// Community reviews arrived.
+    pub fn set_reviews(&mut self, reviews: Vec<crate::reviews::Review>) {
+        self.reviews = reviews;
+        self.review_open = None;
+        let lane = self.extras_base() + EXTRA_REVIEWS;
+        self.focus.set_len(lane, self.reviews.len());
+    }
+
+    /// The review shown in the reader, if it is open.
+    pub fn open_review(&self) -> Option<&crate::reviews::Review> {
+        self.review_open.and_then(|i| self.reviews.get(i))
+    }
+
     /// Add-on meta arrived with a description: use it unless the metadata
     /// providers already gave a fuller one (they can answer first, from
     /// cache).
@@ -796,6 +826,22 @@ impl Detail {
                 _ => (false, DetailAction::None),
             };
         }
+        if self.review_open.is_some() {
+            match cmd {
+                Command::Up => self.review_nudge -= 1,
+                Command::Down => self.review_nudge += 1,
+                Command::Back | Command::Activate => self.review_open = None,
+                // Nothing on the page under the reader reacts.
+                Command::Left
+                | Command::Right
+                | Command::Next
+                | Command::Prev
+                | Command::PlayPause
+                | Command::Menu => {}
+                _ => return (false, DetailAction::None),
+            }
+            return (true, DetailAction::None);
+        }
         let action = match cmd {
             Command::Up => self.go(Move::Up),
             Command::Down => self.go(Move::Down),
@@ -838,7 +884,7 @@ impl Detail {
 
     /// Right-click or the ⋯ button on a card of the page.
     pub fn context(&mut self, lane: usize, col: usize) -> DetailAction {
-        if self.picker_open || lane != LANE_EPISODES {
+        if self.picker_open || self.review_open.is_some() || lane != LANE_EPISODES {
             return DetailAction::None;
         }
         self.hover(lane, col);
@@ -932,7 +978,7 @@ impl Detail {
             }
             return;
         }
-        if lane >= LANE_PICKER_CLOSE {
+        if lane >= LANE_PICKER_CLOSE || self.review_open.is_some() {
             return;
         }
         self.focus.focus_at(lane, col);
@@ -958,7 +1004,8 @@ impl Detail {
                 }
             };
         }
-        if lane >= LANE_PICKER_CLOSE {
+        // The reader's scrim or close button.
+        if self.review_open.take().is_some() || lane >= LANE_PICKER_CLOSE {
             return DetailAction::None;
         }
         self.hover(lane, col);
@@ -1022,6 +1069,10 @@ impl Detail {
                 Some(EXTRA_CAST) => DetailAction::OpenPerson(f.col),
                 Some(EXTRA_TRAILERS) => DetailAction::PlayTrailer(f.col),
                 Some(EXTRA_SIMILAR) => DetailAction::OpenSimilar(f.col),
+                Some(EXTRA_REVIEWS) => {
+                    self.review_open = Some(f.col);
+                    DetailAction::None
+                }
                 _ => DetailAction::None,
             },
         }
@@ -1399,6 +1450,36 @@ mod tests {
         d.focus.focus_at(LANE_ACTIONS, ACT_PLAY);
         d.command(Command::Down);
         assert_eq!(d.focused(), Focus::new(d.extras_base() + EXTRA_CAST, 0));
+    }
+
+    #[test]
+    fn reviews_open_in_a_reader() {
+        let c = catalog::mock();
+        let mut d = Detail::new(c.item(2).unwrap(), None, None);
+        d.set_episodes(Vec::new());
+        // Reviews need no metadata provider, and survive one answering later.
+        d.set_reviews(crate::reviews::samples());
+        d.command(Command::Down);
+        let lane = d.extras_base() + EXTRA_REVIEWS;
+        assert_eq!(d.focused(), Focus::new(lane, 0));
+        d.set_extras(extras());
+        assert_eq!(d.focused(), Focus::new(lane, 0));
+        d.command(Command::Right);
+        d.command(Command::Activate);
+        assert_eq!(d.open_review(), Some(&d.reviews[1]));
+        d.command(Command::Down);
+        d.command(Command::Down);
+        d.command(Command::Up);
+        assert_eq!(d.review_nudge, 1);
+        d.hover(LANE_ACTIONS, ACT_LIST);
+        assert_eq!(d.command(Command::Back).1, DetailAction::None);
+        assert!(d.open_review().is_none());
+        assert_eq!(d.focused(), Focus::new(lane, 1), "back on its card");
+        // Mouse: a click on the scrim closes it and presses nothing.
+        d.click(lane, 2);
+        assert!(d.open_review().is_some());
+        assert_eq!(d.click(LANE_PICKER_CLOSE, 0), DetailAction::None);
+        assert!(d.open_review().is_none());
     }
 
     #[test]

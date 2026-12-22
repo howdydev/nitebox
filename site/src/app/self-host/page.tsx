@@ -89,7 +89,11 @@ curl -o .env ${RAW}/.env.example`}</code>
             </tr>
             <tr>
               <td><code>TMDB_API_KEY</code></td>
-              <td>Turns on the built-in catalog.</td>
+              <td>Turns on the built-in catalog, and TMDB reviews.</td>
+            </tr>
+            <tr>
+              <td><code>TRAKT_CLIENT_ID</code></td>
+              <td>Adds Trakt comments to the reviews. The Client ID of your own Trakt app.</td>
             </tr>
             <tr>
               <td><code>RESEND_API_KEY</code>, <code>MAIL_FROM</code></td>

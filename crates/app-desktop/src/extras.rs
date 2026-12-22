@@ -200,7 +200,7 @@ pub fn info_line(e: &Enrichment) -> String {
     parts.join("  ·  ")
 }
 
-fn initials(name: &str) -> String {
+pub fn initials(name: &str) -> String {
     name.split_whitespace()
         .filter_map(|w| w.chars().next())
         .take(2)
@@ -211,6 +211,14 @@ fn initials(name: &str) -> String {
 /// Fill the extras part of the detail view.
 pub fn apply(view: &mut DetailView, d: &Detail, art: &HashMap<ArtSlot, Image>, item: &Item) {
     view.extras_lane = d.extras_base() as i32;
+    let reviews: Vec<_> = d.reviews.iter().map(|r| r.view()).collect();
+    view.reviews = ModelRc::new(VecModel::from(reviews));
+    if let Some(r) = d.open_review() {
+        view.review_open = true;
+        view.review = r.view();
+        view.review_text = crate::glyphs::safe(&r.text).as_ref().into();
+    }
+    view.review_nudge = d.review_nudge;
     let Some(e) = d.extras.as_deref() else {
         return;
     };

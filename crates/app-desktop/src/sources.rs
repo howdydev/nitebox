@@ -95,6 +95,12 @@ pub enum Request {
         type_: String,
         id: String,
     },
+    /// Community reviews of a title, from the Nitebox server.
+    Reviews {
+        item: u32,
+        type_: String,
+        id: String,
+    },
     /// Artwork for the detail page's extras (logo, cast photo...).
     ExtraArt {
         item: u32,
@@ -203,6 +209,11 @@ pub enum Event {
     /// had anything), so the detail page needn't wait for them.
     EnrichNone {
         item: u32,
+    },
+    /// A title's reviews (only sent when there are some).
+    Reviews {
+        item: u32,
+        reviews: Vec<crate::reviews::Review>,
     },
     ExtraArt {
         item: u32,
@@ -608,6 +619,27 @@ impl Worker {
                             item,
                             extras: Box::new(extras),
                         });
+                    }
+                });
+            }
+            Request::Reviews { item, type_, id } => {
+                let services = self.services.as_ref();
+                if crate::builtin::kids(services) {
+                    return;
+                }
+                let base = crate::builtin::server(services);
+                let Some(url) = crate::reviews::url(&base, &type_, &id) else {
+                    return;
+                };
+                let http = self.http.clone();
+                rt.spawn(async move {
+                    match crate::reviews::fetch(&http, &url).await {
+                        Ok(reviews) if !reviews.is_empty() => {
+                            send(Event::Reviews { item, reviews });
+                        }
+                        Ok(_) => {}
+                        // The address can hold a server's access code.
+                        Err(e) => tracing::warn!("reviews: {}", e.without_url()),
                     }
                 });
             }
